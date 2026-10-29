@@ -1,0 +1,309 @@
+# Implementation details
+
+This document explains how `phay-typing` fits together and where it differs
+from its reference algorithms. Start with the [README](README.md) for
+capabilities and configuration. Rustdoc owns the precise API contracts and
+local invariants; the [references](#references) below provide the theory and
+derivations.
+
+For unfinished work, limitations, and performance investigations, see the
+[implementation notes](../../IMPLEMENTATION.md).
+
+## Representation
+
+Types are sets of values, so union, intersection, and complement have their
+ordinary set meanings. Pairs, functions, and basic values form three disjoint
+value kinds. [`Dnfs`](src/types.rs) stores one Boolean expression for each
+kind. Operations apply field by field; top in the product field means every
+pair, not every value. A variable or definition reference appears in all three
+fields because it can describe values of any kind.
+
+Those expressions are stored as binary decision diagrams (BDDs): shared graphs
+that test whether a value belongs to an atom, such as a basic type or pair
+type. The graph handles the Boolean combinations, while semantic algorithms
+interpret relationships between atoms. For example, two distinct basic atoms
+may overlap, and a pair with an empty component describes no values.
+
+[`BddContext`](src/bdd.rs) uses an additional *lazy union* branch. A node
+`(atom, high, lazy, low)` means:
+
+```text
+(atom & high) | lazy | (~atom & low)
+```
+
+The lazy branch retains an alternative without distributing it into both
+outcomes of the atom test. Identical stored nodes share storage
+(*hash-consing*), and atoms are ordered by first use. Neither this sharing nor
+`Dnfs` handle equality establishes semantic equality.
+
+Semantic checks read conjunctions (requirements that must all hold together)
+directly from graph paths. The union of these conjunctions is a *disjunctive
+normal form* (DNF), but the implementation does not build the complete list.
+This avoids allocating every path before a check can begin. A compact graph
+can still have exponentially many paths.
+
+### Differences from the BDD references
+
+The starting point is [the covariance primer](#covariance-primer), Section
+4.3. The implementation adds explicit operation caches and a direct complement
+operation, rather than defining complement through difference alone.
+
+Two formulas from the [Elixir article](#lazier-bdds) preserve more lazy unions:
+
+- Intersection of equal-root nodes keeps the intersection of their lazy
+  branches in the result's lazy branch.
+- Difference with an earlier left root, by atom order, subtracts the right
+  expression from each of the left node's three branches independently.
+
+These are selective changes, not a claim that every operation stays lazy.
+Complement and the other root-order cases of difference still materialize
+lazy branches locally. Atom ordering also affects graph size and redundant
+path enumeration.
+
+`BddContext::normalize` explicitly produces an ordinary reduced ordered BDD,
+useful for Boolean comparison within one context. Subtyping and constraint
+solving do not call it. Boolean normalization treats atoms as independent
+propositions; it is not semantic type simplification.
+
+Unlike the primer's specialized representations for individual base kinds,
+this crate uses a generic BDD for all consumer-defined basic types.
+`TypeBasic::conjunction_is_empty` supplies their semantics, including arbitrary
+overlaps and complements. The crate does not prescribe a language's numeric
+hierarchy, string types, or tags.
+
+## Subtyping and recursive search
+
+[`subtype.rs`](src/subtype.rs) follows the [foundation paper](#parametric-subtyping):
+`S <= T` holds exactly when the difference `S & ~T` is empty. At a high level,
+the check:
+
+1. Streams conjunctions separately for each value kind. A union is empty only
+   when every conjunction is empty.
+2. Eliminates top-level variables using the paper's rules. This must preserve
+   dependencies on the same variables inside pair and function components.
+3. Checks basic conjunctions through the consumer's predicate, or decomposes
+   pair and function conjunctions into emptiness questions about their
+   components.
+
+Pair decomposition considers ways to exclude the negative pair types.
+Function decomposition checks domain coverage and the corresponding result
+requirements, using the primer's `Phi^0` search to avoid constructing every
+subset explicitly. These searches can branch substantially; they are not
+limited to comparing one constructor with another.
+
+### Instance memoization
+
+Recursive unfolding can revisit a question with different arguments or newly
+introduced variables. Remembering earlier questions (*memoization*) must
+therefore account for more than exact repetition.
+Foundation Appendix A, Theorem A.9 describes three memo checks: exact
+repetition, being a substitution instance of a memoized type, and becoming
+such an instance after removing intersected atoms.
+
+The implementation covers these cases through an exact-handle fast path and
+a more general containment question. Before eliminating variables, it records
+the current product or arrow conjunction as a conditional emptiness assumption:
+it assumes the conjunction is empty while checking its expansion.
+A later conjunction can reuse an active same-kind ancestor when:
+
+```text
+current <= ancestor[fresh variables := suitable types]
+```
+
+Every ancestor variable is first renamed apart; every current variable is
+protected from replacement. The independent constraint core checks whether
+one shared substitution can make this containment hold. An exact instance
+satisfies this relation, as does an instance with additional intersections.
+The code does not reproduce the paper's memo layout or explicitly enumerate
+sets of atoms to remove.
+
+Reuse is guarded: the search must have descended through a pair or function
+component since recording the ancestor. Merely unfolding an alias does not
+count. Assumptions last only for their active expansion; a completed descendant
+may depend on an ancestor, so its result cannot be cached as an unconditional
+emptiness proof.
+
+Independent containment answers, in contrast, can be cached by the original
+`(current, ancestor)` handles for the duration of a query. Matching factors the
+ancestor into known conjuncts, trying its kind restriction and positive
+constructors first. All requirements share one renaming and solver state, so
+different conjuncts cannot use incompatible substitutions.
+
+This matcher shares normalization and saturation with tallying. It neither
+calls the public tally cursor nor constructs a witness substitution. The core
+does not call back into public subtyping or use the outer emptiness assumptions;
+otherwise matching could justify itself circularly.
+
+### Fair exploration
+
+The foundation's nonempty recursive-type termination argument, Appendix A,
+Corollary A.6, explicitly assumes breadth-first exploration. A depth-first
+search can instead remain on a recursive branch and never reach a decisive
+sibling.
+
+The implementation uses *iterative deepening*: repeated depth-bounded passes
+with increasing allowances, rather than retaining an eager breadth-first
+frontier. Each obligation is proven, refuted, or pending. Reaching an allowance
+does not mean nonempty; pending AND/OR branches still inspect siblings that
+could decide the result. Independent ancestor matching is also bounded within
+each pass, so a difficult match cannot monopolize exploration. Unfinished
+matches are retried, not cached as failures.
+
+This trades recomputation of shallow work for smaller retained search state.
+It does not remove the caller's regularity, contractivity, and finite solver
+component-graph requirements, or bound individual Boolean operations and
+consumer callbacks.
+
+## Constraint solving and tallying
+
+[`constraints/`](src/constraints/mod.rs) implements the shared solver from
+[Polymorphic Functions, Part 2](#constraint-solving). Each input is an
+inequality `S <= T`; all inputs must hold under the same substitution.
+Protected variables remain unchanged. The stages are:
+
+| Stage | Responsibility | Code |
+| --- | --- | --- |
+| Normalize | Decompose inequalities into alternative conjunctions of variable bounds. | [normalize.rs](src/constraints/normalize.rs) |
+| Merge | Combine a variable's lower bounds by union and upper bounds by intersection, forming an interval `L <= alpha <= U`. | [merge.rs](src/constraints/merge.rs) |
+| Saturate | Require `L <= U` for each interval and propagate the consequences until the selected alternative is consistent. | [saturate.rs](src/constraints/saturate.rs) |
+| Build equations | Express each interval as `alpha = (L \| beta) & U`, with a fresh parameter `beta` describing its permitted choices. | [equations.rs](src/constraints/equations.rs) |
+| Solve equations | Resolve dependencies into a simultaneous substitution, creating recursive definitions where needed. | [solve.rs](src/constraints/solve.rs) |
+
+Normalization alone does not establish consistency. Ancestor matching stops
+after finding a saturated alternative; public [`tally`](src/tally.rs) connects
+all five stages to return solution families.
+
+The main implementation choices beyond the paper are:
+
+- **On-demand alternatives.** Normalization and saturation are pull cursors,
+  not eagerly constructed collections. Public tallying solves one ready branch
+  at a time. Polling preserves unfinished work; its allowance counts solver
+  continuations, not elapsed time or every underlying operation.
+- **Query-local variable order.** Variables that may be replaced precede
+  protected ones, with stable encounter order within each group. This supplies
+  the paper's ordering without requiring consumer identities to implement
+  hashing or ordering. Protection is independent of `TypeVar::is_free`.
+- **Named recursive groups.** Instead of the paper's nested recursive binders
+  in `Unify`, equation solving finds mutually dependent groups in a dependency
+  graph. Acyclic bindings substitute already solved dependencies; cyclic groups
+  become named definitions with explicit outside parameters. Definition IDs are
+  reserved before constructing the group's bodies, permitting mutual references.
+
+Each returned substitution describes a family through its fresh parameters,
+not just one choice of interval endpoints. Families may overlap or repeat;
+the implementation does not automatically minimize or deduplicate them.
+
+## Substitution, generics, and optional cleanup
+
+[`poly.rs`](src/poly.rs) applies substitutions simultaneously throughout
+constructor components and reference arguments. For example, bindings
+`A := B` and `B := A` swap variables rather than following replacements again.
+Composition represents sequential application. Definitions do not capture
+outside variables: bodies use declared parameters, and substitution changes
+reference arguments rather than shared bodies. Reached references unfold when
+needed by semantic checks. Rank-1 generalization and instantiation are provided
+separately from recursive definition parameters.
+
+[`simplify.rs`](src/simplify.rs) optionally reduces types in the existing BDD
+representation. It simplifies components and accepts cheaper, semantically
+equivalent candidates from a fixed local set. It does not find a globally
+smallest representation, canonicalize semantic equality, or inline definitions.
+Keeping it explicit avoids adding semantic checks to every construction or
+solver step.
+
+Tally solutions similarly offer explicit `simplify_replacements` and
+`cleanup_parameters` operations. Cleanup uses [meaningful
+variables](#meaningful-variables): a parameter matters when replacing it with
+bottom changes a replacement's meaning. Semantically irrelevant parameters
+are removed without changing the family; shared definition bodies remain
+unchanged. Combining relevant parameters or removing subsumed families is
+separate planned work, not part of this cleanup.
+
+## References
+
+These links identify the public sources, not optional local research copies.
+Section numbers refer to the linked versions. No paper is required reading
+to use the public API.
+
+### Covariance primer
+
+Giuseppe Castagna, *Covariance and Contravariance: A Fresh Look at an Old
+Issue (A Primer in Advanced Type Systems for Learning Functional
+Programmers)*. LMCS 16(1), 2020; use the corrected and enhanced version of
+February 1, 2023. [Author's PDF](https://www.irif.fr/~gc/papers/covcon-again.pdf),
+[DOI](https://doi.org/10.23638/LMCS-16(1:15)2020).
+
+An example-driven introduction to advanced typing and implementation
+techniques. Section 4.3 supplies the lazy-union BDD representation and Boolean
+operations in `bdd.rs`, and the split by value kind in `types.rs`. Section 4.2
+explains constructor decomposition and the `Phi^0` function search in
+`subtype.rs`. Its wider discussion is background, not a specification of a
+language implemented by this crate.
+
+### Parametric subtyping
+
+Giuseppe Castagna and Zhiwu Xu, *Set-theoretic Foundation of Parametric
+Polymorphism and Subtyping*. ICFP 2011.
+[Extended version](https://www.irif.fr/~gc/papers/parametricsub-extended.pdf),
+[DOI](https://doi.org/10.1145/2034773.2034788).
+
+The semantic foundation for Boolean types with variables, products, functions,
+and recursion. Section 2.6 outlines the six-step subtyping algorithm;
+Section 3 supplies the variable-elimination and constructor-decomposition
+results implemented in `subtype.rs` (notably Lemmas 3.10--3.16). Appendix A
+supplies the recursive termination and memoization argument. The scoped
+containment matcher and iterative-deepening scheduler above are implementation
+choices, not literal transcriptions of that appendix.
+
+### Constraint solving
+
+Giuseppe Castagna, Kim Nguyễn, Zhiwu Xu, and Pietro Abate, *Polymorphic
+Functions with Set-Theoretic Types, Part 2: Local Type Inference and Type
+Reconstruction*. POPL 2015.
+[Extended version](https://www.irif.fr/~gc/papers/polydeuces-part2.pdf),
+[DOI](https://doi.org/10.1145/2676726.2676991).
+
+Develops local inference and reconstruction using subtype constraints.
+Section 3.2.1 introduces tallying; Appendix C.1 gives the algorithm used by
+`constraints/`: C.1.1 for normalization, C.1.2 for merging and saturation, and
+C.1.3 for equation construction and solving. `tally.rs` exposes those stages
+as lazy solution enumeration. The paper's expression-typing and reconstruction
+rules are not implemented here.
+
+### Meaningful variables
+
+Giuseppe Castagna, Tommaso Petrucciani, and Kim Nguyễn, *Set-Theoretic Types
+for Polymorphic Variants*. ICFP 2016.
+[Extended version, arXiv v2](https://arxiv.org/abs/1606.01106v2),
+[DOI](https://doi.org/10.1145/2951913.2951928).
+
+Presents a set-theoretic treatment of polymorphic variants and type inference.
+Definition A.25 defines meaningful variables by comparing a type with the
+result of replacing a variable by bottom. This is the basis of
+`is_meaningful` and `meaningful_vars` in `subtype.rs`, and parameter cleanup
+in `tally.rs`. The crate does not implement the paper's variant language or
+its complete inference system.
+
+### Lazier BDDs
+
+José Valim and Guillaume Duboc, *Lazier Binary Decision Diagrams (BDDs) for
+set-theoretic types*. December 2, 2025.
+[Elixir article](https://elixir-lang.org/blog/2025/12/02/lazier-bdds-for-set-theoretic-types/).
+
+Explains practical expansion problems and revised intersection and difference
+formulas. `bdd.rs` adopts the equal-root intersection and earlier-left-root
+difference rules from the sections "Lazier BDDs (for intersections)" and
+"Lazier BDDs (for differences)". Use the formulas after the March 18, 2026
+correction, which removed earlier equal-root difference special cases. The
+remaining local materialization cases are described above.
+
+### Records, maps, and structs
+
+Giuseppe Castagna, *Typing Records, Maps, and Structs*. PACMPL 7, ICFP, 2023.
+[Author's PDF](https://www.irif.fr/~gc/papers/icfp23.pdf),
+[DOI](https://doi.org/10.1145/3607838).
+
+Develops semantic record and map types, decomposition rules, and operations
+such as field selection, concatenation, and deletion. This is background for
+possible extensions only: no section is currently implemented as record/map
+support, and there is no corresponding value-kind field or solver stage.

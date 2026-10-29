@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 148d55bdfaa645f7ff6fcb989983541ef85fae51a40f56c87b24bfcc2a27b654 # shrinks to t = Union(Not(Bottom), Product(Top, Union(Bottom, Var(0))))
+cc ab0fdabb55c5403672d2b9898af759186f9538888e56f2753e506cf48e21088b # shrinks to t = Arrow(Top, Not(Union(Bottom, Var(2)))), ra = Top, rb = Intersect(Product(Top, Basic(0)), Var(2)), rc = Product(Product(Top, Basic(1)), Intersect(Bottom, Basic(2))), rd = Intersect(Product(Basic(1), Bottom), Union(Basic(2), Var(3)))
+cc 9040be85fa80e3aeb6c0be8f06b0e7ec2289a2e21e9bc43d1447eafefb98bfe4 # shrinks to t = Intersect(Not(Intersect(Top, Bottom)), Intersect(Union(Var(0), Basic(2)), Basic(2)))
+cc f474df22ee48cf14dd216ddf3295974762f4bd947dbe94bcf39d39d4832059d7 # shrinks to t = Union(Intersect(Var(0), Arrow(Basic(0), Top)), Union(Arrow(Top, Top), Arrow(Basic(0), Top)))
+cc f676b54f871cab155c062c62215153c5de454cfedbce09679e89b940ef493dec # shrinks to t = Union(Product(Not(Var(2)), Top), Product(Union(Var(2), Bottom), Top)), ra = Product(Top, Top), rb = Intersect(Var(1), Intersect(Var(1), Var(2))), rc = Var(0), rd = Var(3)

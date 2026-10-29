@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 777.08183 701.24756" width="777.08183" height="701.24756">
+  <title>Phay logo</title>
+  <desc>Two exact circular arcs and a four-sided cutting tool, converted from the Onshape DXF sketch.</desc>
+  <g fill="#5e81ac">
+    <path d="M 343.41843 61.48375 A 277.24756 277.24756 0 1 1 343.41843 557.01136 A 253.24756 253.24756 0 1 0 343.41843 61.48375 Z"/>
+    <path d="M 343.41843 61.48375 L 122.21049 669.24756 L 32.00000 636.41362 L 218.40955 124.25759 L 343.41843 61.48375 Z"/>
+  </g>
+</svg>

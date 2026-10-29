@@ -1,0 +1,13 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d52b57819dbdfa02f3af6d929ac32e431b90d8c6713b5ded81e86316f28a45a3 # shrinks to s = Union(Product(Top, Top), Product(Top, Top))
+cc 2b006de9ff96259ed32f9620b57939a6df65267410c6eafdc640d8044bbc0fac # shrinks to s1 = Top, s2 = Var(0), t = Top
+cc 55929745f5bef44c689871f8c99824de0eed65b9fbea0fe542bba7983a8b0c22 # shrinks to a = Arrow(Top, Top), b = Arrow(Var(0), Top), c = Top
+cc ec2d0ec6e538742db7662784a530edb08c449396d8e9d5a0dabcddd354fa988b # shrinks to s = Product(Var(0), Var(0)), t = Product(Top, Top)
+cc 9360b1aa54f9d52de52a6fcc3577b4f6ab980a1f814bbeaf62091d6d551f562a # shrinks to s = Product(Var(0), Var(0)), t = Product(Top, Top), u = Top
+cc 0c7215fa2ff5ad909210430b3ccde5bec4ca9c26136bb7fbe272861de39393ac # shrinks to s1 = Union(Top, Top), t1 = Top, s2 = Var(0), t2 = Var(0)
+cc db01279f76fb53ea2b920d0202193bb4edf07d46c366ef7406001d7544844ca2 # shrinks to s = Product(Product(Var(0), Top), Top), t = Top, u = Bottom

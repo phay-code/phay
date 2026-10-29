@@ -1,0 +1,95 @@
+# phay-typing
+
+Building blocks for representing and comparing types in a compiler or other
+language tool. This crate supplies generic type operations, not a complete type
+checker or phay's language-level types.
+
+Types describe sets of possible values. A type `A` is a subtype of `B` when
+every value in `A` also belongs to `B`. You can describe basic values, pairs,
+functions, type variables, and parameterized recursive types, then combine them
+with union (either type), intersection (both types), and complement (values
+outside a type).
+
+## Capabilities
+
+- **Compare types:** check containment or semantic equivalence. When types
+  contain variables, the relationship must hold under every shared assignment
+  of those variables.
+- **Solve constraints:** find variable replacements that make several subtype
+  relationships hold together. This operation, called *tallying*, returns
+  solution families one at a time and can protect selected variables from
+  replacement.
+- **Work with generics:** generalize a type over selected variables and
+  instantiate it with supplied types or fresh variables. Generic parameters
+  belong to the outermost type; this is rank-1 polymorphism.
+- **Simplify results:** optionally reduce type representations and remove
+  irrelevant parameters from tally solutions without changing their meaning.
+
+## Configuration
+
+Implement [`TypeConfig`](src/types.rs) to supply:
+
+- Basic types and an exact test for whether a combination of included and
+  excluded basic types is empty (`TypeBasic::conjunction_is_empty`). Basic
+  types may contain or partially overlap one another.
+- Variable and definition identities (`TypeVar` and `TypeDefId`).
+- Sources of fresh variables and generated definition identifiers (`VarSource`
+  and `DefSource`). Keep generated names distinct from consumer-chosen names.
+
+Create a `TypeContext` with those sources. It owns the type storage and named
+definitions; each `Dnfs` value is a copyable handle into that context. Do not
+mix handles from different contexts. Handle equality compares stored
+representations, not meaning; use `is_equivalent` to compare meaning.
+
+## Example
+
+Given a context configured for your language, narrowing a pair's first
+component produces a subtype:
+
+```rust
+use phay_typing::types::{TypeConfig, TypeContext};
+
+fn compare_pairs<T: TypeConfig>(ctx: &mut TypeContext<T>) {
+    let a = ctx.fresh_var();
+    let b = ctx.fresh_var();
+    let alpha = ctx.var(a);
+    let beta = ctx.var(b);
+    let both = ctx.intersect(&alpha, &beta);
+    let narrow = ctx.product(&both, &alpha); // (alpha & beta) x alpha
+    let wide = ctx.product(&alpha, &alpha);  // alpha x alpha
+
+    assert!(ctx.is_subtype(&narrow, &wide));
+    assert!(!ctx.is_subtype(&wide, &narrow));
+}
+```
+
+The reverse fails because `alpha` values need not belong to `beta`. These
+checks do not choose replacements for either variable; use `tally` when that
+is the task. See `TypeBasic`'s Rustdoc for concrete basic-type configurations.
+
+## Recursive inputs and limits
+
+Register named definitions with `define` and construct references with
+`reference`. Definition bodies may use only their declared parameters; pass
+other variables explicitly as arguments.
+
+Recursive checks require finitely many distinct component types after
+unfolding and argument substitution (*regularity*), and every recursive cycle
+must pass through a pair or function (*contractivity*). The crate does not
+validate these properties. Constraint solving also requires a finite reachable
+instantiated component graph. See the `is_subtype` and `Tally` Rustdoc for the
+precise input contracts.
+
+Semantic operations can be expensive. Tallying supports incremental polling,
+but its allowance is not a wall-clock timeout and does not interrupt every
+individual operation. Keep reached definitions fixed during a query or while
+pulling results from a tally cursor.
+
+## Further reading
+
+- [DETAILS.md](DETAILS.md): architecture, algorithm choices, differences from
+  the papers, and annotated references.
+- Rustdoc: API contracts and usage examples. Run
+  `cargo doc -p phay-typing --open` from the workspace root.
+- [Implementation notes](../../IMPLEMENTATION.md): unfinished work,
+  limitations, and performance investigations.

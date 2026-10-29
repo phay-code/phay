@@ -1,0 +1,1156 @@
+//! Find replacements for type variables that satisfy subtype constraints.
+//!
+//! A [`Constraint`] asks for one type to be a subtype of another. Supply several
+//! constraints to [`TypeContext::tally`] to find replacements that satisfy all
+//! of them together. This search is called **tallying**. Unlike
+//! [`subtype`](crate::subtype) checks, the relationships need not hold for every
+//! possible assignment of the variables. You can protect selected variables
+//! from replacement, regardless of whether they are marked free.
+//!
+//! # Getting solutions
+//!
+//! [`TypeContext::tally`] returns a [`Tally`] cursor; searching starts when you
+//! request results. [`Tally::next`] returns one [`TallySolution`] at a time, or
+//! `None` when no more solutions remain. Stop early if one result is enough, or
+//! keep requesting results to cover all solutions.
+//!
+//! Use [`Tally::poll_next`] to advance the search incrementally with a search-step
+//! allowance per call. If more work is needed, it returns `Pending` and retains
+//! its progress for the next call.
+//!
+//! Each result contains a substitution (a mapping from variables to types) and
+//! fresh type parameters. Choosing types for those parameters gives a family
+//! of solutions, rather than just one fixed assignment. Results may overlap or
+//! repeat. You can optionally simplify their replacement types with
+//! [`TallySolution::simplify_replacements`] and remove unused or irrelevant
+//! parameters with [`TallySolution::cleanup_parameters`].
+//!
+//! Use the same context for constructing constraints and requesting results.
+//! Do not redefine named types used by the constraints while you are still
+//! requesting results from the cursor.
+//! See [`Tally`] for recursive-input and uniqueness requirements for generated
+//! variables and definition identifiers.
+//!
+//! # Example
+//!
+//! Find replacements for a variable that include every value of `lower` and
+//! contain only values of `upper`:
+//!
+//! ```
+//! use phay_typing::tally::{Constraint, TallySolution};
+//! use phay_typing::types::{Dnfs, TypeConfig, TypeContext};
+//!
+//! fn between<T: TypeConfig>(
+//!     context: &mut TypeContext<T>,
+//!     variable: T::Var,
+//!     lower: Dnfs,
+//!     upper: Dnfs,
+//! ) -> Option<TallySolution<T>> {
+//!     let unknown = context.var(variable); // The type variable to solve for.
+//!     let inputs = [
+//!         // lower <= unknown <= upper
+//!         Constraint { subtype: lower, supertype: unknown },
+//!         Constraint { subtype: unknown, supertype: upper },
+//!     ];
+//!     let mut solutions = context.tally(&inputs, &[]);
+//!     // Result: Some(solution) if possible; None if the bounds cannot be met.
+//!     solutions.next(context)
+//! }
+//! ```
+
+pub use crate::constraints::Constraint;
+use crate::constraints::VariableRegistry;
+use crate::constraints::equations::EquationSystem;
+use crate::constraints::saturate::Saturator;
+use crate::poly::Substitution;
+use crate::types::{TypeConfig, TypeContext};
+use std::rc::Rc;
+use std::task::Poll;
+
+/// A substitution describing a family of solutions to the input constraints.
+///
+/// The substitution satisfies every constraint. Replacing its fresh parameters
+/// with chosen types gives more solutions in the same family. Parameters are
+/// not unsolved input variables: they express choices the constraints allow.
+/// Protected variables stay unchanged. Input variables needing no restriction
+/// may have no binding and also stay unchanged.
+///
+/// Replacement types belong to the context that produced this result. They may
+/// reference generated recursive definitions registered there. Those definitions
+/// and the type handles remain valid after the solution or cursor is dropped.
+pub struct TallySolution<T: TypeConfig> {
+    /// Solved simultaneous bindings, with no unresolved equation-domain variables
+    /// in replacements or generated bodies. Missing input variables stay arbitrary.
+    substitution: Substitution<T>,
+    /// Generated family parameters in equation order, including erased or
+    /// irrelevant ones until explicit cleanup. Not the substitution domain or
+    /// every variable in its replacements; is_free does not determine membership.
+    parameters: Vec<T::Var>,
+}
+
+impl<T: TypeConfig> TallySolution<T> {
+    /// Returns the variable replacements that satisfy all input constraints.
+    ///
+    /// Apply them with [`TypeContext::substitute`]. Variables with no binding
+    /// stay unchanged; parameter choices can be applied with another substitution.
+    pub fn substitution(&self) -> &Substitution<T> {
+        &self.substitution
+    }
+
+    /// Returns the fresh parameters describing choices within this solution family.
+    ///
+    /// Some may not occur in the replacements or affect their meaning; call
+    /// [`Self::cleanup_parameters`] to remove them. This is not a list of all
+    /// variables in the replacements: protected and unconstrained input
+    /// variables are not parameters. Parameter status does not depend on
+    /// `TypeVar::is_free`. Cleanup preserves the order of retained parameters.
+    pub fn parameters(&self) -> &[T::Var] {
+        &self.parameters
+    }
+
+    /// Simplifies the replacement types in place, preserving the solution family.
+    ///
+    /// The variables with bindings, their order, and the parameter list stay
+    /// unchanged.
+    /// Call [`Self::cleanup_parameters`] separately to remove irrelevant
+    /// parameters. Neither operation requests more solutions or changes later
+    /// results from the cursor.
+    ///
+    /// Use the context that produced this solution, without redefining types
+    /// used by it. The input requirements, costs, limitations, and panic
+    /// conditions of [`TypeContext::simplify`] apply. This is optional and has
+    /// no work or time limit; registered definitions are not changed.
+    ///
+    /// ```
+    /// # use phay_typing::tally::TallySolution;
+    /// # use phay_typing::types::{TypeConfig, TypeContext};
+    /// # fn simplify<T: TypeConfig>(ctx: &mut TypeContext<T>, mut solution: TallySolution<T>) {
+    /// solution.simplify_replacements(ctx);
+    /// solution.cleanup_parameters(ctx); // Optional, separate metadata cleanup.
+    /// # }
+    /// ```
+    pub fn simplify_replacements(&mut self, context: &mut TypeContext<T>) {
+        // Share memoized component work across roots while definitions are fixed.
+        // Rebuild bindings in their original order; simplifying types must not
+        // silently remove parameter metadata or change the substitution domain.
+        let mut simplifier = crate::simplify::Simplifier::default();
+        let mut substitution = Substitution::new();
+        for (variable, ty) in self.substitution.bindings() {
+            substitution.bind(variable.clone(), simplifier.simplify(context, ty));
+        }
+        self.substitution = substitution;
+    }
+
+    /// Removes parameters that affect none of the replacement types.
+    ///
+    /// Returns the number removed. A parameter matters if replacing it with the
+    /// empty type changes any replacement's meaning; see
+    /// [`TypeContext::is_meaningful`]. Irrelevant parameters are replaced with
+    /// the empty type and removed from [`Self::parameters`]. Every replacement
+    /// remains equivalent, so the solution family is preserved.
+    ///
+    /// Only this solution's listed parameters are candidates, regardless of
+    /// `TypeVar::is_free`. The variables with bindings, their order, and retained
+    /// parameter order stay unchanged. Protected and unconstrained input variables
+    /// are not removed. For references, cleanup rewrites arguments, not registered
+    /// definition bodies or their formal parameter lists.
+    ///
+    /// Call this explicitly with the context that produced the solution and
+    /// without redefining types it uses. It does not request more solutions,
+    /// affect later cursor results, simplify other parts of the types, merge
+    /// families, or combine meaningful parameters into fewer parameters.
+    ///
+    /// There is no work or time limit. A parameter may need two subtype checks
+    /// per replacement, with the input and panic contracts of
+    /// [`TypeContext::is_subtype`]. Cleanup can allocate type storage and generate
+    /// internal variables, but generates no definition identifiers.
+    ///
+    /// ```
+    /// # use phay_typing::tally::TallySolution;
+    /// # use phay_typing::types::{TypeConfig, TypeContext};
+    /// # fn clean<T: TypeConfig>(ctx: &mut TypeContext<T>, mut solution: TallySolution<T>) {
+    /// let removed = solution.cleanup_parameters(ctx);
+    /// // solution.parameters() now contains only parameters that affect a replacement.
+    /// # }
+    /// ```
+    pub fn cleanup_parameters(&mut self, context: &mut TypeContext<T>) -> usize {
+        if self.parameters.is_empty() {
+            return 0;
+        }
+        // One syntactic scan per replacement supplies an absence fast path for
+        // every candidate. Use all_vars, not free_vars: a source may issue
+        // non-free parameters, and protected input variables are not candidates.
+        let variables: Vec<_> = self
+            .substitution
+            .bindings()
+            .iter()
+            .map(|(_, ty)| context.all_vars(ty))
+            .collect();
+        let mut retained = Vec::with_capacity(self.parameters.len());
+        let mut removed = Substitution::new();
+        for parameter in &self.parameters {
+            let meaningful =
+                self.substitution
+                    .bindings()
+                    .iter()
+                    .zip(&variables)
+                    .any(|((_, ty), variables)| {
+                        variables.contains(parameter) && context.is_meaningful(ty, parameter)
+                    });
+            if meaningful {
+                retained.push(parameter.clone());
+            } else {
+                removed.bind(parameter.clone(), context.bottom());
+            }
+        }
+        let count = removed.bindings().len();
+        if count == 0 {
+            return 0;
+        }
+        // Test candidates against the original replacements before rewriting.
+        // Equivalence is stable under substitution, so individually irrelevant
+        // parameters can all be replaced with bottom simultaneously. This keeps
+        // each replacement equivalent and each retained parameter meaningful.
+        let mut substitution = Substitution::new();
+        for ((variable, ty), variables) in self.substitution.bindings().iter().zip(&variables) {
+            let affected = removed
+                .bindings()
+                .iter()
+                .any(|(parameter, _)| variables.contains(parameter));
+            let replacement = if affected {
+                context.substitute(&removed, ty)
+            } else {
+                *ty
+            };
+            substitution.bind(variable.clone(), replacement);
+        }
+        // Publish matching bindings and metadata only after every replacement
+        // has been built. The cursor and its deferred alternatives are untouched.
+        self.substitution = substitution;
+        self.parameters = retained;
+        count
+    }
+
+    /// Consumes this solution, returning its substitution and fresh parameter list.
+    pub fn into_parts(self) -> (Substitution<T>, Vec<T::Var>) {
+        (self.substitution, self.parameters)
+    }
+}
+
+/// A search that returns solution families one at a time.
+///
+/// Create one with [`TypeContext::tally`]. Use [`Self::next`] to get the next
+/// solution or [`Self::poll_next`] to advance with a search-step allowance.
+/// Exhausting the cursor covers all solutions, but returned families may overlap
+/// or repeat; they are not guaranteed to be minimal or distinct.
+///
+/// The cursor owns its search state and borrows neither the inputs nor the
+/// context between calls. Always request results using the context that created
+/// it; mixing contexts is unsupported and not detected. Do not redefine named
+/// types used by the constraints while still requesting results. Adding unrelated
+/// definitions is allowed, including definitions generated for the results.
+///
+/// Recursive inputs must be regular and contractive as described by
+/// [`TypeContext::is_subtype`], with finitely many distinct components reachable
+/// after instantiating definitions. These properties are not validated.
+/// Generated variables and definition identifiers must satisfy
+/// [`VarSource`](crate::types::VarSource) and [`DefSource`](crate::types::DefSource)
+/// uniqueness requirements, including avoiding names in earlier results.
+#[must_use = "tallying starts only when the cursor is pulled"]
+pub struct Tally<T: TypeConfig> {
+    /// Owns the shared registry and deferred normalization/saturation frontier.
+    /// Keep equations, generated names, and postprocessing out of suspended
+    /// search state: Boolean existence checks use this same core independently.
+    saturator: Saturator<T::Var>,
+}
+
+impl<T: TypeConfig> TypeContext<T> {
+    /// Starts a search for variable replacements satisfying every constraint.
+    ///
+    /// One substitution must satisfy all constraints together. Variables in
+    /// `protected` must stay unchanged, regardless of `TypeVar::is_free`.
+    /// Protected variables absent from the inputs are ignored.
+    ///
+    /// All input types must belong to this context and meet [`Tally`]'s
+    /// recursive-input and name-uniqueness requirements. Construction does not
+    /// check the constraints, unfold references, allocate type storage, or call
+    /// either name source. Searching begins when a result is requested.
+    pub fn tally(&self, constraints: &[Constraint], protected: &[T::Var]) -> Tally<T> {
+        let registry = Rc::new(VariableRegistry::from_constraints(
+            self,
+            constraints,
+            protected,
+        ));
+        Tally {
+            saturator: Saturator::with_registry(constraints, registry),
+        }
+    }
+}
+
+impl<T: TypeConfig> Tally<T> {
+    /// Searches until the next solution family is found, or returns `None` if exhausted.
+    ///
+    /// With no input constraints, returns one empty substitution; inconsistent
+    /// constraints yield no solutions. After exhaustion, every later call
+    /// returns `None`. Each call needs mutable access to the original context,
+    /// so the cursor is not an `Iterator`.
+    ///
+    /// There is no work or time limit. Searching may allocate type storage;
+    /// producing a solution can generate parameters and register new recursive
+    /// definitions. Later alternatives are left for later calls. The context,
+    /// definition, and name-uniqueness requirements on [`Tally`] apply.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a reached reference is undefined or has the wrong number of
+    /// arguments, or the definition source returns an identifier already known
+    /// to the context.
+    pub fn next(&mut self, context: &mut TypeContext<T>) -> Option<TallySolution<T>> {
+        loop {
+            let mut fuel = usize::MAX;
+            if let Poll::Ready(result) = self.poll_next(context, &mut fuel) {
+                return result;
+            }
+        }
+    }
+
+    /// Advances the search using the search-step allowance in `fuel`.
+    ///
+    /// Decrements `fuel` as search steps are performed. The result is:
+    /// - `Ready(Some(solution))` when a solution family is available;
+    /// - `Ready(None)` when no more solutions remain;
+    /// - `Pending` when more search work is needed. Progress is retained; call
+    ///   again with another allowance. This does not mean the constraints failed.
+    ///
+    /// The allowance is not a timeout: individual type operations and consumer
+    /// callbacks are not preempted. Once the search finds a consistent set of
+    /// bounds, constructing the solution also runs without interruption or
+    /// further allowance. Parameters and definition identifiers are generated
+    /// only at that point, not for suspended search work.
+    /// The context, side-effect, and panic contracts of [`Self::next`] apply.
+    pub fn poll_next(
+        &mut self,
+        context: &mut TypeContext<T>,
+        fuel: &mut usize,
+    ) -> Poll<Option<TallySolution<T>>> {
+        let bounds = match self.saturator.poll_next(context, fuel) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(None) => return Poll::Ready(None),
+            Poll::Ready(Some(bounds)) => bounds,
+        };
+        // Only a ready alternative crosses from search to witness construction.
+        // This work is unbudgeted and must not run on Pending: it generates
+        // parameters and may register recursive definitions in the caller's
+        // context. No later alternative is pulled to construct this one witness.
+        let equations = EquationSystem::from_saturated(context, self.saturator.registry(), &bounds);
+        let substitution = equations.solve(context);
+        Poll::Ready(Some(TallySolution {
+            substitution,
+            parameters: equations.parameters().to_vec(),
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{Basic, Name, Var};
+    use crate::types::{DefSource, Dnfs, VarSource};
+    use std::cell::Cell;
+
+    // Deliberately return non-free parameters: tallying must not classify them
+    // using TypeVar::is_free. Test consumer names implement neither Hash nor Ord.
+    struct Vars(Rc<Cell<u32>>);
+    impl VarSource for Vars {
+        type Var = Var;
+        fn fresh(&mut self) -> Var {
+            let next = self.0.get();
+            self.0.set(next + 1);
+            Var::Bound(1000 + next)
+        }
+    }
+
+    struct Defs(Rc<Cell<u32>>);
+    impl DefSource for Defs {
+        type DefId = Name;
+        fn fresh(&mut self) -> Name {
+            let next = self.0.get();
+            self.0.set(next + 1);
+            Name(1000 + next)
+        }
+    }
+
+    struct Config;
+    impl TypeConfig for Config {
+        type Var = Var;
+        type Basic = Basic;
+        type DefId = Name;
+        type Vars = Vars;
+        type Defs = Defs;
+    }
+
+    type Context = TypeContext<Config>;
+
+    fn context() -> (Context, Rc<Cell<u32>>, Rc<Cell<u32>>) {
+        let vars = Rc::new(Cell::new(0));
+        let defs = Rc::new(Cell::new(0));
+        (
+            Context::new(Vars(vars.clone()), Defs(defs.clone())),
+            vars,
+            defs,
+        )
+    }
+
+    fn c(subtype: Dnfs, supertype: Dnfs) -> Constraint {
+        Constraint { subtype, supertype }
+    }
+
+    fn nodes(context: &Context) -> usize {
+        context.basics.node_count() + context.products.node_count() + context.arrows.node_count()
+    }
+
+    fn equal(context: &mut Context, left: Dnfs, right: Dnfs) -> bool {
+        context.is_subtype(&left, &right) && context.is_subtype(&right, &left)
+    }
+
+    fn satisfies(
+        context: &mut Context,
+        inputs: &[Constraint],
+        solution: &Substitution<Config>,
+    ) -> bool {
+        inputs.iter().all(|input| {
+            let left = context.substitute(solution, &input.subtype);
+            let right = context.substitute(solution, &input.supertype);
+            context.is_subtype(&left, &right)
+        })
+    }
+
+    #[test]
+    fn empty_unconditional_and_contradictory_inputs() {
+        let (mut context, vars, defs) = context();
+        let int = context.basic(Basic::Int);
+        let top = context.top();
+        let bottom = context.bottom();
+        for inputs in [
+            vec![],
+            vec![c(int, top)],
+            vec![c(bottom, int)],
+            vec![c(int, int)],
+        ] {
+            let mut cursor = context.tally(&inputs, &[]);
+            let solution = cursor.next(&mut context).unwrap();
+            assert!(solution.substitution().bindings().is_empty());
+            assert!(solution.parameters().is_empty());
+            for _ in 0..3 {
+                assert!(cursor.next(&mut context).is_none());
+            }
+            let mut zero = 0;
+            assert!(matches!(
+                cursor.poll_next(&mut context, &mut zero),
+                Poll::Ready(None)
+            ));
+        }
+        assert!(
+            context
+                .tally(&[c(int, bottom)], &[])
+                .next(&mut context)
+                .is_none()
+        );
+        assert_eq!((vars.get(), defs.get()), (0, 0));
+    }
+
+    #[test]
+    fn protection_is_query_local_and_independent_of_free_status() {
+        let (mut context, _, _) = context();
+        let unknown = context.var(Var::Bound(0));
+        let fixed = context.var(Var::Free(0));
+        let int = context.basic(Basic::Int);
+        let inputs = [c(int, unknown)];
+        assert!(
+            context
+                .tally(&inputs, &[Var::Bound(0)])
+                .next(&mut context)
+                .is_none()
+        );
+        let solution = context
+            .tally(&inputs, &[Var::Free(99)])
+            .next(&mut context)
+            .unwrap();
+        assert!(
+            solution
+                .substitution()
+                .bindings()
+                .iter()
+                .any(|(var, _)| *var == Var::Bound(0))
+        );
+        assert!(satisfies(&mut context, &inputs, solution.substitution()));
+        let lower = context.intersect(&fixed, &int);
+        let inputs = [c(lower, unknown), c(unknown, fixed)];
+        let solution = context
+            .tally(&inputs, &[Var::Free(0)])
+            .next(&mut context)
+            .unwrap();
+        assert!(satisfies(&mut context, &inputs, solution.substitution()));
+        assert_eq!(context.substitute(solution.substitution(), &fixed), fixed);
+        assert!(
+            solution
+                .substitution()
+                .bindings()
+                .iter()
+                .all(|(var, _)| *var != Var::Free(0))
+        );
+        assert!(
+            context
+                .tally(&[c(int, unknown), c(unknown, fixed)], &[Var::Free(0)])
+                .next(&mut context)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn construction_and_unpulled_drop_are_lazy_and_own_their_inputs() {
+        let (mut context, vars, defs) = context();
+        let a = context.var(Var::Bound(0));
+        let unresolved = context.reference(Name(0), vec![a]);
+        let arms: Vec<_> = (1..=256).map(|i| context.var(Var::Bound(i))).collect();
+        let union = arms
+            .iter()
+            .rev()
+            .fold(unresolved, |ty, arm| context.union(arm, &ty));
+        let before = nodes(&context);
+        let cursor = {
+            let inputs = vec![c(union, context.bottom())];
+            let protected = vec![Var::Bound(1)];
+            context.tally(&inputs, &protected)
+        };
+        assert_eq!(nodes(&context), before);
+        assert_eq!((vars.get(), defs.get()), (0, 0));
+        drop(cursor);
+        assert_eq!(nodes(&context), before);
+        assert!(context.definition(&Name(0)).is_none());
+        assert_eq!((vars.get(), defs.get()), (0, 0));
+    }
+
+    #[test]
+    fn early_stop_does_not_visit_a_later_undefined_component_or_allocate_its_solution() {
+        let (mut context, vars, defs) = context();
+        let a = context.var(Var::Bound(0));
+        let unresolved = context.reference(Name(0), vec![]);
+        let pair = context.product(&a, &unresolved);
+        let mut cursor = context.tally(&[c(pair, context.bottom())], &[]);
+        let solution = cursor.next(&mut context).unwrap();
+        assert_eq!((vars.get(), defs.get()), (1, 0));
+        assert_eq!(solution.substitution().bindings().len(), 1);
+        let actual = context.substitute(solution.substitution(), &a);
+        let bottom = context.bottom();
+        assert!(equal(&mut context, actual, bottom));
+        let before = (nodes(&context), vars.get(), defs.get());
+        drop(cursor);
+        assert_eq!((nodes(&context), vars.get(), defs.get()), before);
+        assert!(context.definition(&Name(0)).is_none());
+    }
+
+    #[test]
+    #[should_panic(expected = "reference to an undefined definition")]
+    fn later_undefined_component_is_reached_only_on_the_next_pull() {
+        let (mut context, _, _) = context();
+        let a = context.var(Var::Bound(0));
+        let unresolved = context.reference(Name(0), vec![]);
+        let pair = context.product(&a, &unresolved);
+        let mut cursor = context.tally(&[c(pair, context.bottom())], &[]);
+        assert!(cursor.next(&mut context).is_some());
+        cursor.next(&mut context);
+    }
+
+    #[test]
+    fn alternatives_and_cursors_have_independent_fresh_parameters() {
+        let (mut context, vars, defs) = context();
+        let a = context.var(Var::Bound(0));
+        let b = context.var(Var::Free(0));
+        let pair = context.product(&a, &b);
+        let inputs = [c(pair, context.bottom())];
+        let mut cursor = context.tally(&inputs, &[]);
+        let mut other = context.tally(&inputs, &[]);
+        let first = cursor.next(&mut context).unwrap();
+        assert_eq!((vars.get(), defs.get()), (1, 0));
+        let first_bindings = first.substitution().bindings().to_vec();
+        let parallel = other.next(&mut context).unwrap();
+        let second = cursor.next(&mut context).unwrap();
+        assert_eq!((vars.get(), defs.get()), (3, 0));
+        for (i, solution) in [&first, &parallel, &second].iter().enumerate() {
+            assert_eq!(solution.parameters().len(), 1);
+            assert_eq!(solution.parameters()[0], Var::Bound(1000 + i as u32));
+            assert!(satisfies(&mut context, &inputs, solution.substitution()));
+        }
+        assert_ne!(
+            first.substitution().bindings()[0].0,
+            second.substitution().bindings()[0].0
+        );
+        assert_eq!(first.substitution().bindings(), first_bindings);
+        assert!(cursor.next(&mut context).is_none());
+        let (substitution, parameters) = second.into_parts();
+        assert_eq!(parameters, vec![Var::Bound(1002)]);
+        assert!(satisfies(&mut context, &inputs, &substitution));
+    }
+
+    #[test]
+    fn one_step_polling_preserves_all_alternatives_and_distinguishes_exhaustion() {
+        let (mut context, vars, defs) = context();
+        let a = context.var(Var::Bound(0));
+        let b = context.var(Var::Free(0));
+        let pair = context.product(&a, &b);
+        let inputs = [c(pair, context.bottom())];
+        let mut cursor = context.tally(&inputs, &[]);
+        let before = nodes(&context);
+        let mut zero = 0;
+        assert!(cursor.poll_next(&mut context, &mut zero).is_pending());
+        assert_eq!(nodes(&context), before);
+        assert_eq!((vars.get(), defs.get()), (0, 0));
+        let mut solutions = Vec::new();
+        let mut suspensions = 0;
+        for _ in 0..1000 {
+            let mut one = 1;
+            match cursor.poll_next(&mut context, &mut one) {
+                Poll::Pending => {
+                    suspensions += 1;
+                    assert_eq!(vars.get(), solutions.len() as u32);
+                    assert_eq!(defs.get(), 0);
+                }
+                Poll::Ready(Some(solution)) => solutions.push(solution),
+                Poll::Ready(None) => break,
+            }
+        }
+        assert!(suspensions > 0);
+        assert_eq!(solutions.len(), 2);
+        assert!(matches!(
+            cursor.poll_next(&mut context, &mut zero),
+            Poll::Ready(None)
+        ));
+        for solution in solutions {
+            assert!(satisfies(&mut context, &inputs, solution.substitution()));
+        }
+        assert!(cursor.next(&mut context).is_none());
+    }
+
+    #[test]
+    fn recursive_list_is_generated_without_an_input_definition_and_survives_cursor_drop() {
+        let (mut context, _, defs) = context();
+        let a = context.var(Var::Bound(0));
+        let int = context.basic(Basic::Int);
+        let nil = context.basic(Basic::Bool);
+        let pair = context.product(&int, &a);
+        let body = context.union(&nil, &pair);
+        let inputs = [c(body, a), c(a, body)];
+        let mut cursor = context.tally(&inputs, &[]);
+        let solution = cursor.next(&mut context).unwrap();
+        assert_eq!(defs.get(), 1);
+        drop(cursor);
+        assert!(satisfies(&mut context, &inputs, solution.substitution()));
+        let actual = context.substitute(solution.substitution(), &a);
+        assert!(!context.all_vars(&actual).contains(&Var::Bound(0)));
+        let expected = context.reference(Name(0), vec![]);
+        let expected_pair = context.product(&int, &expected);
+        let expected_body = context.union(&nil, &expected_pair);
+        context.define(Name(0), vec![], expected_body);
+        assert!(equal(&mut context, actual, expected));
+        drop(solution);
+        assert!(equal(&mut context, actual, expected));
+    }
+
+    #[test]
+    fn generated_definition_parameters_can_be_instantiated_later_without_changing_bodies() {
+        let (mut context, _, defs) = context();
+        let a = context.var(Var::Bound(0));
+        let element = context.var(Var::Free(0));
+        let nil = context.basic(Basic::Bool);
+        let pair = context.product(&element, &a);
+        let upper = context.union(&nil, &pair);
+        let inputs = [c(a, upper)];
+        let mut cursor = context.tally(&inputs, &[Var::Free(0)]);
+        let solution = cursor.next(&mut context).unwrap();
+        assert_eq!(defs.get(), 1);
+        assert_eq!(solution.parameters().len(), 1);
+        let definition = context.definition(&Name(1000)).unwrap();
+        assert!(definition.0.contains(&Var::Free(0)));
+        assert!(definition.0.contains(&solution.parameters()[0]));
+        drop(cursor);
+        assert!(satisfies(&mut context, &inputs, solution.substitution()));
+        let actual = context.substitute(solution.substitution(), &a);
+        let int = context.basic(Basic::Int);
+        let mut instantiate = Substitution::new();
+        instantiate.bind(Var::Free(0), int);
+        instantiate.bind(solution.parameters()[0].clone(), context.top());
+        let specialized = context.substitute(&instantiate, &actual);
+        let expected = context.reference(Name(0), vec![]);
+        let pair = context.product(&int, &expected);
+        let body = context.union(&nil, &pair);
+        context.define(Name(0), vec![], body);
+        assert!(equal(&mut context, specialized, expected));
+        instantiate.bind(solution.parameters()[0].clone(), context.bottom());
+        let empty = context.substitute(&instantiate, &actual);
+        let bottom = context.bottom();
+        assert!(equal(&mut context, empty, bottom));
+        assert_eq!(context.definition(&Name(1000)), Some(definition));
+    }
+
+    #[test]
+    fn finite_basic_solution_families_are_sound_and_exhaustively_complete() {
+        let (mut context, _, _) = context();
+        let a = context.var(Var::Bound(0));
+        let b = context.var(Var::Free(0));
+        let basics = [Basic::Int, Basic::Str, Basic::Bool].map(|tag| context.basic(tag));
+        let types: Vec<_> = (0..8)
+            .map(|mask| {
+                basics
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| mask & (1 << i) != 0)
+                    .fold(context.bottom(), |ty, (_, basic)| context.union(&ty, basic))
+            })
+            .collect();
+        let product = context.product(&a, &b);
+        let cases = [
+            vec![c(a, b), c(b, types[5])],
+            vec![c(types[1], a), c(a, b), c(b, types[7])],
+            vec![c(product, context.bottom()), c(a, types[7]), c(b, types[7])],
+            vec![c(types[1], a), c(a, types[2]), c(b, types[7])],
+        ];
+        for (inputs, mode) in cases
+            .iter()
+            .flat_map(|inputs| (0..4).map(move |mode| (inputs, mode)))
+        {
+            let mut covered = [[false; 8]; 8];
+            let mut cursor = context.tally(inputs, &[]);
+            while let Some(mut solution) = cursor.next(&mut context) {
+                assert!(satisfies(&mut context, inputs, solution.substitution()));
+                assert_eq!(solution.parameters().len(), 2);
+                if mode != 0 {
+                    let before = solution.substitution().bindings().to_vec();
+                    if mode & 2 != 0 {
+                        solution.simplify_replacements(&mut context);
+                    }
+                    if mode & 1 != 0 {
+                        solution.cleanup_parameters(&mut context);
+                    }
+                    for ((variable, original), (after_variable, after)) in
+                        before.iter().zip(solution.substitution().bindings())
+                    {
+                        assert_eq!(variable, after_variable);
+                        assert!(equal(&mut context, *original, *after));
+                    }
+                    assert!(satisfies(&mut context, inputs, solution.substitution()));
+                }
+                let solved_a = context.substitute(solution.substitution(), &a);
+                let solved_b = context.substitute(solution.substitution(), &b);
+                for p in &types {
+                    for q in &types {
+                        let mut instantiate = Substitution::new();
+                        for (parameter, ty) in solution.parameters().iter().zip([p, q]) {
+                            instantiate.bind(parameter.clone(), *ty);
+                        }
+                        let actual_a = context.substitute(&instantiate, &solved_a);
+                        let actual_b = context.substitute(&instantiate, &solved_b);
+                        let i = types
+                            .iter()
+                            .position(|ty| equal(&mut context, actual_a, *ty))
+                            .unwrap();
+                        let j = types
+                            .iter()
+                            .position(|ty| equal(&mut context, actual_b, *ty))
+                            .unwrap();
+                        covered[i][j] = true;
+                        let mut witness = Substitution::new();
+                        witness.bind(Var::Bound(0), actual_a);
+                        witness.bind(Var::Free(0), actual_b);
+                        assert!(satisfies(&mut context, inputs, &witness));
+                    }
+                }
+            }
+            for (i, row) in covered.iter().enumerate() {
+                for (j, covered) in row.iter().enumerate() {
+                    let mut witness = Substitution::new();
+                    witness.bind(Var::Bound(0), types[i]);
+                    witness.bind(Var::Free(0), types[j]);
+                    assert_eq!(*covered, satisfies(&mut context, inputs, &witness));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_intervals_keep_unused_parameters_and_omit_unconstrained_inputs() {
+        let (mut context, vars, defs) = context();
+        let a = context.var(Var::Bound(0));
+        let b = context.var(Var::Free(0));
+        let int = context.basic(Basic::Int);
+        let inputs = [c(int, a), c(a, int), c(b, b)];
+        let solution = context.tally(&inputs, &[]).next(&mut context).unwrap();
+        assert_eq!((vars.get(), defs.get()), (1, 0));
+        assert_eq!(solution.parameters(), &[Var::Bound(1000)]);
+        assert_eq!(solution.substitution().bindings().len(), 1);
+        let actual = context.substitute(solution.substitution(), &a);
+        assert!(equal(&mut context, actual, int));
+        assert!(context.all_vars(&actual).is_empty());
+        assert_eq!(context.substitute(solution.substitution(), &b), b);
+        assert!(satisfies(&mut context, &inputs, solution.substitution()));
+    }
+
+    #[test]
+    fn saturation_backtracks_and_obeys_arrow_variance_before_extracting_solutions() {
+        let (mut context, _, _) = context();
+        let a = context.var(Var::Bound(0));
+        let b = context.var(Var::Free(0));
+        let g = context.var(Var::Free(1));
+        let int = context.basic(Basic::Int);
+        let bool_ = context.basic(Basic::Bool);
+        let pair = context.product(&b, &g);
+        let inputs = [c(pair, a), c(a, context.bottom()), c(int, b)];
+        let mut cursor = context.tally(&inputs, &[]);
+        let solution = cursor.next(&mut context).unwrap();
+        assert!(satisfies(&mut context, &inputs, solution.substitution()));
+        let actual = context.substitute(solution.substitution(), &g);
+        let bottom = context.bottom();
+        assert!(equal(&mut context, actual, bottom));
+        assert!(cursor.next(&mut context).is_none());
+        let function = context.arrow(&b, &int);
+        let expected = context.arrow(&bool_, &context.top());
+        // Matching the domain requires Bool <= b, not b <= Bool.
+        let inputs = [c(function, a), c(a, expected), c(b, int)];
+        assert!(context.tally(&inputs, &[]).next(&mut context).is_none());
+        let inputs = [inputs[0], inputs[1], c(bool_, b)];
+        let mut cursor = context.tally(&inputs, &[]);
+        let mut count = 0;
+        while let Some(solution) = cursor.next(&mut context) {
+            count += 1;
+            assert!(satisfies(&mut context, &inputs, solution.substitution()));
+        }
+        assert!(count > 0);
+    }
+
+    #[test]
+    fn pending_recursive_search_allocates_sources_only_when_a_branch_is_ready() {
+        let (mut context, vars, defs) = context();
+        let a = context.var(Var::Bound(0));
+        let int = context.basic(Basic::Int);
+        let nil = context.basic(Basic::Bool);
+        let pair = context.product(&int, &a);
+        let body = context.union(&nil, &pair);
+        let inputs = [c(body, a), c(a, body)];
+        let mut cursor = context.tally(&inputs, &[]);
+        let mut result = None;
+        for _ in 0..1000 {
+            let mut one = 1;
+            match cursor.poll_next(&mut context, &mut one) {
+                Poll::Pending => assert_eq!((vars.get(), defs.get()), (0, 0)),
+                Poll::Ready(solution) => {
+                    result = solution;
+                    break;
+                }
+            }
+        }
+        let solution = result.expect("one-step pulls must reach the recursive solution");
+        assert_eq!((vars.get(), defs.get()), (1, 1));
+        assert!(satisfies(&mut context, &inputs, solution.substitution()));
+    }
+
+    #[test]
+    fn cleanup_handles_empty_solutions_and_erased_parameters_idempotently() {
+        let (mut context, vars, defs) = context();
+        let mut empty = context.tally(&[], &[]).next(&mut context).unwrap();
+        let before = nodes(&context);
+        assert_eq!(empty.cleanup_parameters(&mut context), 0);
+        assert_eq!(nodes(&context), before);
+        assert_eq!((vars.get(), defs.get()), (0, 0));
+
+        let a = context.var(Var::Bound(0));
+        let int = context.basic(Basic::Int);
+        let inputs = [c(int, a), c(a, int)];
+        let mut solution = context.tally(&inputs, &[]).next(&mut context).unwrap();
+        assert_eq!(solution.parameters().len(), 1);
+        let bindings = solution.substitution().bindings().to_vec();
+        let before = (nodes(&context), vars.get(), defs.get());
+        assert_eq!(solution.cleanup_parameters(&mut context), 1);
+        assert!(solution.parameters().is_empty());
+        assert_eq!(solution.substitution().bindings(), bindings);
+        assert_eq!(solution.cleanup_parameters(&mut context), 0);
+        assert_eq!((nodes(&context), vars.get(), defs.get()), before);
+        assert!(satisfies(&mut context, &inputs, solution.substitution()));
+    }
+
+    #[test]
+    fn cleanup_removes_semantic_occurrences_but_preserves_other_input_variables() {
+        let (mut context, _, _) = context();
+        let parameters = [context.fresh_var(), context.fresh_var()];
+        let first = context.var(parameters[0].clone());
+        let second = context.var(parameters[1].clone());
+        let fixed = context.var(Var::Free(0));
+        let unconstrained = context.var(Var::Bound(99));
+        let base = context.union(&fixed, &unconstrained);
+        let bottom = context.bottom();
+        let first_empty = context.product(&first, &bottom);
+        let second_empty = context.product(&second, &bottom);
+        let empty = context.union(&first_empty, &second_empty);
+        let original = context.union(&base, &empty);
+        assert!(
+            parameters
+                .iter()
+                .all(|parameter| context.all_vars(&original).contains(parameter))
+        );
+        let mut substitution = Substitution::new();
+        substitution.bind(Var::Bound(0), original);
+        let mut solution = TallySolution {
+            substitution,
+            parameters: parameters.to_vec(),
+        };
+        assert_eq!(solution.cleanup_parameters(&mut context), 2);
+        assert!(solution.parameters().is_empty());
+        let bindings = solution.substitution().bindings();
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].0, Var::Bound(0));
+        let cleaned = bindings[0].1;
+        assert!(equal(&mut context, original, cleaned));
+        let remaining = context.all_vars(&cleaned);
+        assert!(
+            parameters
+                .iter()
+                .all(|parameter| !remaining.contains(parameter))
+        );
+        assert!(remaining.contains(&Var::Free(0)));
+        assert!(remaining.contains(&Var::Bound(99)));
+        assert_eq!(context.substitute(solution.substitution(), &fixed), fixed);
+        assert_eq!(
+            context.substitute(solution.substitution(), &unconstrained),
+            unconstrained
+        );
+        assert_eq!(solution.cleanup_parameters(&mut context), 0);
+    }
+
+    #[test]
+    fn cleanup_keeps_non_free_negative_parameters_relevant_only_in_a_later_binding() {
+        let (mut context, _, _) = context();
+        let parameters = vec![
+            context.fresh_var(),
+            context.fresh_var(),
+            context.fresh_var(),
+        ];
+        let complement_parameter = context.var(parameters[1].clone());
+        let domain_parameter = context.var(parameters[2].clone());
+        let not_parameter = context.not(&complement_parameter);
+        let int = context.basic(Basic::Int);
+        let arrow = context.arrow(&domain_parameter, &int);
+        let pair = context.product(&not_parameter, &arrow);
+        let mut substitution = Substitution::new();
+        substitution.bind(Var::Bound(0), int);
+        substitution.bind(Var::Bound(1), pair);
+        let bindings = substitution.bindings().to_vec();
+        let expected = parameters[1..].to_vec();
+        let mut solution = TallySolution {
+            substitution,
+            parameters,
+        };
+        assert_eq!(solution.cleanup_parameters(&mut context), 1);
+        assert_eq!(solution.parameters(), expected);
+        assert_eq!(solution.substitution().bindings(), bindings);
+        assert_eq!(solution.cleanup_parameters(&mut context), 0);
+    }
+
+    #[test]
+    fn cleanup_rewrites_generated_recursive_arguments_without_changing_definitions() {
+        let (mut context, _, defs) = context();
+        let a = context.var(Var::Bound(0));
+        let int = context.basic(Basic::Int);
+        let nil = context.basic(Basic::Bool);
+        let pair = context.product(&int, &a);
+        let body = context.union(&nil, &pair);
+        // Equivalent but structurally distinct bounds leave a fresh parameter
+        // syntactically present in the generated definition's arguments.
+        let str_ = context.basic(Basic::Str);
+        let impossible = context.intersect(&int, &str_);
+        let upper = context.union(&body, &impossible);
+        let inputs = [c(body, a), c(a, upper)];
+        let mut cursor = context.tally(&inputs, &[]);
+        let mut solution = cursor.next(&mut context).unwrap();
+        drop(cursor);
+        let definition = context.definition(&Name(1000)).unwrap();
+        let parameters = solution.parameters().to_vec();
+        assert_eq!(parameters.len(), 1);
+        let original = context.substitute(solution.substitution(), &a);
+        assert!(context.all_vars(&original).contains(&parameters[0]));
+        assert_eq!(solution.cleanup_parameters(&mut context), 1);
+        assert!(solution.parameters().is_empty());
+        let cleaned = context.substitute(solution.substitution(), &a);
+        assert!(context.all_vars(&cleaned).is_empty());
+        assert!(equal(&mut context, original, cleaned));
+        assert!(satisfies(&mut context, &inputs, solution.substitution()));
+        assert_eq!(context.definition(&Name(1000)), Some(definition));
+        assert_eq!(defs.get(), 1);
+        assert_eq!(solution.cleanup_parameters(&mut context), 0);
+    }
+
+    #[test]
+    fn cleanup_retains_meaningful_generated_recursive_parameters() {
+        let (mut context, _, defs) = context();
+        let a = context.var(Var::Bound(0));
+        let element = context.var(Var::Free(0));
+        let nil = context.basic(Basic::Bool);
+        let pair = context.product(&element, &a);
+        let upper = context.union(&nil, &pair);
+        let inputs = [c(a, upper)];
+        let mut solution = context
+            .tally(&inputs, &[Var::Free(0)])
+            .next(&mut context)
+            .unwrap();
+        let definition = context.definition(&Name(1000)).unwrap();
+        let parameters = solution.parameters().to_vec();
+        let bindings = solution.substitution().bindings().to_vec();
+        assert_eq!(parameters.len(), 1);
+        assert_eq!(solution.cleanup_parameters(&mut context), 0);
+        assert_eq!(solution.parameters(), parameters);
+        assert_eq!(solution.substitution().bindings(), bindings);
+        assert_eq!(
+            context.substitute(solution.substitution(), &element),
+            element
+        );
+        assert_eq!(context.definition(&Name(1000)), Some(definition));
+        assert_eq!(defs.get(), 1);
+        assert!(satisfies(&mut context, &inputs, solution.substitution()));
+    }
+
+    #[test]
+    fn cleanup_does_not_advance_the_cursor_or_change_later_raw_results() {
+        let (mut context, vars, defs) = context();
+        let a = context.var(Var::Bound(0));
+        let b = context.var(Var::Free(0));
+        let pair = context.product(&a, &b);
+        let inputs = [c(pair, context.bottom())];
+        let mut cursor = context.tally(&inputs, &[]);
+        let mut first = cursor.next(&mut context).unwrap();
+        assert_eq!(first.parameters(), &[Var::Bound(1000)]);
+        assert_eq!(first.cleanup_parameters(&mut context), 1);
+        assert_eq!((vars.get(), defs.get()), (1, 0));
+        let mut second = cursor.next(&mut context).unwrap();
+        assert_eq!(second.parameters(), &[Var::Bound(1001)]);
+        assert_eq!(second.cleanup_parameters(&mut context), 1);
+        assert_eq!((vars.get(), defs.get()), (2, 0));
+        assert!(cursor.next(&mut context).is_none());
+        for solution in [first, second] {
+            assert!(satisfies(&mut context, &inputs, solution.substitution()));
+        }
+    }
+
+    #[test]
+    fn cleanup_of_an_early_result_leaves_a_later_undefined_component_unvisited() {
+        let (mut context, vars, defs) = context();
+        let a = context.var(Var::Bound(0));
+        let unresolved = context.reference(Name(0), vec![]);
+        let pair = context.product(&a, &unresolved);
+        let mut cursor = context.tally(&[c(pair, context.bottom())], &[]);
+        let mut solution = cursor.next(&mut context).unwrap();
+        assert_eq!(solution.cleanup_parameters(&mut context), 1);
+        assert_eq!((vars.get(), defs.get()), (1, 0));
+        assert!(context.definition(&Name(0)).is_none());
+        drop(cursor);
+    }
+
+    #[test]
+    fn simplification_preserves_domains_parameters_and_unconstrained_variables() {
+        let (mut context, _, defs) = context();
+        let parameter = context.fresh_var();
+        let p = context.var(parameter.clone());
+        let fixed = context.var(Var::Free(0));
+        let unconstrained = context.var(Var::Bound(99));
+        let int = context.basic(Basic::Int);
+        let base = context.union(&int, &fixed);
+        let empty = context.product(&p, &context.bottom());
+        let replacement = context.union(&base, &empty);
+        let mut substitution = Substitution::new();
+        substitution.bind(Var::Bound(0), replacement);
+        substitution.bind(Var::Bound(1), replacement);
+        let mut solution = TallySolution {
+            substitution,
+            parameters: vec![parameter.clone()],
+        };
+        solution.simplify_replacements(&mut context);
+        assert_eq!(solution.parameters(), &[parameter]);
+        let bindings = solution.substitution().bindings();
+        assert_eq!(bindings.len(), 2);
+        assert_eq!(bindings[0].0, Var::Bound(0));
+        assert_eq!(bindings[1].0, Var::Bound(1));
+        assert_eq!(bindings[0].1, bindings[1].1);
+        assert!(equal(&mut context, bindings[0].1, replacement));
+        assert!(equal(&mut context, bindings[0].1, base));
+        assert!(
+            !context
+                .all_vars(&bindings[0].1)
+                .contains(&solution.parameters()[0])
+        );
+        assert_eq!(context.substitute(solution.substitution(), &fixed), fixed);
+        assert_eq!(
+            context.substitute(solution.substitution(), &unconstrained),
+            unconstrained
+        );
+        assert_eq!(solution.cleanup_parameters(&mut context), 1);
+        assert_eq!(defs.get(), 0);
+    }
+
+    #[test]
+    fn simplifying_a_generated_recursive_solution_keeps_definitions_and_parameter_metadata() {
+        let (mut context, _, defs) = context();
+        let a = context.var(Var::Bound(0));
+        let int = context.basic(Basic::Int);
+        let str_ = context.basic(Basic::Str);
+        let nil = context.basic(Basic::Bool);
+        let pair = context.product(&int, &a);
+        let body = context.union(&nil, &pair);
+        let impossible = context.intersect(&int, &str_);
+        let upper = context.union(&body, &impossible);
+        let inputs = [c(body, a), c(a, upper)];
+        let mut solution = context.tally(&inputs, &[]).next(&mut context).unwrap();
+        let definition = context.definition(&Name(1000)).unwrap();
+        let parameters = solution.parameters().to_vec();
+        let before = solution.substitution().bindings().to_vec();
+        solution.simplify_replacements(&mut context);
+        assert_eq!(solution.parameters(), parameters);
+        for ((variable, old), (after_variable, new)) in
+            before.iter().zip(solution.substitution().bindings())
+        {
+            assert_eq!(variable, after_variable);
+            assert!(equal(&mut context, *old, *new));
+        }
+        assert!(satisfies(&mut context, &inputs, solution.substitution()));
+        assert_eq!(context.definition(&Name(1000)), Some(definition.clone()));
+        assert_eq!(solution.cleanup_parameters(&mut context), 1);
+        assert_eq!(context.definition(&Name(1000)), Some(definition));
+        assert_eq!(defs.get(), 1);
+    }
+
+    #[test]
+    fn simplifying_an_empty_or_early_solution_never_pulls_cursor_alternatives() {
+        let (mut context, vars, defs) = context();
+        let mut empty = context.tally(&[], &[]).next(&mut context).unwrap();
+        empty.simplify_replacements(&mut context);
+        assert!(empty.substitution().bindings().is_empty());
+        assert_eq!((nodes(&context), vars.get(), defs.get()), (0, 0, 0));
+
+        let a = context.var(Var::Bound(0));
+        let b = context.var(Var::Free(0));
+        let pair = context.product(&a, &b);
+        let mut cursor = context.tally(&[c(pair, context.bottom())], &[]);
+        let mut first = cursor.next(&mut context).unwrap();
+        first.simplify_replacements(&mut context);
+        assert_eq!(first.parameters(), &[Var::Bound(1000)]);
+        assert_eq!((vars.get(), defs.get()), (1, 0));
+        let second = cursor.next(&mut context).unwrap();
+        assert_eq!(second.parameters(), &[Var::Bound(1001)]);
+        assert_eq!((vars.get(), defs.get()), (2, 0));
+        assert!(cursor.next(&mut context).is_none());
+
+        let unresolved = context.reference(Name(0), vec![]);
+        let pair = context.product(&a, &unresolved);
+        let mut cursor = context.tally(&[c(pair, context.bottom())], &[]);
+        let mut first = cursor.next(&mut context).unwrap();
+        first.simplify_replacements(&mut context);
+        assert!(context.definition(&Name(0)).is_none());
+        drop(cursor);
+    }
+}
