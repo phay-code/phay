@@ -12,3 +12,8 @@ general-purpose use.
 Current work focuses on [phay-typing](crates/phay-typing/README.md), the generic
 type-system library. See the [implementation notes](IMPLEMENTATION.md)
 for planned work and open investigations.
+
+## License
+
+Licensed under either the [MIT License](LICENSE-MIT) or the
+[Apache License, Version 2.0](LICENSE-APACHE), at your option.

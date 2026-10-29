@@ -93,3 +93,8 @@ pulling results from a tally cursor.
   `cargo doc -p phay-typing --open` from the workspace root.
 - [Implementation notes](../../IMPLEMENTATION.md): unfinished work,
   limitations, and performance investigations.
+
+## License
+
+Licensed under either the [MIT License](../../LICENSE-MIT) or the
+[Apache License, Version 2.0](../../LICENSE-APACHE), at your option.
