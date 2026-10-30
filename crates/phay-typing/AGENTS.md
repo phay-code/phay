@@ -19,7 +19,7 @@ does not define phay's language-level types or expression-typing rules.
 | Module | Responsibility |
 | --- | --- |
 | `src/bdd.rs` | Boolean operations, lazy unions, and path traversal; atoms are opaque. |
-| `src/types.rs` | Consumer configuration, context-local types, and named definitions. |
+| `src/types.rs` | Consumer configuration, context-local types and record labels, and named definitions. |
 | `src/poly.rs` | Simultaneous substitution, reference unfolding, and rank-1 polytypes. |
 | `src/subtype.rs` | Semantic subtyping/equivalence, guarded ancestor matching, and meaningful variables. |
 | `src/constraints/mod.rs` | Independent normalization, merging, saturation, and equation solving. |
@@ -46,6 +46,8 @@ does not define phay's language-level types or expression-typing rules.
 - Keep handles context-local and semantic caches scoped to fixed definitions.
   Handle equality is not semantic equality. Definition bodies must not capture
   variables: expose dependencies through declared parameters and reference args.
+- Keep record labels separate from value types. Internal label order is private;
+  the intern registry must not limit which extra fields an open record permits.
 - Preserve simultaneous substitution and restore BDD atom order when rebuilding.
   Reserve all generated IDs in a recursive group before building its bodies;
   collect outside parameters after substituting solved dependencies.

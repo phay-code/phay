@@ -5,8 +5,8 @@
 
 use crate::bdd::Bdd;
 use crate::types::{
-    ArrowAtom, DefSource, Dnfs, ProductAtom, TypeBasic, TypeConfig, TypeContext, TypeDefId,
-    TypeVar, VarSource,
+    ArrowAtom, DefSource, Dnfs, ProductAtom, RecordAtom, TypeBasic, TypeConfig, TypeContext,
+    TypeDefId, TypeVar, VarSource,
 };
 use proptest::prelude::*;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -107,6 +107,7 @@ impl DefSource for TestDefs {
 pub struct Cfg;
 
 impl TypeConfig for Cfg {
+    type Label = &'static str;
     type Var = Var;
     type Basic = Basic;
     type DefId = Name;
@@ -164,7 +165,10 @@ pub(crate) fn paired_variable_union(ctx: &mut Ctx, size: usize) -> (Dnfs, Vec<Va
 
 /// Total allocated type-BDD nodes, including historical intermediate nodes.
 pub(crate) fn type_node_count(ctx: &Ctx) -> usize {
-    ctx.basics.node_count() + ctx.products.node_count() + ctx.arrows.node_count()
+    ctx.basics.node_count()
+        + ctx.products.node_count()
+        + ctx.arrows.node_count()
+        + ctx.records.node_count()
 }
 
 impl TypeContext<Cfg> {
@@ -238,6 +242,11 @@ fn structural_difference(ctx: &mut Ctx, u: &Dnfs, v: &Dnfs) -> Option<&'static s
     if !arrows_equal(ctx, ua, va) {
         return Some("arrows");
     }
+    let ur = ctx.records.normalize(u.records);
+    let vr = ctx.records.normalize(v.records);
+    if !records_equal(ctx, ur, vr) {
+        return Some("records");
+    }
     None
 }
 
@@ -293,6 +302,42 @@ fn arrows_equal(ctx: &mut Ctx, f: Bdd, g: Bdd) -> bool {
     atoms_match
         && arrows_equal(ctx, ctx.arrows.high(f), ctx.arrows.high(g))
         && arrows_equal(ctx, ctx.arrows.low(f), ctx.arrows.low(g))
+}
+
+/// Compares normalized record BDDs and nested field values structurally, not
+/// semantically. Absence, openness, and canonical label IDs must all agree.
+fn records_equal(ctx: &mut Ctx, f: Bdd, g: Bdd) -> bool {
+    if f == g {
+        return true;
+    }
+    if f.is_terminal() || g.is_terminal() {
+        return false;
+    }
+    let left = ctx.records.node_atom(f).clone();
+    let right = ctx.records.node_atom(g).clone();
+    let same = match (left, right) {
+        (RecordAtom::Var(a), RecordAtom::Var(b)) => a == b,
+        (RecordAtom::Ref(a, xs), RecordAtom::Ref(b, ys)) => {
+            a == b
+                && xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(&ys)
+                    .all(|(x, y)| structurally_equal(ctx, x, y))
+        }
+        (RecordAtom::Record(a), RecordAtom::Record(b)) => {
+            a.openness == b.openness
+                && a.fields.len() == b.fields.len()
+                && a.fields.iter().zip(&b.fields).all(|((al, a), (bl, b))| {
+                    al == bl
+                        && a.may_be_absent == b.may_be_absent
+                        && structurally_equal(ctx, &a.value_type, &b.value_type)
+                })
+        }
+        _ => false,
+    };
+    same && records_equal(ctx, ctx.records.high(f), ctx.records.high(g))
+        && records_equal(ctx, ctx.records.low(f), ctx.records.low(g))
 }
 
 /// A generated type expression with a recursion-depth limit.
@@ -592,7 +637,7 @@ pub(crate) mod records {
     }
 
     /// A reusable subtype obligation with a hand-selected semantic answer.
-    /// Lower these expressions to production records once storage is available;
+    /// Lower these expressions to production records once semantic checking is available;
     /// finite membership checks alone do not validate the production checker.
     pub(crate) struct SubtypeCase {
         pub(crate) name: &'static str,

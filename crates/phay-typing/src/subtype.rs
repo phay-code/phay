@@ -15,6 +15,10 @@
 //! [`TypeContext::is_meaningful`] checks a chosen variable, even if it is not
 //! marked free.
 //!
+//! Record constructors can be stored and traversed structurally, but record
+//! semantic checking is not implemented. A check that reaches one panics;
+//! irrelevant branches may still be skipped.
+//!
 //! # Recursive types
 //!
 //! Checks support recursive definitions as well as finite types. Recursive
@@ -101,7 +105,8 @@ use crate::bdd::{Bdd, BddPath};
 use crate::constraints::poll_subtype_of_conjunction_instance;
 use crate::poly::Substitution;
 use crate::types::{
-    ArrowAtom, BasicAtom, Dnfs, ProductAtom, TypeBasic, TypeConfig, TypeContext, VarSource,
+    ArrowAtom, BasicAtom, Dnfs, ProductAtom, RecordAtom, TypeBasic, TypeConfig, TypeContext,
+    VarSource,
 };
 use std::collections::HashMap;
 use std::task::Poll;
@@ -424,8 +429,8 @@ impl<T: TypeConfig> TypeContext<T> {
     ///
     /// Both operands must belong to this context. References are interpreted
     /// using their current definitions, which must not change during the call.
-    /// For types with finite unfolding, the check is sound and complete: it
-    /// returns `true` exactly when the subtype relationship holds.
+    /// For supported types with finite unfolding, the check is sound and complete:
+    /// it returns `true` exactly when the subtype relationship holds.
     ///
     /// # Recursive inputs
     ///
@@ -444,6 +449,8 @@ impl<T: TypeConfig> TypeContext<T> {
     /// Panics if a reference reached during the check is undefined or has the
     /// wrong number of arguments. The check can skip irrelevant references;
     /// success is not validation of every definition in the operands.
+    /// Panics if the check reaches a record constructor; record semantic
+    /// checking is not implemented yet.
     pub fn is_subtype(&mut self, s: &Dnfs, t: &Dnfs) -> bool {
         let mut query = Query::new();
         let d = self.diff(s, t);
@@ -467,7 +474,8 @@ impl<T: TypeConfig> TypeContext<T> {
     ///
     /// # Panics
     ///
-    /// Panics if a reference reached during a subtype check is undefined or has
+    /// Panics if a subtype check reaches an unsupported record constructor,
+    /// or a reference reached during a subtype check is undefined or has
     /// the wrong number of arguments.
     ///
     /// ```
@@ -619,9 +627,32 @@ impl<T: TypeConfig> TypeContext<T> {
         }
         let empty = Decision::from(self.basics_are_empty(q, unfolded.basics))
             .and(|| self.products_are_empty(q, unfolded.products))
-            .and(|| self.arrows_are_empty(q, unfolded.arrows));
+            .and(|| self.arrows_are_empty(q, unfolded.arrows))
+            .and(|| Decision::from(self.records_are_empty(unfolded.records)));
         q.depth -= 1;
         empty
+    }
+
+    /// Checks the record-kind Boolean shell without interpreting constructors.
+    /// A streamed path has no contradictory literals. Without constructors its
+    /// outer variables can be assigned to include a record, so it is not
+    /// universally empty. Constructor semantics are a later integration stage;
+    /// reject them explicitly rather than accidentally report emptiness.
+    fn records_are_empty(&self, root: Bdd) -> bool {
+        let mut paths = self.records.paths(root);
+        if let Some(path) = self.records.next_path(&mut paths) {
+            for atom in path.positive.iter().chain(&path.negative) {
+                match atom {
+                    RecordAtom::Var(_) => {}
+                    RecordAtom::Record(_) => panic!("record semantic checking is not implemented"),
+                    RecordAtom::Ref(_, _) => {
+                        unreachable!("top-level references have been unfolded")
+                    }
+                }
+            }
+            return false;
+        }
+        true
     }
 
     /// Decides every basic-kind path after top-level references have been unfolded.
@@ -1303,11 +1334,46 @@ mod tests {
     use crate::types::TypeVar;
     use proptest::prelude::*;
 
-    fn node_counts(ctx: &Ctx) -> (usize, usize, usize) {
+    #[test]
+    fn record_boolean_shell_is_not_silently_dropped_by_semantic_checks() {
+        let mut ctx = Ctx::new_test();
+        let alpha = ctx.var(Var::Free(0));
+        let beta = ctx.var(Var::Free(1));
+        let alpha = Dnfs {
+            records: alpha.records,
+            ..ctx.bottom()
+        };
+        let beta = Dnfs {
+            records: beta.records,
+            ..ctx.bottom()
+        };
+        let universe = Dnfs {
+            records: ctx.records.top(),
+            ..ctx.bottom()
+        };
+        let bottom = ctx.bottom();
+        assert!(!ctx.is_subtype(&universe, &bottom));
+        assert!(!ctx.is_subtype(&alpha, &bottom));
+        assert!(!ctx.is_subtype(&alpha, &beta));
+        assert!(ctx.is_subtype(&alpha, &universe));
+        let contradiction = ctx.diff(&alpha, &alpha);
+        assert!(ctx.is_subtype(&contradiction, &bottom));
+    }
+
+    #[test]
+    #[should_panic(expected = "record semantic checking is not implemented")]
+    fn reached_record_constructors_reject_unsupported_semantic_queries() {
+        let mut ctx = Ctx::new_test();
+        let record = ctx.record([], crate::types::RecordOpenness::Closed);
+        ctx.is_subtype(&record, &ctx.bottom());
+    }
+
+    fn node_counts(ctx: &Ctx) -> (usize, usize, usize, usize) {
         (
             ctx.basics.node_count(),
             ctx.products.node_count(),
             ctx.arrows.node_count(),
+            ctx.records.node_count(),
         )
     }
 
@@ -3371,6 +3437,7 @@ mod tests {
             ctx.basics.node_count(),
             ctx.products.node_count(),
             ctx.arrows.node_count(),
+            ctx.records.node_count(),
         );
         assert!(!ctx.is_subtype(&union, &bottom));
         assert_eq!(
@@ -3378,6 +3445,7 @@ mod tests {
                 ctx.basics.node_count(),
                 ctx.products.node_count(),
                 ctx.arrows.node_count(),
+                ctx.records.node_count(),
             ),
             before
         );
@@ -3403,6 +3471,7 @@ mod tests {
         ctx.basics.normalize(difference.basics) == ctx.basics.bottom()
             && ctx.products.normalize(difference.products) == ctx.products.bottom()
             && ctx.arrows.normalize(difference.arrows) == ctx.arrows.bottom()
+            && ctx.records.normalize(difference.records) == ctx.records.bottom()
     }
 
     proptest! {

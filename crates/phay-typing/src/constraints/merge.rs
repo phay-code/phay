@@ -114,6 +114,7 @@ mod tests {
         assert_eq!(context.basics.node_count(), 0);
         assert_eq!(context.products.node_count(), 0);
         assert_eq!(context.arrows.node_count(), 0);
+        assert_eq!(context.records.node_count(), 0);
     }
 
     #[test]
@@ -232,6 +233,7 @@ mod tests {
             context.basics.node_count(),
             context.products.node_count(),
             context.arrows.node_count(),
+            context.records.node_count(),
         );
         merged.extend(&mut context, &registry, &bounds);
         assert_eq!(
@@ -239,7 +241,8 @@ mod tests {
             (
                 context.basics.node_count(),
                 context.products.node_count(),
-                context.arrows.node_count()
+                context.arrows.node_count(),
+                context.records.node_count()
             )
         );
         assert_eq!(merged.rows()[0].lower, either);

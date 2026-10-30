@@ -31,6 +31,9 @@
 //! See [`Tally`] for recursive-input and uniqueness requirements for generated
 //! variables and definition identifiers.
 //!
+//! Record constraint normalization is not implemented yet. Requesting results
+//! panics if the search reaches a record constructor, rather than ignoring it.
+//!
 //! # Example
 //!
 //! Find replacements for a variable that include every value of `lower` and
@@ -304,7 +307,8 @@ impl<T: TypeConfig> Tally<T> {
     ///
     /// Panics if a reached reference is undefined or has the wrong number of
     /// arguments, or the definition source returns an identifier already known
-    /// to the context.
+    /// to the context. Also panics if normalization reaches a record constructor;
+    /// record tallying is not implemented yet.
     pub fn next(&mut self, context: &mut TypeContext<T>) -> Option<TallySolution<T>> {
         loop {
             let mut fuel = usize::MAX;
@@ -382,6 +386,7 @@ mod tests {
 
     struct Config;
     impl TypeConfig for Config {
+        type Label = &'static str;
         type Var = Var;
         type Basic = Basic;
         type DefId = Name;
@@ -406,7 +411,10 @@ mod tests {
     }
 
     fn nodes(context: &Context) -> usize {
-        context.basics.node_count() + context.products.node_count() + context.arrows.node_count()
+        context.basics.node_count()
+            + context.products.node_count()
+            + context.arrows.node_count()
+            + context.records.node_count()
     }
 
     fn equal(context: &mut Context, left: Dnfs, right: Dnfs) -> bool {

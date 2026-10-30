@@ -3,7 +3,7 @@
 //!
 //! This crate uses **set-theoretic types**: a type describes a set of possible
 //! values. Type `A` is a subtype of `B` when every value in `A` also belongs to `B`.
-//! Types can describe basic values, pairs, functions, type variables, and
+//! Types can describe basic values, pairs, functions, records, type variables, and
 //! parameterized recursive types. Combine them with union (either type),
 //! intersection (both types), and complement (values outside a type).
 //!
@@ -21,10 +21,17 @@
 //! - **Simplify types.** Reduce a type's representation without changing which
 //!   values it describes ([`simplify`]).
 //!
+//! Records currently support construction, Boolean combinations, formatting,
+//! and structural generic operations only. Semantic checking and tallying panic
+//! if they reach a record constructor. Field operations are not implemented.
+//! Simplification preserves record constructors without simplifying their field
+//! values; semantic reductions involving them may also panic.
+//!
 //! # Using this crate
 //!
 //! Start with [`types::TypeConfig`] to supply your basic types and their
-//! relationships, as well as type variable and type definition identifiers.
+//! relationships, compile-time record labels, and variable and definition
+//! identifiers.
 //! [`types::TypeContext`] stores your types and provides the operations above.
 //! Keep types in the context that created them; mixing types from different
 //! contexts is unsupported.

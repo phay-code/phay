@@ -16,6 +16,8 @@
 //! subtyping, semantic emptiness, or BDD normalization. Reference unfolding
 //! and the consumer's basic-type predicate are part of decomposition itself.
 //! Its constructor assumptions are independent of the outer subtype query.
+//! Record-kind variable bounds are included, but reached record constructors
+//! panic until their decomposition rules are implemented.
 //!
 //! The rules correspond to Appendix C.1.1 of [Polymorphic Functions, Part 2].
 //!
@@ -33,7 +35,9 @@ use super::{
     Bound, Constraint, NormalizedConstraintSet, VariableId, VariableRegistry, VariableRole,
 };
 use crate::bdd::{Bdd, BddContext, BddPath, BddPaths};
-use crate::types::{ArrowAtom, BasicAtom, Dnfs, ProductAtom, TypeBasic, TypeConfig, TypeContext};
+use crate::types::{
+    ArrowAtom, BasicAtom, Dnfs, ProductAtom, RecordAtom, TypeBasic, TypeConfig, TypeContext,
+};
 use std::rc::Rc;
 use std::task::Poll;
 
@@ -46,6 +50,7 @@ enum Kind {
     Basic,
     Product,
     Arrow,
+    Record,
 }
 
 impl Kind {
@@ -59,6 +64,7 @@ impl Kind {
             Self::Basic => result.basics = root,
             Self::Product => result.products = root,
             Self::Arrow => result.arrows = root,
+            Self::Record => result.records = root,
         }
         result
     }
@@ -199,6 +205,8 @@ impl<V: Clone + Eq> Normalizer<V> {
     ///
     /// Panics if an encountered variable is absent from the registry or a reached
     /// reference is undefined or has the wrong arity. Context mixing is unsupported.
+    /// Reached record constructors panic because record normalization is not yet
+    /// implemented.
     pub(crate) fn next<T: TypeConfig<Var = V>>(
         &mut self,
         context: &mut TypeContext<T>,
@@ -271,7 +279,15 @@ impl<V: Clone + Eq> Normalizer<V> {
                     // without installing an assumption for an unguarded alias.
                     branch.pending.push(Task::Empty(unfolded));
                 } else {
-                    // Reverse push order makes basic, product, then arrow run.
+                    // Reverse push order makes basic, product, arrow, then record run.
+                    // Most constructor components have no record portion. Avoid
+                    // adding a continuation that can only exhaust immediately.
+                    if unfolded.records != context.records.bottom() {
+                        branch.pending.push(Task::Paths {
+                            kind: Kind::Record,
+                            cursor: context.records.paths(unfolded.records),
+                        });
+                    }
                     for (kind, cursor) in [
                         (Kind::Arrow, context.arrows.paths(unfolded.arrows)),
                         (Kind::Product, context.products.paths(unfolded.products)),
@@ -298,6 +314,12 @@ impl<V: Clone + Eq> Normalizer<V> {
                     if let Some(path) = context.arrows.next_path(&mut cursor) {
                         branch.pending.push(Task::Paths { kind, cursor });
                         return self.arrow_clause(context, branch, path);
+                    }
+                }
+                Kind::Record => {
+                    if let Some(path) = context.records.next_path(&mut cursor) {
+                        branch.pending.push(Task::Paths { kind, cursor });
+                        return self.record_clause(context, branch, path);
                     }
                 }
             },
@@ -523,6 +545,30 @@ impl<V: Clone + Eq> Normalizer<V> {
         true
     }
 
+    /// Handles only the record Boolean shell during staged integration. Reject
+    /// reached constructors, including those beside substitutable variables;
+    /// otherwise isolate a full-type bound just like any other kind. With only
+    /// protected variables left, kind-local top is nonempty.
+    fn record_clause<T: TypeConfig<Var = V>>(
+        &self,
+        context: &mut TypeContext<T>,
+        branch: &mut Branch,
+        path: BddPath<RecordAtom<V, T::DefId>>,
+    ) -> bool {
+        let clause: Clause<()> = split(path, &self.registry, |atom| match atom {
+            RecordAtom::Var(variable) => Err(variable),
+            RecordAtom::Record(_) => panic!("record constraint normalization is not implemented"),
+            RecordAtom::Ref(_, _) => unreachable!("top-level references have been unfolded"),
+        });
+        let root = context.records.top();
+        if let Some(bound) = self.isolate(context, Kind::Record, root, &clause.variables) {
+            branch.bounds.push(bound);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Removes the smallest top-level variable from an emptiness clause as a bound.
     ///
     /// `root` is the constructor conjunction in `kind`; `variables` retains all
@@ -717,11 +763,12 @@ mod tests {
         normalize(context, &[constraint(ty, context.bottom())], protected)
     }
 
-    fn node_counts(context: &Ctx) -> (usize, usize, usize) {
+    fn node_counts(context: &Ctx) -> (usize, usize, usize, usize) {
         (
             context.basics.node_count(),
             context.products.node_count(),
             context.arrows.node_count(),
+            context.records.node_count(),
         )
     }
 
@@ -878,7 +925,7 @@ mod tests {
 
         let upper = normalize(&mut context, &[constraint(alpha, int)], &[]);
         assert_eq!(upper.len(), 1);
-        assert_eq!(upper[0].len(), 3);
+        assert_eq!(upper[0].len(), 4);
         let mut combined = context.top();
         for bound in &upper[0] {
             let Bound::Upper { variable, ty } = *bound else {
@@ -888,13 +935,45 @@ mod tests {
             combined = context.intersect(&combined, &ty);
         }
         assert_semantically_equal(&mut context, &combined, &int);
-        // A product-field upper bound alone leaves every basic and arrow value
+        // A product-field upper bound alone leaves every basic, arrow, and record value
         // available. No field-local bound can independently prohibit other kinds.
         let Bound::Upper { ty, .. } = upper[0][1] else {
             unreachable!()
         };
         assert_eq!(ty.basics, context.basics.top());
         assert_eq!(ty.arrows, context.arrows.top());
+        assert_eq!(ty.records, context.records.top());
+    }
+
+    #[test]
+    fn record_shell_bounds_keep_full_complements_and_polarity() {
+        let mut ctx = Ctx::new_test();
+        let alpha = ctx.var(Var::Free(0));
+        let universe = Dnfs {
+            records: ctx.records.top(),
+            ..ctx.bottom()
+        };
+        let positive = ctx.intersect(&alpha, &universe);
+        let upper = empty(&mut ctx, positive, &[]);
+        let complement = ctx.not(&universe);
+        assert!(
+            matches!(upper.as_slice(), [bounds] if matches!(bounds.as_slice(), [Bound::Upper { ty, .. }] if *ty == complement))
+        );
+        let negative = ctx.diff(&universe, &alpha);
+        let lower = empty(&mut ctx, negative, &[]);
+        assert!(
+            matches!(lower.as_slice(), [bounds] if matches!(bounds.as_slice(), [Bound::Lower { ty, .. }] if *ty == universe))
+        );
+        assert!(empty(&mut ctx, positive, &[Var::Free(0)]).is_empty());
+        assert!(empty(&mut ctx, universe, &[]).is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "record constraint normalization is not implemented")]
+    fn reached_record_constructors_reject_unsupported_normalization() {
+        let mut ctx = Ctx::new_test();
+        let record = ctx.record([], crate::types::RecordOpenness::Closed);
+        empty(&mut ctx, record, &[]);
     }
 
     #[test]
@@ -907,7 +986,7 @@ mod tests {
         let selected = registry.id(&Var::Bound(0)).unwrap();
         let results = normalize(&mut context, &constraints, &[]);
         assert_eq!(results.len(), 1);
-        assert_eq!(results[0].len(), 3);
+        assert_eq!(results[0].len(), 4);
         for bound in &results[0] {
             let Bound::Upper { variable, ty } = *bound else {
                 panic!("expected upper bound")
@@ -927,7 +1006,7 @@ mod tests {
         let selected = registry.id(&Var::Bound(0)).unwrap();
         let results = normalize(&mut context, &constraints, &[Var::Free(0)]);
         assert_eq!(results.len(), 1);
-        assert_eq!(results[0].len(), 3);
+        assert_eq!(results[0].len(), 4);
         assert!(
             results[0]
                 .iter()
@@ -954,7 +1033,7 @@ mod tests {
         let constraints = [constraint(int, alpha), constraint(alpha, bool_)];
         let results = normalize(&mut context, &constraints, &[]);
         assert_eq!(results.len(), 1);
-        assert_eq!(results[0].len(), 4); // One lower and three field-local uppers.
+        assert_eq!(results[0].len(), 5); // One lower and four field-local uppers.
         let failing = constraint(bool_, int);
         assert!(normalize(&mut context, &[constraints[0], failing], &[]).is_empty());
     }
@@ -971,7 +1050,7 @@ mod tests {
         assert_eq!(results.len(), 2);
         for (result, variable) in results.iter().zip([Var::Free(0), Var::Free(1)]) {
             let id = registry.id(&variable).unwrap();
-            assert_eq!(result.len(), 3);
+            assert_eq!(result.len(), 4);
             assert!(
                 result
                     .iter()
@@ -1119,7 +1198,7 @@ mod tests {
         let target = context.arrow(&int, &bool_);
         let results = normalize(&mut context, &[constraint(source, target)], &[]);
         assert_eq!(results.len(), 1);
-        assert_eq!(results[0].len(), 3);
+        assert_eq!(results[0].len(), 4);
         let mut upper = top;
         for bound in &results[0] {
             let Bound::Upper { ty, .. } = bound else {
@@ -1217,7 +1296,7 @@ mod tests {
         let mut normalizer = Normalizer::new(&constraints, &registry);
         let bounds = normalizer.next(&mut context).unwrap();
         let variable = registry.id(&Var::Free(0)).unwrap();
-        assert_eq!(bounds.len(), 3);
+        assert_eq!(bounds.len(), 4);
         assert!(
             bounds
                 .iter()

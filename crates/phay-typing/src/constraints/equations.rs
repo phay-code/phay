@@ -182,6 +182,7 @@ mod tests {
     struct Cfg;
 
     impl TypeConfig for Cfg {
+        type Label = &'static str;
         type Var = Var;
         type Basic = Basic;
         type DefId = Name;
@@ -202,7 +203,8 @@ mod tests {
         assert_eq!(
             context.basics.node_count()
                 + context.products.node_count()
-                + context.arrows.node_count(),
+                + context.arrows.node_count()
+                + context.records.node_count(),
             0
         );
 
@@ -214,7 +216,8 @@ mod tests {
             .unwrap();
         let before = context.basics.node_count()
             + context.products.node_count()
-            + context.arrows.node_count();
+            + context.arrows.node_count()
+            + context.records.node_count();
         let equations = EquationSystem::from_saturated(&mut context, &registry, &bounds);
         assert!(equations.equations().is_empty());
         assert!(equations.parameters().is_empty());
@@ -222,7 +225,8 @@ mod tests {
         assert_eq!(
             context.basics.node_count()
                 + context.products.node_count()
-                + context.arrows.node_count(),
+                + context.arrows.node_count()
+                + context.records.node_count(),
             before
         );
     }

@@ -438,12 +438,48 @@ mod tests {
     use crate::testing::{Basic, Ctx, Var, arb_expr};
     use proptest::prelude::*;
 
-    fn node_counts(context: &Ctx) -> (usize, usize, usize) {
+    fn node_counts(context: &Ctx) -> (usize, usize, usize, usize) {
         (
             context.basics.node_count(),
             context.products.node_count(),
             context.arrows.node_count(),
+            context.records.node_count(),
         )
+    }
+
+    #[test]
+    fn registry_collects_and_protects_variables_in_record_values_and_arguments() {
+        use crate::types::{FieldType, RecordOpenness};
+        let mut ctx = Ctx::new_test();
+        let free = ctx.var(Var::Free(0));
+        let bound = ctx.var(Var::Bound(1));
+        let def = ctx.new_def_id();
+        let reference = ctx.reference(def, vec![bound]);
+        let body = ctx.record(
+            [
+                ("x", FieldType::required(free)),
+                ("y", FieldType::optional(reference)),
+            ],
+            RecordOpenness::Open,
+        );
+        let before = node_counts(&ctx);
+        let registry = VariableRegistry::from_constraints(
+            &ctx,
+            &[Constraint {
+                subtype: body,
+                supertype: ctx.bottom(),
+            }],
+            &[Var::Bound(1)],
+        );
+        assert_eq!(
+            registry.role(registry.id(&Var::Free(0)).unwrap()),
+            VariableRole::Substitutable
+        );
+        assert_eq!(
+            registry.role(registry.id(&Var::Bound(1)).unwrap()),
+            VariableRole::Protected
+        );
+        assert_eq!(node_counts(&ctx), before);
     }
 
     #[test]

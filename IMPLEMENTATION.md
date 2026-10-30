@@ -9,11 +9,11 @@ test inventories, or historical benchmark logs.
 
 ## Planned work
 
-1. Add immutable structural records with consumer-defined compile-time labels,
-   required/optional/absent fields, open/closed constructors, ordinary variables,
-   recursion, and known-label projection, update, deletion, and concatenation.
+1. Complete semantic support for immutable structural records, including
+   recursive checking, tallying, and known-label projection, update, deletion,
+   and concatenation.
    Preserve exact subtyping and tallying; use the conservative operation
-   approximation described in [the design mapping](crates/phay-typing/DETAILS.md#planned-record-extension).
+   approximation described in [the design mapping](crates/phay-typing/DETAILS.md#record-extension).
    Defer computed keys, key-type partitions, typed defaults, and mutation. No
    cardinality changes to `TypeBasic` are needed.
 2. Add row polymorphism later. Consider Castagna and Peyrot's *Polymorphic
@@ -23,21 +23,22 @@ test inventories, or historical benchmark logs.
 
 ### Record integration
 
-No production record support is implemented yet. Follow the published row-free
-rules mapped in `DETAILS.md`, not the later row-variable extensions. Remaining
-implementation stages are:
+Record storage and structural traversals exist, but semantic checking and
+constraint normalization still reject reached record constructors. Follow the
+published row-free rules mapped in `DETAILS.md`, not the later row-variable
+extensions. Remaining implementation stages are:
 
-1. Add configured labels, field descriptions, a record BDD arena, and structural
-   traversals through substitution, references, and variable collection.
-2. Add exact record subtyping and independent constraint normalization using
+1. Add exact record subtyping and independent constraint normalization using
    lazy paths/partitions and full-type variable bounds. Connect the independent
-   membership fixtures to production queries once records can be constructed.
-3. Complete recursive search and tallying integration, including record guards,
+   membership fixtures to production semantic queries.
+2. Complete recursive search and tallying integration, including record guards,
    scoped ancestors, protected variables, saturation, and generated definitions.
-4. Add known-label operations and their soundness checks. Derive positive
+3. Add known-label operations and their soundness checks. Derive positive
    operation forms on demand; forget only their outer existence requirements
    for update/deletion/concatenation, never negative or nested constraints.
-5. Complete simplification, rendering, and the corresponding documentation.
+4. Complete record-aware simplification and operation-result rendering.
+   Simplification currently preserves record constructors without entering their
+   values; semantic reductions involving them can still panic.
 
 When adapting Section 3.3.1 of the linked 2026 row paper, retain the existing
 `Normalizer::isolate` bound directions: `A & R` empty gives `A <= ~R`, whereas

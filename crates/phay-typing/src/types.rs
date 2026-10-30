@@ -3,7 +3,8 @@
 //! A [`TypeContext`] owns your types and their definitions. Each constructed
 //! type is represented by a [`Dnfs`] handle. Types describe sets of possible
 //! values; you can build basic types, pairs (product types), functions (arrow
-//! types), type variables, and references to parameterized definitions.
+//! types), structural records, type variables, and references to parameterized
+//! definitions.
 //!
 //! # Supplying your language's types
 //!
@@ -15,6 +16,8 @@
 //! - [`TypeDefId`] identifies type definitions using a representation you choose.
 //!   [`DefSource`] supplies unique identifiers when tallying needs to create
 //!   anonymous recursive types.
+//! - [`TypeConfig::Label`] identifies compile-time record fields; it is separate
+//!   from value types and requires no hashing or ordering.
 //!
 //! Construct a context with [`TypeContext::new`], supplying both sources. The
 //! crate provides no built-in basic types; their meaning comes from you.
@@ -27,9 +30,15 @@
 //! Combine types with union (values in either type), intersection (values in
 //! both), complement (values outside a type), or difference (values in the
 //! first but not the second). [`TypeContext::top`] contains every supported
-//! value; [`TypeContext::bottom`] is empty. Basic values, pairs, and functions
-//! are distinct categories: for example, intersecting a basic type with a pair
-//! type gives the empty type.
+//! value; [`TypeContext::bottom`] is empty. Basic values, pairs, functions, and
+//! records are distinct categories: for example, intersecting a basic type with
+//! a pair type gives the empty type.
+//!
+//! Use [`FieldType`] and [`RecordOpenness`] with [`TypeContext::record`] for
+//! required, optional, or absent fields and open or closed records. Record
+//! storage and structural traversals are supported; semantic checking, tallying,
+//! and field operations are not implemented yet. Semantic queries panic if
+//! they reach a record constructor.
 //!
 //! Register type definitions with [`TypeContext::define`] and refer to them
 //! with [`TypeContext::reference`]. You choose their identifiers, such as fully
@@ -51,12 +60,15 @@
 use crate::bdd::{Bdd, BddContext};
 use std::fmt;
 
-/// Selects your language's basic types, variable names, definition names, and
-/// sources for generated names.
+/// Selects your language's basic types, field labels, variable names, definition
+/// names, and sources for generated names.
 ///
 /// Implement this trait to configure a [`TypeContext`]. The crate supplies the
 /// type operations; you supply the meaning of basic types through [`TypeBasic`].
 pub trait TypeConfig {
+    /// Field-label identities and diagnostic names. Labels are not value types;
+    /// equality identifies the same field. No hashing or ordering is required.
+    type Label: Clone + Eq + fmt::Debug + fmt::Display;
     /// Variable identities and their free/bound status.
     type Var: TypeVar;
     /// Basic types and the relationships between them.
@@ -330,8 +342,49 @@ pub trait TypeBasic: Clone + Eq + fmt::Debug + fmt::Display {
     }
 }
 
+/// Whether labels not explicitly listed by a record constructor may be present.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RecordOpenness {
+    /// Additional fields may contain values of any type.
+    Open,
+    /// Additional fields must be absent.
+    Closed,
+}
+
+/// Possible field values and an independent permission for absence.
+///
+/// Required bottom is impossible; optional bottom requires absence. Absence is
+/// not an ordinary value and does not add a consumer-defined nil type. All
+/// value handles must belong to the context constructing the record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FieldType {
+    /// Allowed values when the field is present, as a full type.
+    pub value_type: Dnfs,
+    /// Whether the field may be absent.
+    pub may_be_absent: bool,
+}
+
+impl FieldType {
+    /// Requires the field to be present with a value of `value_type`.
+    pub fn required(value_type: Dnfs) -> Self {
+        Self {
+            value_type,
+            may_be_absent: false,
+        }
+    }
+
+    /// Permits absence or a present value of `value_type`.
+    /// Use [`TypeContext::absent_field`] for a field that must be absent.
+    pub fn optional(value_type: Dnfs) -> Self {
+        Self {
+            value_type,
+            may_be_absent: true,
+        }
+    }
+}
+
 /// A type constructed by a [`TypeContext`], describing basic values, pairs,
-/// functions, or a combination of them.
+/// functions, records, or a combination of them.
 ///
 /// This is a copyable handle, not an independently owned copy of type storage.
 /// Use it only with the context that created it. Mixing contexts is unsupported
@@ -346,7 +399,7 @@ pub trait TypeBasic: Clone + Eq + fmt::Debug + fmt::Display {
 ///
 /// # Representation
 ///
-/// The three fields describe disjoint portions of the complete type; their
+/// The four fields describe disjoint portions of the complete type; their
 /// union is the type's full set of values. Each field is a BDD handle in its
 /// own kind-specific arena. Top in a field means every value of that kind,
 /// not every supported value. Nonterminal handles from different fields are
@@ -359,6 +412,8 @@ pub struct Dnfs {
     pub(crate) products: Bdd,
     /// Function-value condition in the owning context's arrow arena.
     pub(crate) arrows: Bdd,
+    /// Record-value condition in the owning context's record arena.
+    pub(crate) records: Bdd,
 }
 
 /// Conditions interned in the basic BDD arena, interpreted only for basic values.
@@ -403,6 +458,33 @@ pub(crate) enum ArrowAtom<V, D> {
     Ref(D, Vec<Dnfs>),
 }
 
+/// Stable context-local label index. Ordering is private first-intern order,
+/// not a requirement on consumer labels or a claim about their semantics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct LabelId(usize);
+
+/// A record constructor's explicit fields in strictly increasing label-ID order.
+/// Values are full context-local types; absence and openness are independent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Record {
+    /// Explicit field overrides, sorted by stable internal label identity.
+    pub(crate) fields: Vec<(LabelId, FieldType)>,
+    /// Default presence policy for every label outside `fields`.
+    pub(crate) openness: RecordOpenness,
+}
+
+/// Conditions in the record arena. Variables and references restrict the same
+/// full types as their counterparts in every other arena.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RecordAtom<V, D> {
+    /// Immutable record constructor; field values may contain any value kind.
+    Record(Record),
+    /// Record portion of an ordinary full-type variable.
+    Var(V),
+    /// Record portion of a named definition instantiated with full-type arguments.
+    Ref(D, Vec<Dnfs>),
+}
+
 /// Stores your types and definitions and provides operations for working with them.
 ///
 /// Create a context with [`Self::new`], using a [`TypeConfig`] that selects your
@@ -426,6 +508,9 @@ pub struct TypeContext<T: TypeConfig> {
     pub(crate) basics: BddContext<BasicAtom<T::Basic, T::Var, T::DefId>>,
     pub(crate) products: BddContext<ProductAtom<T::Var, T::DefId>>,
     pub(crate) arrows: BddContext<ArrowAtom<T::Var, T::DefId>>,
+    pub(crate) records: BddContext<RecordAtom<T::Var, T::DefId>>,
+    /// Append-only label identities; the registry does not bound open records.
+    labels: Vec<T::Label>,
     /// Consumer source used by instantiation, subtype transformations, and tallying.
     /// There is no context-local variable registry enforcing its freshness.
     pub(crate) vars: T::Vars,
@@ -455,6 +540,8 @@ impl<T: TypeConfig> TypeContext<T> {
             basics: BddContext::new(),
             products: BddContext::new(),
             arrows: BddContext::new(),
+            records: BddContext::new(),
+            labels: Vec::new(),
             vars,
             defs,
             definition_ids: Vec::new(),
@@ -598,15 +685,17 @@ impl<T: TypeConfig> TypeContext<T> {
         let products = self
             .products
             .atom(ProductAtom::Ref(def.clone(), args.clone()));
-        let arrows = self.arrows.atom(ArrowAtom::Ref(def, args));
+        let arrows = self.arrows.atom(ArrowAtom::Ref(def.clone(), args.clone()));
+        let records = self.records.atom(RecordAtom::Ref(def, args));
         Dnfs {
             basics,
             products,
             arrows,
+            records,
         }
     }
 
-    /// Returns the universal type: every basic value, pair, and function.
+    /// Returns the universal type: every basic value, pair, function, and record.
     ///
     /// This is the identity for intersection. It requires no new type storage.
     pub fn top(&self) -> Dnfs {
@@ -614,6 +703,7 @@ impl<T: TypeConfig> TypeContext<T> {
             basics: self.basics.top(),
             products: self.products.top(),
             arrows: self.arrows.top(),
+            records: self.records.top(),
         }
     }
 
@@ -625,6 +715,7 @@ impl<T: TypeConfig> TypeContext<T> {
             basics: self.basics.bottom(),
             products: self.products.bottom(),
             arrows: self.arrows.bottom(),
+            records: self.records.bottom(),
         }
     }
 
@@ -638,6 +729,7 @@ impl<T: TypeConfig> TypeContext<T> {
             basics: bdd,
             products: self.products.bottom(),
             arrows: self.arrows.bottom(),
+            records: self.records.bottom(),
         }
     }
 
@@ -649,11 +741,13 @@ impl<T: TypeConfig> TypeContext<T> {
     pub fn var(&mut self, var: T::Var) -> Dnfs {
         let basics = self.basics.atom(BasicAtom::Var(var.clone()));
         let products = self.products.atom(ProductAtom::Var(var.clone()));
-        let arrows = self.arrows.atom(ArrowAtom::Var(var));
+        let arrows = self.arrows.atom(ArrowAtom::Var(var.clone()));
+        let records = self.records.atom(RecordAtom::Var(var));
         Dnfs {
             basics,
             products,
             arrows,
+            records,
         }
     }
 
@@ -665,10 +759,12 @@ impl<T: TypeConfig> TypeContext<T> {
         let basics = self.basics.union(u.basics, v.basics);
         let products = self.products.union(u.products, v.products);
         let arrows = self.arrows.union(u.arrows, v.arrows);
+        let records = self.records.union(u.records, v.records);
         Dnfs {
             basics,
             products,
             arrows,
+            records,
         }
     }
 
@@ -683,6 +779,7 @@ impl<T: TypeConfig> TypeContext<T> {
             basics: self.basics.bottom(),
             products: bdd,
             arrows: self.arrows.bottom(),
+            records: self.records.bottom(),
         }
     }
 
@@ -702,6 +799,73 @@ impl<T: TypeConfig> TypeContext<T> {
             basics: self.basics.bottom(),
             products: self.products.bottom(),
             arrows: bdd,
+            records: self.records.bottom(),
+        }
+    }
+
+    /// Describes a field that must be absent, without introducing a nil value.
+    pub fn absent_field(&self) -> FieldType {
+        FieldType::optional(self.bottom())
+    }
+
+    /// Constructs an immutable structural record type.
+    ///
+    /// Explicit fields override the open/closed policy for other labels. Open
+    /// records permit arbitrary extra fields, including labels not yet used in
+    /// this context. Closed records forbid unlisted fields. Field order does
+    /// not affect the constructor. All field value types must belong here.
+    ///
+    /// Construction does not check emptiness or simplify fields: required
+    /// bottom makes a record impossible but need not produce the bottom handle.
+    /// Record semantic checking and tallying are not implemented yet; queries
+    /// that reach a record constructor panic rather than ignore its conditions.
+    ///
+    /// # Panics
+    ///
+    /// Panics on duplicate labels, before interning labels or allocating atoms.
+    ///
+    /// ```
+    /// use phay_typing::types::{FieldType, RecordOpenness, TypeConfig, TypeContext};
+    ///
+    /// fn with_field<T: TypeConfig>(ctx: &mut TypeContext<T>, label: T::Label) {
+    ///     let field = FieldType::required(ctx.top());
+    ///     let record = ctx.record([(label, field)], RecordOpenness::Open);
+    ///     let _ = ctx.display(&record).to_string();
+    /// }
+    /// ```
+    pub fn record(
+        &mut self,
+        fields: impl IntoIterator<Item = (T::Label, FieldType)>,
+        openness: RecordOpenness,
+    ) -> Dnfs {
+        let fields: Vec<_> = fields.into_iter().collect();
+        for (index, (label, _)) in fields.iter().enumerate() {
+            assert!(
+                !fields[..index].iter().any(|(known, _)| known == label),
+                "duplicate record label: {label}"
+            );
+        }
+        let mut fields: Vec<_> = fields
+            .into_iter()
+            .map(|(label, field)| {
+                let id = match self.labels.iter().position(|known| *known == label) {
+                    Some(index) => LabelId(index),
+                    None => {
+                        let id = LabelId(self.labels.len());
+                        self.labels.push(label);
+                        id
+                    }
+                };
+                (id, field)
+            })
+            .collect();
+        fields.sort_unstable_by_key(|(label, _)| *label);
+        let records = self
+            .records
+            .atom(RecordAtom::Record(Record { fields, openness }));
+        Dnfs {
+            records,
+            ..self.bottom()
         }
     }
 
@@ -713,10 +877,12 @@ impl<T: TypeConfig> TypeContext<T> {
         let basics = self.basics.intersect(u.basics, v.basics);
         let products = self.products.intersect(u.products, v.products);
         let arrows = self.arrows.intersect(u.arrows, v.arrows);
+        let records = self.records.intersect(u.records, v.records);
         Dnfs {
             basics,
             products,
             arrows,
+            records,
         }
     }
 
@@ -729,10 +895,12 @@ impl<T: TypeConfig> TypeContext<T> {
         let basics = self.basics.not(t.basics);
         let products = self.products.not(t.products);
         let arrows = self.arrows.not(t.arrows);
+        let records = self.records.not(t.records);
         Dnfs {
             basics,
             products,
             arrows,
+            records,
         }
     }
 
@@ -745,17 +913,22 @@ impl<T: TypeConfig> TypeContext<T> {
         let basics = self.basics.diff(u.basics, v.basics);
         let products = self.products.diff(u.products, v.products);
         let arrows = self.arrows.diff(u.arrows, v.arrows);
+        let records = self.records.diff(u.records, v.records);
         Dnfs {
             basics,
             products,
             arrows,
+            records,
         }
     }
 
     /// Returns a formula view of `d` for use with formatting macros or `to_string`.
     ///
     /// Uses `|`, `&`, and `~` for union, intersection, and complement; `x` for
-    /// pairs; and `->` for functions. `⊤` and `⊥` denote the universe of a kind
+    /// pairs; and `->` for functions. Records use `{ x: T }` for required fields,
+    /// `x?: T` for optional fields (including `x?: ⊥` for absence), and `...` for
+    /// openness. Field order follows context-local label registration, not the
+    /// consumer's lexical order. `⊤` and `⊥` denote the universe of a kind
     /// and the empty type. Identical consecutive kind renderings are collapsed,
     /// so a variable is normally shown once rather than once per kind.
     ///
@@ -774,8 +947,8 @@ impl<T: TypeConfig> TypeContext<T> {
 
     /// Returns a tree view of `d`'s stored structure for debugging.
     ///
-    /// Sections `basics`, `products`, and `arrows` show the kind fields, omitting
-    /// those stored as bottom. Nodes show a type condition and branches:
+    /// Sections `basics`, `products`, `arrows`, and `records` show the kind fields,
+    /// omitting those stored as bottom. Nodes show a type condition and branches:
     /// `1` requires the condition, `0` requires its complement, and `?` adds an
     /// alternative without either requirement. `⊤` ends a branch with no further
     /// requirements; empty branches are omitted. Stored bottom prints `⊥`.
@@ -849,6 +1022,12 @@ impl<T: TypeConfig> fmt::Display for RenderedDnfTrees<'_, T> {
                 .format_tree_with(ty.arrows, |atom| arrow_atom_label(ctx, atom, DISPLAY_DEPTH));
             sections.push(format!("arrows\n{}", indent_lines(&tree, 1)));
         }
+        if ty.records != ctx.records.bottom() {
+            let tree = ctx.records.format_tree_with(ty.records, |atom| {
+                record_atom_label(ctx, atom, DISPLAY_DEPTH)
+            });
+            sections.push(format!("records\n{}", indent_lines(&tree, 1)));
+        }
         if sections.is_empty() {
             f.write_str("⊥")
         } else {
@@ -869,7 +1048,8 @@ fn indent_lines(text: &str, levels: usize) -> String {
 
 /// Renders a stored full type with a nesting budget, not a semantic canonical form.
 /// Stop at zero before visiting atoms. Omit bottom fields and combine remaining
-/// formulas in basic/product/arrow order. No definitions or sources are consulted.
+/// formulas in basic/product/arrow/record order. No definitions or sources are
+/// consulted.
 /// All nonterminal handles in d and nested components must belong to ctx.
 fn render_dnfs<T: TypeConfig>(ctx: &TypeContext<T>, d: &Dnfs, depth: usize) -> String {
     if depth == 0 {
@@ -884,6 +1064,12 @@ fn render_dnfs<T: TypeConfig>(ctx: &TypeContext<T>, d: &Dnfs, depth: usize) -> S
     }
     if d.arrows != ctx.arrows.bottom() {
         parts.push(render_arrows(ctx, d.arrows, depth));
+    }
+    if d.records != ctx.records.bottom() {
+        parts.push(
+            ctx.records
+                .format_with(d.records, |atom| record_atom_label(ctx, atom, depth)),
+        );
     }
     // Variables and references appear in every kind arena with identical labels.
     // Deduplicate consecutive strings for readability, not semantic equivalence:
@@ -968,6 +1154,41 @@ fn arrow_atom_label<T: TypeConfig>(
     }
 }
 
+/// Labels record fields without unfolding references or inspecting their meaning.
+/// Optional bottom is shown explicitly, not detected through semantic checking.
+fn record_atom_label<T: TypeConfig>(
+    ctx: &TypeContext<T>,
+    atom: &RecordAtom<T::Var, T::DefId>,
+    depth: usize,
+) -> String {
+    match atom {
+        RecordAtom::Var(var) => var.to_string(),
+        RecordAtom::Ref(def, args) => render_reference(ctx, def, args, depth),
+        RecordAtom::Record(record) => {
+            let mut fields: Vec<_> = record
+                .fields
+                .iter()
+                .map(|(label, field)| {
+                    format!(
+                        "{}{}: {}",
+                        ctx.labels[label.0],
+                        if field.may_be_absent { "?" } else { "" },
+                        render_dnfs(ctx, &field.value_type, depth - 1)
+                    )
+                })
+                .collect();
+            if record.openness == RecordOpenness::Open {
+                fields.push("...".to_owned());
+            }
+            if fields.is_empty() {
+                "{}".to_owned()
+            } else {
+                format!("{{ {} }}", fields.join(", "))
+            }
+        }
+    }
+}
+
 /// Renders only an identifier and positional arguments, never a registered body.
 /// Nonempty arguments consume one label level; depth must be positive then.
 /// Parameterless references render even if undefined, so formatting does not
@@ -1006,7 +1227,18 @@ mod tests {
 
     struct ScriptedCfg;
 
+    // Deliberately no Hash or Ord; display text need not identify a field.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct Label(u8);
+
+    impl fmt::Display for Label {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("field")
+        }
+    }
+
     impl TypeConfig for ScriptedCfg {
+        type Label = Label;
         type Var = Var;
         type Basic = Basic;
         type DefId = Name;
@@ -1026,6 +1258,7 @@ mod tests {
             ctx.basics.node_count(),
             ctx.products.node_count(),
             ctx.arrows.node_count(),
+            ctx.records.node_count(),
         );
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             ctx.fresh_def_id();
@@ -1044,7 +1277,8 @@ mod tests {
             (
                 ctx.basics.node_count(),
                 ctx.products.node_count(),
-                ctx.arrows.node_count()
+                ctx.arrows.node_count(),
+                ctx.records.node_count()
             )
         );
     }
@@ -1057,6 +1291,7 @@ mod tests {
             ctx.basics.node_count(),
             ctx.products.node_count(),
             ctx.arrows.node_count(),
+            ctx.records.node_count(),
         );
         for expected in [Name(7), Name(9), Name(11)] {
             let def = ctx.fresh_def_id();
@@ -1069,7 +1304,8 @@ mod tests {
             (
                 ctx.basics.node_count(),
                 ctx.products.node_count(),
-                ctx.arrows.node_count()
+                ctx.arrows.node_count(),
+                ctx.records.node_count()
             )
         );
     }
@@ -1239,6 +1475,10 @@ mod tests {
                 arrows: alpha.arrows,
                 ..ctx.bottom()
             },
+            Dnfs {
+                records: alpha.records,
+                ..ctx.bottom()
+            },
         ] {
             assert_definition_rejected(&mut ctx, vec![], body);
         }
@@ -1293,6 +1533,7 @@ mod tests {
             ctx.basics.node_count(),
             ctx.products.node_count(),
             ctx.arrows.node_count(),
+            ctx.records.node_count(),
         );
         assert_definition_rejected(&mut ctx, vec![], body);
         assert_eq!(
@@ -1301,6 +1542,7 @@ mod tests {
                 ctx.basics.node_count(),
                 ctx.products.node_count(),
                 ctx.arrows.node_count(),
+                ctx.records.node_count(),
             )
         );
     }
@@ -1363,6 +1605,7 @@ mod tests {
         assert_ne!(int.basics, ctx.basics.bottom());
         assert_eq!(int.products, ctx.products.bottom());
         assert_eq!(int.arrows, ctx.arrows.bottom());
+        assert_eq!(int.records, ctx.records.bottom());
     }
 
     #[test]
@@ -1372,6 +1615,7 @@ mod tests {
         assert_ne!(alpha.basics, ctx.basics.bottom());
         assert_ne!(alpha.products, ctx.products.bottom());
         assert_ne!(alpha.arrows, ctx.arrows.bottom());
+        assert_ne!(alpha.records, ctx.records.bottom());
     }
 
     #[test]
@@ -1385,6 +1629,7 @@ mod tests {
         assert_eq!(both.basics, ctx.basics.bottom());
         assert_eq!(both.products, ctx.products.bottom());
         assert_eq!(both.arrows, ctx.arrows.bottom());
+        assert_eq!(both.records, ctx.records.bottom());
     }
 
     #[test]
@@ -1397,15 +1642,17 @@ mod tests {
         assert_ne!(either.basics, ctx.basics.bottom());
         assert_eq!(either.products, alpha.products);
         assert_eq!(either.arrows, alpha.arrows);
+        assert_eq!(either.records, alpha.records);
 
         let both = ctx.intersect(&alpha, &int);
         assert_ne!(both.basics, ctx.basics.bottom());
         assert_eq!(both.products, ctx.products.bottom());
         assert_eq!(both.arrows, ctx.arrows.bottom());
+        assert_eq!(both.records, ctx.records.bottom());
     }
 
     #[test]
-    fn union_of_records_costs_one_node() {
+    fn union_of_basics_costs_one_node() {
         // Only the basic-field operation creates a node.
         let mut ctx = Ctx::new_test();
         let int = ctx.basic(Basic::Int);
@@ -1422,6 +1669,7 @@ mod tests {
         assert_eq!(ctx.basics.low(either.basics), ctx.basics.bottom());
         assert_eq!(either.products, ctx.products.bottom());
         assert_eq!(either.arrows, ctx.arrows.bottom());
+        assert_eq!(either.records, ctx.records.bottom());
     }
 
     #[test]
@@ -1433,6 +1681,162 @@ mod tests {
         let second = ctx.product(&int, &string);
         assert_eq!(first, second);
         assert_eq!(ctx.products.node_count(), 1);
+    }
+
+    #[test]
+    fn record_labels_use_equality_and_canonical_internal_order() {
+        let mut ctx = scripted_context(&[]);
+        let field = FieldType::required(ctx.top());
+        let first = ctx.record(
+            [(Label(2), field), (Label(1), field)],
+            RecordOpenness::Closed,
+        );
+        let before = ctx.records.node_count();
+        let second = ctx.record(
+            [(Label(1), field), (Label(2), field)],
+            RecordOpenness::Closed,
+        );
+        assert_eq!(first, second);
+        assert_eq!(ctx.records.node_count(), before);
+        assert_eq!(ctx.labels, vec![Label(2), Label(1)]);
+        let RecordAtom::Record(record) = ctx.records.node_atom(first.records) else {
+            panic!("expected record")
+        };
+        assert_eq!(
+            record.fields.iter().map(|(id, _)| id.0).collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        assert_eq!(record.fields.len(), 2); // Equal display names are distinct labels.
+    }
+
+    #[test]
+    fn duplicate_record_labels_are_rejected_without_context_changes() {
+        let mut ctx = Ctx::new_test();
+        let field = FieldType::optional(ctx.top());
+        ctx.record([("existing", field)], RecordOpenness::Open);
+        let before = crate::testing::type_node_count(&ctx);
+        let labels = ctx.labels.clone();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ctx.record(
+                [("new", field), ("existing", field), ("new", field)],
+                RecordOpenness::Closed,
+            );
+        }));
+        assert!(result.is_err());
+        assert_eq!(ctx.labels, labels);
+        assert_eq!(crate::testing::type_node_count(&ctx), before);
+    }
+
+    #[test]
+    fn record_storage_keeps_presence_openness_and_full_value_types() {
+        let mut ctx = Ctx::new_test();
+        let int = ctx.basic(Basic::Int);
+        let function = ctx.arrow(&int, &ctx.top());
+        let pair = ctx.product(&int, &function);
+        let value = ctx.union(&pair, &int);
+        let fields = [
+            ("required", FieldType::required(value)),
+            ("optional", FieldType::optional(value)),
+            ("absent", ctx.absent_field()),
+        ];
+        let closed = ctx.record(fields, RecordOpenness::Closed);
+        let open = ctx.record(fields, RecordOpenness::Open);
+        assert_ne!(closed, open);
+        assert_eq!(closed.basics, ctx.basics.bottom());
+        assert_eq!(closed.products, ctx.products.bottom());
+        assert_eq!(closed.arrows, ctx.arrows.bottom());
+        let RecordAtom::Record(record) = ctx.records.node_atom(closed.records) else {
+            panic!("expected record")
+        };
+        assert_eq!(
+            record
+                .fields
+                .iter()
+                .map(|(_, field)| *field)
+                .collect::<Vec<_>>(),
+            fields.map(|(_, field)| field)
+        );
+        assert_eq!(ctx.absent_field(), FieldType::optional(ctx.bottom()));
+        let impossible = ctx.record(
+            [("x", FieldType::required(ctx.bottom()))],
+            RecordOpenness::Closed,
+        );
+        assert_ne!(impossible, ctx.bottom()); // Construction does no semantic checking.
+    }
+
+    #[test]
+    fn record_boolean_operations_keep_the_fourth_kind() {
+        let mut ctx = Ctx::new_test();
+        let r = ctx.record([], RecordOpenness::Closed);
+        let s = ctx.record([], RecordOpenness::Open);
+        let int = ctx.basic(Basic::Int);
+        let pair = ctx.product(&int, &int);
+        let arrow = ctx.arrow(&int, &int);
+        for other in [int, pair, arrow] {
+            assert_eq!(ctx.intersect(&r, &other), ctx.bottom());
+            let union = ctx.union(&r, &other);
+            assert_eq!(union.records, r.records);
+        }
+        let not_r = ctx.not(&r);
+        assert_eq!(not_r.basics, ctx.basics.top());
+        assert_eq!(not_r.products, ctx.products.top());
+        assert_eq!(not_r.arrows, ctx.arrows.top());
+        assert_eq!(ctx.union(&r, &not_r), ctx.top());
+        assert_eq!(ctx.intersect(&r, &not_r), ctx.bottom());
+        assert_eq!(ctx.diff(&r, &r), ctx.bottom());
+        assert_eq!(ctx.not(&not_r), r);
+        let union = ctx.union(&r, &s);
+        assert_eq!(ctx.records.lazy(union.records), s.records);
+        assert_eq!(ctx.records.high(union.records), ctx.records.top());
+        let both = ctx.intersect(&r, &s);
+        assert_ne!(both.records, ctx.records.bottom());
+        assert_eq!(both.basics, ctx.basics.bottom());
+    }
+
+    #[test]
+    fn record_rendering_shows_presence_openness_and_nested_values() {
+        let mut ctx = Ctx::new_test();
+        let empty = ctx.record([], RecordOpenness::Closed);
+        let any = ctx.record([], RecordOpenness::Open);
+        assert_eq!(ctx.display(&empty).to_string(), "{}");
+        assert_eq!(ctx.display(&any).to_string(), "{ ... }");
+        let int = ctx.basic(Basic::Int);
+        let record = ctx.record(
+            [
+                ("x", FieldType::required(int)),
+                ("y", FieldType::optional(empty)),
+                ("z", ctx.absent_field()),
+            ],
+            RecordOpenness::Open,
+        );
+        let label = "{ x: Int, y?: {}, z?: ⊥, ... }";
+        let before = crate::testing::type_node_count(&ctx);
+        assert_eq!(ctx.display(&record).to_string(), label);
+        assert_eq!(
+            ctx.tree(&record).to_string(),
+            format!("records\n  {label}\n    1 ⊤")
+        );
+        assert_eq!(crate::testing::type_node_count(&ctx), before);
+        let mut nested = empty;
+        for _ in 0..8 {
+            nested = ctx.record([("x", FieldType::required(nested))], RecordOpenness::Closed);
+        }
+        assert!(ctx.display(&nested).to_string().contains("..."));
+    }
+
+    #[test]
+    fn record_definitions_reject_hidden_undeclared_variables() {
+        let mut ctx = Ctx::new_test();
+        let free = ctx.var(Var::Free(0));
+        let bound = ctx.var(Var::Bound(0));
+        let undefined = ctx.new_def_id();
+        let reference = ctx.reference(undefined, vec![bound]);
+        for value in [free, bound, reference] {
+            let body = ctx.record([("x", FieldType::optional(value))], RecordOpenness::Open);
+            assert_definition_rejected(&mut ctx, vec![], body);
+            let complement = ctx.not(&body);
+            assert_definition_rejected(&mut ctx, vec![], complement);
+        }
     }
 
     #[test]
@@ -1520,11 +1924,13 @@ mod tests {
         assert_eq!(either.basics, ctx.basics.top());
         assert_eq!(either.products, ctx.products.top());
         assert_eq!(either.arrows, ctx.arrows.top());
+        assert_eq!(either.records, ctx.records.top());
 
         let both = ctx.intersect(&t, &not_t);
         assert_eq!(both.basics, ctx.basics.bottom());
         assert_eq!(both.products, ctx.products.bottom());
         assert_eq!(both.arrows, ctx.arrows.bottom());
+        assert_eq!(both.records, ctx.records.bottom());
     }
 
     #[test]
@@ -1538,6 +1944,7 @@ mod tests {
         assert_eq!(all.basics, ctx.basics.top());
         assert_eq!(all.products, ctx.products.top());
         assert_eq!(all.arrows, ctx.arrows.top());
+        assert_eq!(all.records, ctx.records.top());
 
         let same = ctx.intersect(&int, &top);
         assert_eq!(same, int);
@@ -1546,6 +1953,7 @@ mod tests {
         assert_eq!(nothing.basics, ctx.basics.bottom());
         assert_eq!(nothing.products, ctx.products.bottom());
         assert_eq!(nothing.arrows, ctx.arrows.bottom());
+        assert_eq!(nothing.records, ctx.records.bottom());
     }
 
     #[test]

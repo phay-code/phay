@@ -12,10 +12,10 @@ For unfinished work, limitations, and performance investigations, see the
 ## Representation
 
 Types are sets of values, so union, intersection, and complement have their
-ordinary set meanings. Pairs, functions, and basic values form three disjoint
-value kinds. [`Dnfs`](src/types.rs) stores one Boolean expression for each
+ordinary set meanings. Pairs, functions, basic values, and records form four
+disjoint value kinds. [`Dnfs`](src/types.rs) stores one Boolean expression for each
 kind. Operations apply field by field; top in the product field means every
-pair, not every value. A variable or definition reference appears in all three
+pair, not every value. A variable or definition reference appears in all four
 fields because it can describe values of any kind.
 
 Those expressions are stored as binary decision diagrams (BDDs): shared graphs
@@ -219,29 +219,43 @@ are removed without changing the family; shared definition bodies remain
 unchanged. Combining relevant parameters or removing subsumed families is
 separate planned work, not part of this cleanup.
 
-## Planned record extension
+## Record extension
 
-Production types do not yet include records. The selected extension adds a
-fourth value kind for immutable structural records, with consumer-defined
-field labels, required/optional/absent fields, and open/closed constructors.
-It does not add computed keys, typed defaults, row variables, or mutation.
+Records are a fourth value kind for immutable structural records, with
+consumer-defined field labels, required/optional/absent fields, and open/closed
+constructors. Construction, Boolean combinations, rendering, substitution,
+variable collection, and reference unfolding support them. Record constructor
+semantics, tallying, and field operations are not implemented: reached
+constructors panic in semantic checks and constraint normalization.
+Simplification preserves record constructors and their values unchanged,
+while still reducing variable/reference expressions when supported.
+The extension does not add computed keys, typed defaults, row variables, or
+mutation.
 The remaining work is tracked in the [implementation notes](../../IMPLEMENTATION.md).
 
 ### Representation and field semantics
 
-Keep record constructors, variables, and references in a new kind-local BDD
+Record constructors, variables, and references live in a kind-local BDD
 arena, like products and arrows. The tuple reduction in [Implementing
 Set-Theoretic Types](#implementing-set-theoretic-types), Section 6.1, is an
 algorithm for constructor decomposition, not a replacement for BDD storage or
 a requirement to encode public record types as products.
 
+`TypeConfig::Label` provides field identities. Labels are privately interned by
+equality into stable integer IDs; constructor fields are sorted by these IDs.
+This shares constructors independently of input order without requiring
+consumer labels to support hashing or sorting. Diagnostic names do not define
+identity. Duplicate labels are rejected before changing the label or BDD arenas.
+The label registry is separate from basic types and from definition identities.
+
 A field description is a pair `(value_type, may_be_absent)`. Required `Int`
 is `(Int, false)`, optional `Int` is `(Int, true)`, and a forbidden field is
 `(bottom, true)`. A required empty-valued field makes the record impossible;
-an optional empty-valued field merely requires absence. Field union and
-intersection combine the value types and apply OR and AND to the absence
-flags. Field complement complements the full value type and negates the
-absence flag. Absence itself is not a value or a consumer basic type.
+an optional empty-valued field merely requires absence. Construction stores
+these descriptions without deciding emptiness. For the planned semantic
+algorithms, field union and intersection combine the value types and apply OR
+and AND to the absence flags. Field complement complements the full value type
+and negates the absence flag. Absence itself is not a value or a consumer basic type.
 
 An unlisted field defaults to absent in a closed constructor and optional
 `top` in an open one. Openness includes labels not yet interned by the
@@ -261,7 +275,7 @@ needed for this extension.
 | Section 3.2: remove noncontradictory outer variable literals for universal emptiness | A record-kind path handler in `subtype.rs`; retain nested occurrences and the record-kind restriction. |
 | Proposition 3.3: optional-type subtyping | Field-value emptiness plus an independent absence test. |
 | Proposition 3.6: record containment | Lazy decomposition over mentioned labels and an additional-fields case, in both `subtype.rs` and `constraints/normalize.rs`. |
-| Section 3.3.1: isolate substitutable variables | Reuse `Normalizer::isolate`, embedding record clauses in full `Dnfs` before complementing bounds. |
+| Section 3.3.1: isolate substitutable variables | `Normalizer::isolate` already handles the constructor-free record shell, embedding clauses in full `Dnfs` before complementing bounds; constructor clauses remain deferred. |
 | Section 3.3.1: normalize constructor-only clauses | Extend the independent normalizer with record tasks; leave merging, saturation, and equation solving generic. |
 
 For constructor decomposition, collect the labels mentioned by the positive
@@ -405,8 +419,8 @@ Giuseppe Castagna, *Typing Records, Maps, and Structs*. PACMPL 7, ICFP, 2023.
 Develops semantic record and map types, decomposition rules, and operations
 such as field selection, concatenation, and deletion. Section 3 and the
 open/closed specialization of Sections 4.1--4.3 guide the planned extension
-above. General maps and computed keys are outside that scope. No production
-record value kind, operation API, or solver stage is implemented yet.
+above. General maps and computed keys are outside that scope. Record storage
+is implemented; the operation API and constructor decomposition are not.
 
 ### Implementing set-theoretic types
 
@@ -417,8 +431,8 @@ PACMPL 10, OOPSLA2, 2026. [Author's extended PDF](https://mlaurent.ovh/publicati
 Section 6.1 describes open/closed records with optional fields, ordinary
 polymorphism, and tuple-like subtyping/tallying decomposition, without row
 polymorphism. Section 5.1 and Appendix A explain the tagged-variable account.
-These guide the planned record integration, not a change to the crate's
-existing BDD layout, simplification policy, or recursive-search implementation.
+These guide record representation and the planned semantic integration, without
+replacing the crate's BDD layout or recursive-search implementation.
 
 ### Row polymorphism
 

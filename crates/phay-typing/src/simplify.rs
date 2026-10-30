@@ -4,6 +4,8 @@
 //! For example, a pair with an empty component cannot contain any values, so
 //! it can be removed from a union. Simplification also handles redundancies
 //! inside pair components, function input/output types, and reference arguments.
+//! Record constructors and their field values are preserved without simplification.
+//! Semantic reductions involving records may panic until record checking is implemented.
 //! It preserves the meaning of type variables rather than assigning them types.
 //!
 //! Simplification is optional: type construction and constraint solving do not
@@ -37,16 +39,17 @@
 //! ```
 
 use crate::bdd::Bdd;
-use crate::types::{ArrowAtom, BasicAtom, Dnfs, ProductAtom, TypeConfig, TypeContext};
+use crate::types::{ArrowAtom, BasicAtom, Dnfs, ProductAtom, RecordAtom, TypeConfig, TypeContext};
 use std::collections::HashMap;
 
 /// Selects a kind-local arena and keeps equal BDD indexes in different arenas
-/// distinct in memo keys. Component types still span all three kinds.
+/// distinct in memo keys. Component types span all four kinds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Kind {
     Basic,
     Product,
     Arrow,
+    Record,
 }
 
 impl Kind {
@@ -58,6 +61,7 @@ impl Kind {
             Self::Basic => ty.basics = field,
             Self::Product => ty.products = field,
             Self::Arrow => ty.arrows = field,
+            Self::Record => ty.records = field,
         }
         ty
     }
@@ -81,6 +85,11 @@ impl Kind {
                 context.arrows.lazy(field),
                 context.arrows.low(field),
             ],
+            Self::Record => [
+                context.records.high(field),
+                context.records.lazy(field),
+                context.records.low(field),
+            ],
         }
     }
 
@@ -98,6 +107,7 @@ impl Kind {
             Self::Basic => context.basics.rebuild_node(atom, high, lazy, low),
             Self::Product => context.products.rebuild_node(atom, high, lazy, low),
             Self::Arrow => context.arrows.rebuild_node(atom, high, lazy, low),
+            Self::Record => context.records.rebuild_node(atom, high, lazy, low),
         }
     }
 
@@ -107,6 +117,7 @@ impl Kind {
             Self::Basic => context.basics.not(atom),
             Self::Product => context.products.not(atom),
             Self::Arrow => context.arrows.not(atom),
+            Self::Record => context.records.not(atom),
         }
     }
 
@@ -127,6 +138,15 @@ impl Kind {
             Self::Arrow => match context.arrows.node_atom(field) {
                 ArrowAtom::Arrow(a, b) => vec![*a, *b],
                 ArrowAtom::Ref(_, args) => args.clone(),
+                _ => Vec::new(),
+            },
+            Self::Record => match context.records.node_atom(field) {
+                RecordAtom::Record(record) => record
+                    .fields
+                    .iter()
+                    .map(|(_, field)| field.value_type)
+                    .collect(),
+                RecordAtom::Ref(_, args) => args.clone(),
                 _ => Vec::new(),
             },
         }
@@ -175,11 +195,13 @@ impl<T: TypeConfig> TypeContext<T> {
     /// internal variables for subtype checks, even when the result is small.
     /// It introduces no new variables in the result, generates no definition
     /// identifiers, and leaves registered definitions unchanged.
+    /// Record constructors are preserved without simplifying their field values.
     ///
     /// # Panics
     ///
     /// Panics if a reference reached during a semantic check is undefined or
-    /// has the wrong number of arguments.
+    /// has the wrong number of arguments, or a semantic check reaches an
+    /// unsupported record constructor.
     ///
     /// ```
     /// use phay_typing::types::{Dnfs, TypeConfig, TypeContext};
@@ -211,6 +233,7 @@ impl Simplifier {
             basics: self.field(context, Kind::Basic, ty.basics),
             products: self.field(context, Kind::Product, ty.products),
             arrows: self.field(context, Kind::Arrow, ty.arrows),
+            records: self.field(context, Kind::Record, ty.records),
         };
         self.types.insert(*ty, result);
         result
@@ -226,6 +249,13 @@ impl Simplifier {
         field: Bdd,
     ) -> Bdd {
         if field.is_terminal() {
+            return field;
+        }
+        // Record constructor simplification is deferred. Keep the expression
+        // intact at this constructor rather than interpreting its fields. The
+        // variable/reference shell still needs ordinary semantic reduction.
+        if kind == Kind::Record && matches!(context.records.node_atom(field), RecordAtom::Record(_))
+        {
             return field;
         }
         if let Some(&result) = self.fields.get(&(kind, field)) {
@@ -279,6 +309,16 @@ impl Simplifier {
                     atom => atom,
                 };
                 context.basics.atom(atom)
+            }
+            Kind::Record => {
+                let atom = context.records.node_atom(field).clone();
+                let atom = match atom {
+                    RecordAtom::Ref(id, args) => {
+                        RecordAtom::Ref(id, self.arguments(context, &args))
+                    }
+                    atom => atom,
+                };
+                context.records.atom(atom)
             }
             Kind::Product => {
                 let atom = context.products.node_atom(field).clone();
@@ -441,6 +481,7 @@ impl Simplifier {
                 (Kind::Basic, component.basics),
                 (Kind::Product, component.products),
                 (Kind::Arrow, component.arrows),
+                (Kind::Record, component.records),
             ] {
                 cost = cost.saturating_add(self.cost(context, kind, field));
             }
@@ -486,6 +527,7 @@ mod tests {
 
     struct NumericConfig;
     impl TypeConfig for NumericConfig {
+        type Label = &'static str;
         type Var = Var;
         type Basic = Numeric;
         type DefId = crate::testing::Name;
@@ -498,6 +540,18 @@ mod tests {
         assert!(context.is_equivalent(&original, &result));
         assert_eq!(result, expected);
         result
+    }
+
+    #[test]
+    fn record_constructors_are_preserved_without_interpreting_values() {
+        let mut ctx = Ctx::new_test();
+        let unknown = ctx.new_def_id();
+        let reference = ctx.reference(unknown, vec![]);
+        let record = ctx.record(
+            [("x", crate::types::FieldType::optional(reference))],
+            crate::types::RecordOpenness::Open,
+        );
+        assert_eq!(ctx.simplify(&record), record);
     }
 
     #[test]

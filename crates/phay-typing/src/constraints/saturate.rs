@@ -269,7 +269,9 @@ mod tests {
                 };
                 let registry = VariableRegistry::from_constraints(&context, &inputs, &protected);
                 let mut cursor = Saturator::from_constraints(&inputs, &registry);
-                let allowance = 16 * size + 64;
+                // Four-kind bounds add record-shell normalization work per tag.
+                // Keep the same linear continuation budget, with that overhead.
+                let allowance = 20 * size + 64;
                 let mut fuel = allowance;
                 let before = type_node_count(&context);
                 let result = match cursor.poll_next(&mut context, &mut fuel) {
@@ -650,6 +652,7 @@ mod tests {
             context.basics.node_count(),
             context.products.node_count(),
             context.arrows.node_count(),
+            context.records.node_count(),
         );
         let mut cursor = Saturator::new(&bounds, &registry);
         assert_eq!(
@@ -657,7 +660,8 @@ mod tests {
             (
                 context.basics.node_count(),
                 context.products.node_count(),
-                context.arrows.node_count()
+                context.arrows.node_count(),
+                context.records.node_count()
             )
         );
         assert!(cursor.next(&mut context).is_some());

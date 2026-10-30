@@ -6,9 +6,9 @@ checker or phay's language-level types.
 
 Types describe sets of possible values. A type `A` is a subtype of `B` when
 every value in `A` also belongs to `B`. You can describe basic values, pairs,
-functions, type variables, and parameterized recursive types, then combine them
-with union (either type), intersection (both types), and complement (values
-outside a type).
+functions, records, type variables, and parameterized recursive types. Combine
+them with union (either type), intersection (both types), and complement
+(values outside a type).
 
 ## Capabilities
 
@@ -33,6 +33,9 @@ Implement [`TypeConfig`](src/types.rs) to supply:
   excluded basic types is empty (`TypeBasic::conjunction_is_empty`). Basic
   types may contain or partially overlap one another.
 - Variable and definition identities (`TypeVar` and `TypeDefId`).
+- Compile-time record labels (`TypeConfig::Label`), with cloning, equality,
+  and diagnostic formatting. Labels are field identities, not value types;
+  neither hashing nor ordering is required.
 - Sources of fresh variables and generated definition identifiers (`VarSource`
   and `DefSource`). Keep generated names distinct from consumer-chosen names.
 
@@ -66,6 +69,23 @@ fn compare_pairs<T: TypeConfig>(ctx: &mut TypeContext<T>) {
 The reverse fails because `alpha` values need not belong to `beta`. These
 checks do not choose replacements for either variable; use `tally` when that
 is the task. See `TypeBasic`'s Rustdoc for concrete basic-type configurations.
+
+## Records: representation support only
+
+Use `record` with `FieldType::required`, `FieldType::optional`, or `absent_field`.
+For example, a required integer field must exist and contain an integer; an
+optional integer field may instead be missing. An absent field must be missing,
+not present with a nil value. `RecordOpenness::Open` permits arbitrary unlisted
+fields, whereas `Closed` forbids them. Open records also permit labels that have
+not yet been used in the context.
+
+Construction, Boolean combinations, formatting, generic instantiation,
+substitution, and variable collection support records, including recursive
+references inside fields. **Record semantic checking, tallying, and field
+operations are not implemented yet.** Semantic queries that reach record
+constructors panic instead of ignoring them. Simplification preserves record
+constructors without simplifying their fields; semantic reductions involving
+them may also panic. Handle equality remains a representation comparison.
 
 ## Recursive inputs and limits
 

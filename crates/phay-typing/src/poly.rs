@@ -34,7 +34,9 @@
 //! apply one substitution and then another, use [`TypeContext::compose`].
 
 use crate::bdd::Bdd;
-use crate::types::{ArrowAtom, BasicAtom, Dnfs, ProductAtom, TypeConfig, TypeContext, TypeVar};
+use crate::types::{
+    ArrowAtom, BasicAtom, Dnfs, ProductAtom, RecordAtom, TypeConfig, TypeContext, TypeVar,
+};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -144,9 +146,9 @@ impl<T: TypeConfig> Polytype<T> {
 impl<T: TypeConfig> TypeContext<T> {
     /// Replaces variables throughout `t` using the bindings in `sigma`.
     ///
-    /// Replacement includes pair components, function inputs and outputs, and
-    /// reference arguments. It does not unfold references or change definition
-    /// bodies. Every variable with a binding is replaced, regardless of
+    /// Replacement includes pair components, function inputs and outputs, record
+    /// field values, and reference arguments. It does not unfold references or
+    /// change definition bodies. Every variable with a binding is replaced, regardless of
     /// [`TypeVar::is_free`]; other variables stay unchanged.
     ///
     /// Bindings apply simultaneously, not repeatedly to their own results.
@@ -179,10 +181,12 @@ impl<T: TypeConfig> TypeContext<T> {
         let basics = self.rewrite_basics(&mut memo, Some(sigma), t.basics);
         let products = self.rewrite_products(&mut memo, Some(sigma), t.products);
         let arrows = self.rewrite_arrows(&mut memo, Some(sigma), t.arrows);
+        let records = self.rewrite_records(&mut memo, Some(sigma), t.records);
         Dnfs {
             basics,
             products,
             arrows,
+            records,
         }
     }
 
@@ -299,7 +303,7 @@ impl<T: TypeConfig> TypeContext<T> {
     ///
     /// Each variable appears once, in first-encounter order in the stored
     /// expression. This includes pair components, function inputs and outputs,
-    /// and reference arguments, but not definition bodies.
+    /// record field values, and reference arguments, but not definition bodies.
     ///
     /// A listed variable may not affect which values the type describes; use
     /// [`Self::meaningful_vars`] to exclude those variables. This method does
@@ -314,8 +318,8 @@ impl<T: TypeConfig> TypeContext<T> {
 
     /// Collects distinct syntactic variables, including those marked non-free.
     ///
-    /// Visit basic, product, then arrow fields; within each node visit its atom
-    /// and nested components/arguments before high, lazy, and low children.
+    /// Visit basic, product, arrow, then record fields; within each node visit
+    /// its atom and nested components/arguments before high, lazy, and low children.
     /// First encounters determine the order used by generalization and query
     /// registries. Do not silently sort or filter this traversal.
     ///
@@ -328,6 +332,7 @@ impl<T: TypeConfig> TypeContext<T> {
         self.collect_basics_vars(t.basics, &mut vars, &mut visited);
         self.collect_products_vars(t.products, &mut vars, &mut visited);
         self.collect_arrows_vars(t.arrows, &mut vars, &mut visited);
+        self.collect_records_vars(t.records, &mut vars, &mut visited);
         vars
     }
 
@@ -495,9 +500,58 @@ impl<T: TypeConfig> TypeContext<T> {
         result
     }
 
+    /// Rewrites record values or reference arguments with one shared substitution.
+    /// Unfolding opens only outer references, never field values. Label IDs,
+    /// their order, presence flags, and openness remain unchanged. Rebuilding
+    /// through Boolean operations restores atom order after values change.
+    fn rewrite_records(
+        &mut self,
+        memo: &mut SubstMemo,
+        sigma: Option<&Substitution<T>>,
+        f: Bdd,
+    ) -> Bdd {
+        if f.is_terminal() {
+            return f;
+        }
+        if let Some(&result) = memo.records.get(&f) {
+            return result;
+        }
+        let atom = self.records.node_atom(f).clone();
+        let atom_type = match atom {
+            RecordAtom::Var(var) => match sigma.and_then(|s| s.lookup(&var)) {
+                Some(replacement) => replacement.records,
+                None => self.records.atom(RecordAtom::Var(var)),
+            },
+            RecordAtom::Record(mut record) => {
+                if sigma.is_some() {
+                    for (_, field) in &mut record.fields {
+                        field.value_type = self.rewrite_dnfs(memo, sigma, field.value_type);
+                    }
+                }
+                self.records.atom(RecordAtom::Record(record))
+            }
+            RecordAtom::Ref(def, args) => match sigma {
+                Some(_) => {
+                    let args = args
+                        .into_iter()
+                        .map(|arg| self.rewrite_dnfs(memo, sigma, arg))
+                        .collect();
+                    self.records.atom(RecordAtom::Ref(def, args))
+                }
+                None => self.resolve_reference(&def, &args).records,
+            },
+        };
+        let high = self.rewrite_records(memo, sigma, self.records.high(f));
+        let lazy = self.rewrite_records(memo, sigma, self.records.lazy(f));
+        let low = self.rewrite_records(memo, sigma, self.records.low(f));
+        let result = self.records.rebuild_node(atom_type, high, lazy, low);
+        memo.records.insert(f, result);
+        result
+    }
+
     /// Rewrites a full component or reference argument with the same mode and
     /// per-kind memo as its parent. Keep one substitution across all fields:
-    /// a consumer variable denotes a full type, not three independent variables.
+    /// a consumer variable denotes a full type, not four independent variables.
     fn rewrite_dnfs(
         &mut self,
         memo: &mut SubstMemo,
@@ -507,10 +561,12 @@ impl<T: TypeConfig> TypeContext<T> {
         let basics = self.rewrite_basics(memo, sigma, d.basics);
         let products = self.rewrite_products(memo, sigma, d.products);
         let arrows = self.rewrite_arrows(memo, sigma, d.arrows);
+        let records = self.rewrite_records(memo, sigma, d.records);
         Dnfs {
             basics,
             products,
             arrows,
+            records,
         }
     }
 
@@ -609,12 +665,37 @@ impl<T: TypeConfig> TypeContext<T> {
         self.collect_arrows_vars(self.arrows.low(f), vars, visited);
     }
 
+    /// Visits field values in canonical internal-label order, then BDD branches.
+    /// Reference arguments are syntactic dependencies; bodies stay unopened.
+    fn collect_records_vars(&self, f: Bdd, vars: &mut Vec<T::Var>, visited: &mut Visited) {
+        if f.is_terminal() || !visited.records.insert(f) {
+            return;
+        }
+        match self.records.node_atom(f) {
+            RecordAtom::Var(var) => push_new(vars, var),
+            RecordAtom::Record(record) => {
+                for (_, field) in &record.fields {
+                    self.collect_dnfs_vars(&field.value_type, vars, visited);
+                }
+            }
+            RecordAtom::Ref(_, args) => {
+                for arg in args {
+                    self.collect_dnfs_vars(arg, vars, visited);
+                }
+            }
+        }
+        self.collect_records_vars(self.records.high(f), vars, visited);
+        self.collect_records_vars(self.records.lazy(f), vars, visited);
+        self.collect_records_vars(self.records.low(f), vars, visited);
+    }
+
     /// Continues one ordered collection through a nested full type. Do not reset
     /// visited sets or the output vector at a constructor/argument boundary.
     fn collect_dnfs_vars(&self, d: &Dnfs, vars: &mut Vec<T::Var>, visited: &mut Visited) {
         self.collect_basics_vars(d.basics, vars, visited);
         self.collect_products_vars(d.products, vars, visited);
         self.collect_arrows_vars(d.arrows, vars, visited);
+        self.collect_records_vars(d.records, vars, visited);
     }
 }
 
@@ -639,10 +720,12 @@ impl<T: TypeConfig> TypeContext<T> {
         let basics = self.rewrite_basics(&mut memo, None, t.basics);
         let products = self.rewrite_products(&mut memo, None, t.products);
         let arrows = self.rewrite_arrows(&mut memo, None, t.arrows);
+        let records = self.rewrite_records(&mut memo, None, t.records);
         Dnfs {
             basics,
             products,
             arrows,
+            records,
         }
     }
 
@@ -657,6 +740,7 @@ impl<T: TypeConfig> TypeContext<T> {
         self.basics_have_references(t.basics, &mut visited)
             || self.products_have_references(t.products, &mut visited)
             || self.arrows_have_references(t.arrows, &mut visited)
+            || self.records_have_references(t.records, &mut visited)
     }
 
     /// Searches only this basic BDD's atoms and branches. A visited shared node
@@ -694,6 +778,18 @@ impl<T: TypeConfig> TypeContext<T> {
             || self.arrows_have_references(self.arrows.lazy(f), visited)
             || self.arrows_have_references(self.arrows.low(f), visited)
     }
+
+    /// Searches outer record atoms only; references in values are guarded by
+    /// their constructor and must not trigger recursive outer unfolding.
+    fn records_have_references(&self, f: Bdd, visited: &mut Visited) -> bool {
+        if f.is_terminal() || !visited.records.insert(f) {
+            return false;
+        }
+        matches!(self.records.node_atom(f), RecordAtom::Ref(_, _))
+            || self.records_have_references(self.records.high(f), visited)
+            || self.records_have_references(self.records.lazy(f), visited)
+            || self.records_have_references(self.records.low(f), visited)
+    }
 }
 
 /// Appends a consumer variable only on its first encounter, preserving order
@@ -712,6 +808,7 @@ struct SubstMemo {
     basics: HashMap<Bdd, Bdd>,
     products: HashMap<Bdd, Bdd>,
     arrows: HashMap<Bdd, Bdd>,
+    records: HashMap<Bdd, Bdd>,
 }
 
 /// Nodes already scanned during one variable collection or reference-presence
@@ -722,6 +819,7 @@ struct Visited {
     basics: HashSet<Bdd>,
     products: HashSet<Bdd>,
     arrows: HashSet<Bdd>,
+    records: HashSet<Bdd>,
 }
 
 #[cfg(test)]
@@ -730,7 +828,157 @@ mod tests {
     use crate::testing::{
         Basic, Ctx, Var, arb_expr, assert_semantically_equal, assert_structurally_equal,
     };
+    use crate::types::{FieldType, RecordOpenness};
     use proptest::prelude::*;
+
+    #[test]
+    fn record_substitution_is_simultaneous_and_restores_atom_order() {
+        let mut ctx = Ctx::new_test();
+        let alpha = ctx.var(Var::Free(0));
+        let beta = ctx.var(Var::Free(1));
+        let int = ctx.basic(Basic::Int);
+        // Intern the replacement constructor first, so rewriting changes order.
+        let expected_a = ctx.record([("x", FieldType::required(beta))], RecordOpenness::Open);
+        let a = ctx.record([("x", FieldType::required(alpha))], RecordOpenness::Open);
+        let b = ctx.record([("y", FieldType::optional(beta))], RecordOpenness::Closed);
+        let c = ctx.record([("z", ctx.absent_field())], RecordOpenness::Closed);
+        let not_b = ctx.not(&b);
+        let high = ctx.intersect(&a, &b);
+        let lazy = ctx.union(&high, &c);
+        let low = ctx.diff(&not_b, &a);
+        let original = ctx.union(&lazy, &low);
+        let mut sigma = Substitution::new();
+        sigma.bind(Var::Free(0), beta);
+        sigma.bind(Var::Free(1), int);
+        let actual = ctx.substitute(&sigma, &original);
+        let expected_b = ctx.record([("y", FieldType::optional(int))], RecordOpenness::Closed);
+        let not_b = ctx.not(&expected_b);
+        let high = ctx.intersect(&expected_a, &expected_b);
+        let lazy = ctx.union(&high, &c);
+        let low = ctx.diff(&not_b, &expected_a);
+        let expected = ctx.union(&lazy, &low);
+        assert_structurally_equal(&mut ctx, &actual, &expected);
+        assert_eq!(ctx.free_vars(&actual), vec![Var::Free(1)]);
+        let mut replacement = Substitution::new();
+        replacement.bind(Var::Free(0), c);
+        assert_eq!(ctx.substitute(&replacement, &alpha), c);
+    }
+
+    #[test]
+    fn record_values_and_reference_arguments_are_collected_without_unfolding() {
+        let mut ctx = Ctx::new_test();
+        let free = ctx.var(Var::Free(3));
+        let bound = ctx.var(Var::Bound(7));
+        let unknown = ctx.new_def_id();
+        let reference = ctx.reference(unknown, vec![bound, free]);
+        let a = ctx.record([("a", FieldType::required(free))], RecordOpenness::Closed);
+        let b = ctx.record(
+            [("b", FieldType::optional(reference))],
+            RecordOpenness::Open,
+        );
+        let negative = ctx.not(&b);
+        let both = ctx.union(&a, &negative);
+        let before = crate::testing::type_node_count(&ctx);
+        assert_eq!(ctx.all_vars(&both), vec![Var::Free(3), Var::Bound(7)]);
+        assert_eq!(ctx.free_vars(&both), vec![Var::Free(3)]);
+        assert_eq!(crate::testing::type_node_count(&ctx), before);
+        let poly = ctx.generalize(&both, &[]);
+        assert_eq!(poly.quantified(), &[Var::Free(3)]);
+        let int = ctx.basic(Basic::Int);
+        let actual = ctx.instantiate_at(&poly, &[int]);
+        let mut sigma = Substitution::new();
+        sigma.bind(Var::Free(3), int);
+        let expected = ctx.substitute(&sigma, &both);
+        assert_structurally_equal(&mut ctx, &actual, &expected);
+    }
+
+    #[test]
+    fn record_unfolding_substitutes_arguments_but_stops_at_field_guards() {
+        let mut ctx = Ctx::new_test();
+        let parameter = Var::Bound(0);
+        let p = ctx.var(parameter.clone());
+        let def = ctx.new_def_id();
+        let recursive = ctx.reference(def.clone(), vec![p]);
+        let body = ctx.record(
+            [
+                ("value", FieldType::required(p)),
+                ("next", FieldType::optional(recursive)),
+            ],
+            RecordOpenness::Closed,
+        );
+        ctx.define(def.clone(), vec![parameter], body);
+        let int = ctx.basic(Basic::Int);
+        let instance = ctx.reference(def.clone(), vec![int]);
+        let expected = ctx.record(
+            [
+                ("value", FieldType::required(int)),
+                ("next", FieldType::optional(instance)),
+            ],
+            RecordOpenness::Closed,
+        );
+        let actual = ctx.unfold_references(&instance);
+        assert_eq!(actual, expected);
+        assert!(!ctx.has_top_level_references(&actual));
+        assert_eq!(ctx.unfold_references(&actual), actual);
+        assert_eq!(ctx.definition(&def), Some((vec![Var::Bound(0)], body)));
+        let alias = ctx.new_def_id();
+        ctx.define(alias.clone(), vec![], instance);
+        let alias = ctx.reference(alias, vec![]);
+        let once = ctx.unfold_references(&alias);
+        assert!(ctx.has_top_level_references(&once));
+        assert_eq!(ctx.unfold_references(&once), expected);
+        // A record used as an argument is rewritten, not semantically inspected.
+        let unknown = ctx.new_def_id();
+        let argument = ctx.reference(unknown, vec![body]);
+        let mut sigma = Substitution::new();
+        sigma.bind(Var::Bound(0), int);
+        let actual = ctx.substitute(&sigma, &argument);
+        assert!(ctx.all_vars(&actual).is_empty());
+    }
+
+    #[test]
+    fn record_only_references_are_detected_and_unfolded() {
+        let mut ctx = Ctx::new_test();
+        let parameter = Var::Bound(0);
+        let p = ctx.var(parameter.clone());
+        let def = ctx.new_def_id();
+        ctx.define(def.clone(), vec![parameter], p);
+        let record = ctx.record([], RecordOpenness::Closed);
+        let reference = ctx.reference(def, vec![record]);
+        let record_only = Dnfs {
+            records: reference.records,
+            ..ctx.bottom()
+        };
+        assert!(ctx.has_top_level_references(&record_only));
+        assert_eq!(ctx.unfold_references(&record_only), record);
+    }
+
+    #[test]
+    #[should_panic(expected = "reference to an undefined definition")]
+    fn undefined_record_only_references_are_rejected_on_unfolding() {
+        let mut ctx = Ctx::new_test();
+        let def = ctx.new_def_id();
+        let reference = ctx.reference(def, vec![]);
+        let record_only = Dnfs {
+            records: reference.records,
+            ..ctx.bottom()
+        };
+        ctx.unfold_references(&record_only);
+    }
+
+    #[test]
+    #[should_panic(expected = "reference argument count differs from the definition's arity")]
+    fn wrong_arity_record_only_references_are_rejected_on_unfolding() {
+        let mut ctx = Ctx::new_test();
+        let def = ctx.new_def_id();
+        let reference = ctx.reference(def.clone(), vec![]);
+        ctx.define(def, vec![Var::Bound(0)], ctx.bottom());
+        let record_only = Dnfs {
+            records: reference.records,
+            ..ctx.bottom()
+        };
+        ctx.unfold_references(&record_only);
+    }
 
     #[test]
     fn identity_substitution_returns_the_same_type() {
