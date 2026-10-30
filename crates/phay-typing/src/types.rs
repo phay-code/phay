@@ -36,9 +36,10 @@
 //!
 //! Use [`FieldType`] and [`RecordOpenness`] with [`TypeContext::record`] for
 //! required, optional, or absent fields and open or closed records. Record
-//! storage and structural traversals are supported; semantic checking, tallying,
-//! and field operations are not implemented yet. Semantic queries panic if
-//! they reach a record constructor.
+//! storage, structural traversals, exact finite checking, and constraint
+//! normalization are supported. Recursive record checking/tallying and field
+//! operations are not implemented yet; see [`TypeContext::is_subtype`] for
+//! semantic-query input restrictions.
 //!
 //! Register type definitions with [`TypeContext::define`] and refer to them
 //! with [`TypeContext::reference`]. You choose their identifiers, such as fully
@@ -817,8 +818,9 @@ impl<T: TypeConfig> TypeContext<T> {
     ///
     /// Construction does not check emptiness or simplify fields: required
     /// bottom makes a record impossible but need not produce the bottom handle.
-    /// Record semantic checking and tallying are not implemented yet; queries
-    /// that reach a record constructor panic rather than ignore its conditions.
+    /// Finite record types support semantic checking and constraint normalization.
+    /// Recursive cycles through record fields are not supported yet; see
+    /// [`Self::is_subtype`]. Construction can still store recursive references.
     ///
     /// # Panics
     ///
@@ -831,6 +833,7 @@ impl<T: TypeConfig> TypeContext<T> {
     ///     let field = FieldType::required(ctx.top());
     ///     let record = ctx.record([(label, field)], RecordOpenness::Open);
     ///     let _ = ctx.display(&record).to_string();
+    ///     assert!(!ctx.is_subtype(&record, &ctx.bottom())); // A present field is possible.
     /// }
     /// ```
     pub fn record(

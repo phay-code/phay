@@ -21,6 +21,7 @@ does not define phay's language-level types or expression-typing rules.
 | `src/bdd.rs` | Boolean operations, lazy unions, and path traversal; atoms are opaque. |
 | `src/types.rs` | Consumer configuration, context-local types and record labels, and named definitions. |
 | `src/poly.rs` | Simultaneous substitution, reference unfolding, and rank-1 polytypes. |
+| `src/records.rs` | Symbolic field algebra and finite label views, shared by checking and normalization; no semantic queries or partition enumeration. |
 | `src/subtype.rs` | Semantic subtyping/equivalence, guarded ancestor matching, and meaningful variables. |
 | `src/constraints/mod.rs` | Independent normalization, merging, saturation, and equation solving. |
 | `src/tally.rs` | Public solution enumeration and explicit solution postprocessing. |
@@ -48,6 +49,8 @@ does not define phay's language-level types or expression-typing rules.
   variables: expose dependencies through declared parameters and reference args.
 - Keep record labels separate from value types. Internal label order is private;
   the intern registry must not limit which extra fields an open record permits.
+- Preserve exact record exclusions and additional-field constraints in checking
+  and normalization. Operation approximations must not enter these algorithms.
 - Preserve simultaneous substitution and restore BDD atom order when rebuilding.
   Reserve all generated IDs in a recursive group before building its bodies;
   collect outside parameters after substituting solved dependencies.

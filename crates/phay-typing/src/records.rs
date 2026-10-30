@@ -1,0 +1,158 @@
+//! Symbolic field operations and the finite label view of a record clause.
+//!
+//! This module does not decide emptiness, unfold references, or enumerate
+//! partitions. The subtype checker and independent normalizer schedule those
+//! separately. All stored value handles and label IDs belong to one context.
+
+use crate::types::{FieldType, LabelId, Record, RecordOpenness, TypeConfig, TypeContext};
+
+/// Intersects presence permissions independently of the full value types.
+fn intersect<T: TypeConfig>(
+    context: &mut TypeContext<T>,
+    left: FieldType,
+    right: FieldType,
+) -> FieldType {
+    FieldType {
+        value_type: context.intersect(&left.value_type, &right.value_type),
+        may_be_absent: left.may_be_absent && right.may_be_absent,
+    }
+}
+
+/// Removes both the excluded present values and its permission for absence.
+fn difference<T: TypeConfig>(
+    context: &mut TypeContext<T>,
+    left: FieldType,
+    right: FieldType,
+) -> FieldType {
+    FieldType {
+        value_type: context.diff(&left.value_type, &right.value_type),
+        may_be_absent: left.may_be_absent && !right.may_be_absent,
+    }
+}
+
+/// Resolves an explicit override or the constructor's open/closed default.
+/// Stored fields must be sorted by internal label identity.
+fn field<T: TypeConfig>(context: &TypeContext<T>, record: &Record, label: LabelId) -> FieldType {
+    match record.fields.binary_search_by_key(&label, |(id, _)| *id) {
+        Ok(index) => record.fields[index].1,
+        Err(_) if record.openness == RecordOpenness::Open => FieldType::optional(context.top()),
+        Err(_) => context.absent_field(),
+    }
+}
+
+/// A clause's positive field intersection and excluded record constructors.
+///
+/// Labels include every explicit label in either polarity, not the context's
+/// entire registry. Each negative constructor must be violated at one of these
+/// labels or outside this set (Proposition 3.6 of the 2026 row paper). The latter
+/// case permits a fresh present field precisely when all positives are open
+/// and the assigned negative is closed. Several such negatives can share that
+/// witness. No temporary existence approximation is used for checking.
+pub(crate) struct RecordComponents {
+    /// Ordered finite set used to align all explicit overrides and defaults.
+    labels: Vec<LabelId>,
+    /// Positive intersection; an empty positive list starts at optional top.
+    pub(crate) fields: Vec<FieldType>,
+    /// Negative constructors in clause encounter order, not alternative clauses.
+    pub(crate) negative: Vec<Record>,
+    /// Whether the positive intersection permits fields outside `labels`.
+    open: bool,
+}
+
+impl RecordComponents {
+    /// Builds only the finite field intersection, leaving partitions deferred.
+    /// Field values retain variables, nested constructors, and references.
+    pub(crate) fn new<T: TypeConfig>(
+        context: &mut TypeContext<T>,
+        positive: &[Record],
+        negative: Vec<Record>,
+    ) -> Self {
+        let mut labels: Vec<_> = positive
+            .iter()
+            .chain(&negative)
+            .flat_map(|record| record.fields.iter().map(|(label, _)| *label))
+            .collect();
+        labels.sort_unstable();
+        labels.dedup();
+        let fields = labels
+            .iter()
+            .map(|&label| {
+                positive
+                    .iter()
+                    .fold(FieldType::optional(context.top()), |accumulator, record| {
+                        let next = field(context, record, label);
+                        intersect(context, accumulator, next)
+                    })
+            })
+            .collect();
+        Self {
+            labels,
+            fields,
+            negative,
+            open: positive
+                .iter()
+                .all(|record| record.openness == RecordOpenness::Open),
+        }
+    }
+
+    /// Refines just one field for a violation of negative `index` at `label`.
+    /// The caller streams assignments, never materializing their Cartesian product.
+    pub(crate) fn exclude<T: TypeConfig>(
+        &self,
+        context: &mut TypeContext<T>,
+        fields: &[FieldType],
+        index: usize,
+        label: usize,
+    ) -> Vec<FieldType> {
+        let mut next = fields.to_vec();
+        let excluded = field(context, &self.negative[index], self.labels[label]);
+        next[label] = difference(context, next[label], excluded);
+        next
+    }
+
+    /// Whether assigning this negative to an additional-field violation is
+    /// impossible. Closed positives forbid that witness; open negatives accept
+    /// every additional field. Either condition discharges this assignment and
+    /// all its extensions without looking inside any field values.
+    pub(crate) fn extra_is_covered(&self, index: usize) -> bool {
+        !self.open || self.negative[index].openness == RecordOpenness::Open
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{Basic, Ctx};
+
+    #[test]
+    fn field_operations_keep_absence_independent_of_present_values() {
+        let mut ctx = Ctx::new_test();
+        let int = ctx.basic(Basic::Int);
+        let str_ = ctx.basic(Basic::Str);
+        for left_absent in [false, true] {
+            for right_absent in [false, true] {
+                let left = FieldType {
+                    value_type: int,
+                    may_be_absent: left_absent,
+                };
+                let right = FieldType {
+                    value_type: str_,
+                    may_be_absent: right_absent,
+                };
+                let both = intersect(&mut ctx, left, right);
+                assert!(ctx.is_equivalent(&both.value_type, &ctx.bottom()));
+                assert_eq!(both.may_be_absent, left_absent && right_absent);
+                let rest = difference(&mut ctx, left, right);
+                assert!(ctx.is_equivalent(&rest.value_type, &int));
+                assert_eq!(rest.may_be_absent, left_absent && !right_absent);
+            }
+        }
+        let absent = ctx.absent_field();
+        let required = difference(&mut ctx, FieldType::optional(int), absent);
+        assert!(!required.may_be_absent);
+        assert!(ctx.is_equivalent(&required.value_type, &int));
+        let absent = difference(&mut ctx, FieldType::optional(int), FieldType::required(int));
+        assert!(absent.may_be_absent);
+        assert!(ctx.is_equivalent(&absent.value_type, &ctx.bottom()));
+    }
+}

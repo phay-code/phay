@@ -23,22 +23,21 @@ test inventories, or historical benchmark logs.
 
 ### Record integration
 
-Record storage and structural traversals exist, but semantic checking and
-constraint normalization still reject reached record constructors. Follow the
-published row-free rules mapped in `DETAILS.md`, not the later row-variable
-extensions. Remaining implementation stages are:
+Finite record checking and constraint normalization use the published row-free
+rules mapped in `DETAILS.md`. Recursive cycles through record fields are still
+unsupported: neither record ancestor matching nor record normalization
+assumptions are installed. Do not use the later row-variable extensions for
+this integration. Remaining implementation stages are:
 
-1. Add exact record subtyping and independent constraint normalization using
-   lazy paths/partitions and full-type variable bounds. Connect the independent
-   membership fixtures to production semantic queries.
-2. Complete recursive search and tallying integration, including record guards,
-   scoped ancestors, protected variables, saturation, and generated definitions.
-3. Add known-label operations and their soundness checks. Derive positive
+1. Complete recursive search and end-to-end tallying integration, including
+   record guards, scoped ancestors, recursive protected-variable checks,
+   saturation, and generated definitions.
+2. Add known-label operations and their soundness checks. Derive positive
    operation forms on demand; forget only their outer existence requirements
    for update/deletion/concatenation, never negative or nested constraints.
-4. Complete record-aware simplification and operation-result rendering.
-   Simplification currently preserves record constructors without entering their
-   values; semantic reductions involving them can still panic.
+3. Complete record-aware simplification and operation-result rendering.
+   Simplification currently preserves record constructors without simplifying
+   their field values.
 
 When adapting Section 3.3.1 of the linked 2026 row paper, retain the existing
 `Normalizer::isolate` bound directions: `A & R` empty gives `A <= ~R`, whereas

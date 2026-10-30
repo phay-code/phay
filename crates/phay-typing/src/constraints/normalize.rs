@@ -16,8 +16,11 @@
 //! subtyping, semantic emptiness, or BDD normalization. Reference unfolding
 //! and the consumer's basic-type predicate are part of decomposition itself.
 //! Its constructor assumptions are independent of the outer subtype query.
-//! Record-kind variable bounds are included, but reached record constructors
-//! panic until their decomposition rules are implemented.
+//! Record clauses use the row-free rules of the 2026 row-polymorphism paper,
+//! Proposition 3.6 and Section 3.3.1: stream every assignment of negative records
+//! to violating fields or additional fields, with field emptiness as alternatives.
+//! Record ancestor assumptions are not installed yet; cycles through record
+//! fields remain outside the supported input contract.
 //!
 //! The rules correspond to Appendix C.1.1 of [Polymorphic Functions, Part 2].
 //!
@@ -35,8 +38,10 @@ use super::{
     Bound, Constraint, NormalizedConstraintSet, VariableId, VariableRegistry, VariableRole,
 };
 use crate::bdd::{Bdd, BddContext, BddPath, BddPaths};
+use crate::records::RecordComponents;
 use crate::types::{
-    ArrowAtom, BasicAtom, Dnfs, ProductAtom, RecordAtom, TypeBasic, TypeConfig, TypeContext,
+    ArrowAtom, BasicAtom, Dnfs, FieldType, ProductAtom, RecordAtom, TypeBasic, TypeConfig,
+    TypeContext,
 };
 use std::rc::Rc;
 use std::task::Poll;
@@ -124,6 +129,25 @@ enum Task {
         /// subset must establish domain coverage, even for an empty codomain.
         omitted: bool,
     },
+    /// Require every assignment of negative records to a violating field/default.
+    /// Save one sibling choice at a time, not every possible partition.
+    RecordPartition {
+        /// Fixed label alignment, positive defaults, and negative constructors.
+        components: Rc<RecordComponents>,
+        /// Immutable accumulator snapshot shared with the unvisited sibling.
+        fields: Rc<[FieldType]>,
+        /// Next negative constructor to assign.
+        index: usize,
+        /// Next explicit field; `fields.len()` denotes additional fields.
+        choice: usize,
+    },
+    /// Try required-field emptiness disjunctively for one complete assignment.
+    RecordFields {
+        /// Final field accumulators for one negative-constructor assignment.
+        fields: Rc<[FieldType]>,
+        /// First field not yet offered as an emptiness alternative.
+        index: usize,
+    },
 }
 
 /// One alternative's remaining obligations, accumulated bounds, and active scopes.
@@ -145,6 +169,8 @@ struct Branch {
 /// saturation constraints over those variables. Reached definitions must remain
 /// fixed, resolve with the correct arity, and be regular and contractive with a
 /// finite reachable instantiated component graph.
+/// Recursive cycles must not traverse record fields until record assumptions
+/// are integrated; finite record clauses can contain existing recursive types.
 ///
 /// Constructor assumptions are exact, kind-local clause handles. Install them
 /// only before constructor decomposition, and remove them before sibling clauses.
@@ -205,8 +231,6 @@ impl<V: Clone + Eq> Normalizer<V> {
     ///
     /// Panics if an encountered variable is absent from the registry or a reached
     /// reference is undefined or has the wrong arity. Context mixing is unsupported.
-    /// Reached record constructors panic because record normalization is not yet
-    /// implemented.
     pub(crate) fn next<T: TypeConfig<Var = V>>(
         &mut self,
         context: &mut TypeContext<T>,
@@ -425,6 +449,58 @@ impl<V: Clone + Eq> Normalizer<V> {
                     branch.pending.push(Task::Empty(domain));
                 }
             }
+            Task::RecordPartition {
+                components,
+                fields,
+                index,
+                choice,
+            } => {
+                // Once any required accumulator is exactly bottom, every
+                // extension is empty without imposing more variable bounds.
+                if fields
+                    .iter()
+                    .any(|field| !field.may_be_absent && field.value_type == context.bottom())
+                {
+                    return true;
+                }
+                if index == components.negative.len() {
+                    branch.pending.push(Task::RecordFields { fields, index: 0 });
+                } else if choice < fields.len() {
+                    let next = components.exclude(context, &fields, index, choice).into();
+                    branch.pending.push(Task::RecordPartition {
+                        components: components.clone(),
+                        fields,
+                        index,
+                        choice: choice + 1,
+                    });
+                    branch.pending.push(Task::RecordPartition {
+                        components,
+                        fields: next,
+                        index: index + 1,
+                        choice: 0,
+                    });
+                } else if !components.extra_is_covered(index) {
+                    branch.pending.push(Task::RecordPartition {
+                        components,
+                        fields,
+                        index: index + 1,
+                        choice: 0,
+                    });
+                }
+            }
+            Task::RecordFields { fields, index } => {
+                let Some(next) = (index..fields.len()).find(|&i| !fields[i].may_be_absent) else {
+                    return false;
+                };
+                self.choose(
+                    branch,
+                    Task::Empty(fields[next].value_type),
+                    Task::RecordFields {
+                        fields,
+                        index: next + 1,
+                    },
+                );
+            }
         }
         true
     }
@@ -545,28 +621,39 @@ impl<V: Clone + Eq> Normalizer<V> {
         true
     }
 
-    /// Handles only the record Boolean shell during staged integration. Reject
-    /// reached constructors, including those beside substitutable variables;
-    /// otherwise isolate a full-type bound just like any other kind. With only
-    /// protected variables left, kind-local top is nonempty.
+    /// Isolates a full-type variable bound before decomposing record constructors.
+    /// Only after isolation fails may protected outer literals be dropped;
+    /// nested occurrences keep their identities. Record recursion assumptions
+    /// are deferred: no record `Leave` task or ancestor proof is installed here.
     fn record_clause<T: TypeConfig<Var = V>>(
         &self,
         context: &mut TypeContext<T>,
         branch: &mut Branch,
         path: BddPath<RecordAtom<V, T::DefId>>,
     ) -> bool {
-        let clause: Clause<()> = split(path, &self.registry, |atom| match atom {
+        let clause = split(path, &self.registry, |atom| match atom {
             RecordAtom::Var(variable) => Err(variable),
-            RecordAtom::Record(_) => panic!("record constraint normalization is not implemented"),
+            RecordAtom::Record(record) => Ok(record),
             RecordAtom::Ref(_, _) => unreachable!("top-level references have been unfolded"),
         });
-        let root = context.records.top();
+        let root = conjunction(
+            &mut context.records,
+            clause.positive.iter().cloned().map(RecordAtom::Record),
+            clause.negative.iter().cloned().map(RecordAtom::Record),
+        );
         if let Some(bound) = self.isolate(context, Kind::Record, root, &clause.variables) {
             branch.bounds.push(bound);
-            true
-        } else {
-            false
+            return true;
         }
+        let components = RecordComponents::new(context, &clause.positive, clause.negative);
+        let fields = components.fields.clone().into();
+        branch.pending.push(Task::RecordPartition {
+            components: Rc::new(components),
+            fields,
+            index: 0,
+            choice: 0,
+        });
+        true
     }
 
     /// Removes the smallest top-level variable from an emptiness clause as a bound.
@@ -969,11 +1056,205 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "record constraint normalization is not implemented")]
-    fn reached_record_constructors_reject_unsupported_normalization() {
+    fn protected_record_normalization_agrees_with_independent_fixtures() {
+        for case in crate::testing::records::subtyping_cases() {
+            let mut ctx = Ctx::new_test();
+            let left = case.subtype.eval(&mut ctx);
+            let right = case.supertype.eval(&mut ctx);
+            let results = normalize(
+                &mut ctx,
+                &[constraint(left, right)],
+                &[Var::Free(0), Var::Free(1)],
+            );
+            assert_eq!(!results.is_empty(), case.expected, "{}", case.name);
+            assert!(results.iter().all(Vec::is_empty));
+        }
+    }
+
+    #[test]
+    fn record_fields_offer_lazy_bound_alternatives_and_one_step_pulls() {
+        use crate::types::{FieldType, RecordOpenness};
         let mut ctx = Ctx::new_test();
-        let record = ctx.record([], crate::types::RecordOpenness::Closed);
-        empty(&mut ctx, record, &[]);
+        let alpha = ctx.var(Var::Free(0));
+        let beta = ctx.var(Var::Bound(0));
+        let record = ctx.record(
+            [
+                ("x", FieldType::required(alpha)),
+                ("y", FieldType::required(beta)),
+            ],
+            RecordOpenness::Open,
+        );
+        let inputs = [constraint(record, ctx.bottom())];
+        let registry = VariableRegistry::from_constraints(&ctx, &inputs, &[]);
+        let expected = normalize(&mut ctx, &inputs, &[]);
+        assert_eq!(expected.len(), 2);
+        for (bounds, variable) in expected.iter().zip([Var::Free(0), Var::Bound(0)]) {
+            assert_eq!(bounds.len(), 4);
+            let id = registry.id(&variable).unwrap();
+            assert!(
+                bounds
+                    .iter()
+                    .all(|bound| matches!(bound, Bound::Upper { variable, .. } if *variable == id))
+            );
+        }
+        let mut cursor = Normalizer::new(&inputs, &registry);
+        let mut actual = Vec::new();
+        let mut finished = false;
+        for _ in 0..256 {
+            match cursor.poll_next(&mut ctx, &mut 1) {
+                Poll::Pending => {}
+                Poll::Ready(Some(bounds)) => actual.push(bounds),
+                Poll::Ready(None) => {
+                    finished = true;
+                    break;
+                }
+            }
+        }
+        assert!(finished);
+        assert_eq!(actual, expected);
+        let unknown = ctx.new_def_id();
+        let unknown = ctx.reference(unknown, vec![]);
+        let record = ctx.record(
+            [
+                ("x", FieldType::required(alpha)),
+                ("y", FieldType::required(unknown)),
+            ],
+            RecordOpenness::Closed,
+        );
+        let inputs = [constraint(record, ctx.bottom())];
+        let registry = VariableRegistry::from_constraints(&ctx, &inputs, &[]);
+        let before = node_counts(&ctx);
+        let mut cursor = Normalizer::new(&inputs, &registry);
+        assert_eq!(node_counts(&ctx), before);
+        assert_eq!(cursor.next(&mut ctx).unwrap().len(), 4);
+        // Only the next alternative enters the unresolved second field.
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cursor.next(&mut ctx)))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn record_isolation_embeds_constructor_bounds_before_complementing() {
+        use crate::types::{FieldType, RecordOpenness};
+        let mut ctx = Ctx::new_test();
+        let alpha = ctx.var(Var::Free(0));
+        let beta = ctx.var(Var::Bound(0));
+        let record = ctx.record([("x", FieldType::required(beta))], RecordOpenness::Closed);
+        let positive = ctx.intersect(&alpha, &record);
+        let bounds = empty(&mut ctx, positive, &[]);
+        assert_eq!(bounds.len(), 1);
+        let Bound::Upper { ty, .. } = bounds[0][0] else {
+            panic!("expected upper bound")
+        };
+        let complement = ctx.not(&record);
+        assert!(ctx.is_equivalent(&ty, &complement));
+        assert_eq!(ty.products, ctx.products.top());
+        assert_eq!(ty.basics, ctx.basics.top());
+        assert_eq!(ty.arrows, ctx.arrows.top());
+        let negative = ctx.diff(&record, &alpha);
+        let bounds = empty(&mut ctx, negative, &[]);
+        let Bound::Lower { ty, .. } = bounds[0][0] else {
+            panic!("expected lower bound")
+        };
+        assert!(ctx.is_equivalent(&ty, &record));
+        let protected = empty(&mut ctx, positive, &[Var::Free(0), Var::Bound(0)]);
+        assert!(protected.is_empty()); // Nested beta was not replaced by bottom.
+    }
+
+    #[test]
+    fn record_partitions_defer_exponential_assignments_and_prune_bottom() {
+        use crate::types::{FieldType, RecordOpenness};
+        for size in [8, 16, 32] {
+            let mut ctx = Ctx::new_test();
+            let tags: Vec<_> = (0..size).map(|i| Var::Bound(i as u32)).collect();
+            let excluded: Vec<_> = tags
+                .iter()
+                .map(|var| {
+                    let tag = ctx.var(var.clone());
+                    ctx.record(
+                        [
+                            ("x", FieldType::optional(tag)),
+                            ("y", FieldType::optional(tag)),
+                        ],
+                        RecordOpenness::Open,
+                    )
+                })
+                .collect();
+            let union = excluded
+                .iter()
+                .rev()
+                .fold(ctx.bottom(), |acc, record| ctx.union(record, &acc));
+            let all = ctx.record([], RecordOpenness::Open);
+            let subject = ctx.diff(&all, &union);
+            let inputs = [constraint(subject, ctx.bottom())];
+            let registry = VariableRegistry::from_constraints(&ctx, &inputs, &tags);
+            let mut cursor = Normalizer::new(&inputs, &registry);
+            let before = crate::testing::type_node_count(&ctx);
+            assert_eq!(
+                cursor.poll_next(&mut ctx, &mut (16 * size + 64)),
+                Poll::Ready(None)
+            );
+            assert!(crate::testing::type_node_count(&ctx) - before <= 8 * size * size + 64);
+            let impossible = ctx.record(
+                [("dead", FieldType::required(ctx.bottom()))],
+                RecordOpenness::Open,
+            );
+            let subject = ctx.intersect(&subject, &impossible);
+            let inputs = [constraint(subject, ctx.bottom())];
+            let registry = VariableRegistry::from_constraints(&ctx, &inputs, &tags);
+            let mut cursor = Normalizer::new(&inputs, &registry);
+            assert_eq!(
+                cursor.poll_next(&mut ctx, &mut 32),
+                Poll::Ready(Some(vec![]))
+            );
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 128, failure_persistence: None, ..ProptestConfig::default() })]
+
+        #[test]
+        fn protected_flat_record_normalization_agrees_with_exhaustive_membership(
+            left in crate::testing::records::arb_flat_type(),
+            right in crate::testing::records::arb_flat_type(),
+        ) {
+            let expected = left.is_subtype_on(&right, crate::testing::records::flat_values());
+            let mut ctx = Ctx::new_test();
+            let left = left.eval(&mut ctx);
+            let right = right.eval(&mut ctx);
+            let results = normalize(&mut ctx, &[constraint(left, right)], &[Var::Free(0), Var::Free(1)]);
+            prop_assert_eq!(!results.is_empty(), expected);
+            prop_assert!(results.iter().all(Vec::is_empty));
+        }
+
+        #[test]
+        fn record_bounds_preserve_shared_substitutions_and_protection(
+            left in crate::testing::records::arb_flat_type(),
+            right in crate::testing::records::arb_flat_type(),
+            replacements in prop::array::uniform2(crate::testing::records::arb_flat_type()),
+            protected_mask in 0u8..4,
+        ) {
+            let mut ctx = Ctx::new_test();
+            let left = left.eval(&mut ctx);
+            let right = right.eval(&mut ctx);
+            let protected: Vec<_> = (0..2).filter(|i| protected_mask & (1 << i) != 0).map(Var::Free).collect();
+            let constraints = [constraint(left, right)];
+            let registry = VariableRegistry::from_constraints(&ctx, &constraints, &protected);
+            let mut substitution = Substitution::new();
+            for (i, replacement) in replacements.iter().enumerate() {
+                let variable = Var::Free(i as u32);
+                if !protected.contains(&variable) {
+                    let replacement = replacement.eval(&mut ctx);
+                    substitution.bind(variable, replacement);
+                }
+            }
+            let l = ctx.substitute(&substitution, &left);
+            let r = ctx.substitute(&substitution, &right);
+            let expected = ctx.is_subtype(&l, &r);
+            let results = normalize(&mut ctx, &constraints, &protected);
+            prop_assert_eq!(results.iter().any(|bounds| satisfies(&mut ctx, &registry, bounds, &substitution)), expected);
+        }
     }
 
     #[test]

@@ -5,7 +5,6 @@
 //! it can be removed from a union. Simplification also handles redundancies
 //! inside pair components, function input/output types, and reference arguments.
 //! Record constructors and their field values are preserved without simplification.
-//! Semantic reductions involving records may panic until record checking is implemented.
 //! It preserves the meaning of type variables rather than assigning them types.
 //!
 //! Simplification is optional: type construction and constraint solving do not
@@ -200,8 +199,7 @@ impl<T: TypeConfig> TypeContext<T> {
     /// # Panics
     ///
     /// Panics if a reference reached during a semantic check is undefined or
-    /// has the wrong number of arguments, or a semantic check reaches an
-    /// unsupported record constructor.
+    /// has the wrong number of arguments.
     ///
     /// ```
     /// use phay_typing::types::{Dnfs, TypeConfig, TypeContext};

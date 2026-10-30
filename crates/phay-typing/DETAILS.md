@@ -224,9 +224,11 @@ separate planned work, not part of this cleanup.
 Records are a fourth value kind for immutable structural records, with
 consumer-defined field labels, required/optional/absent fields, and open/closed
 constructors. Construction, Boolean combinations, rendering, substitution,
-variable collection, and reference unfolding support them. Record constructor
-semantics, tallying, and field operations are not implemented: reached
-constructors panic in semantic checks and constraint normalization.
+variable collection, and reference unfolding support them. Exact finite
+subtyping and independent constraint normalization handle Boolean combinations
+of constructors and ordinary variables. Recursive cycles through record fields
+and known-label field operations are not supported yet; recursive search and
+end-to-end tallying integration remain unfinished.
 Simplification preserves record constructors and their values unchanged,
 while still reducing variable/reference expressions when supported.
 The extension does not add computed keys, typed defaults, row variables, or
@@ -252,10 +254,12 @@ A field description is a pair `(value_type, may_be_absent)`. Required `Int`
 is `(Int, false)`, optional `Int` is `(Int, true)`, and a forbidden field is
 `(bottom, true)`. A required empty-valued field makes the record impossible;
 an optional empty-valued field merely requires absence. Construction stores
-these descriptions without deciding emptiness. For the planned semantic
-algorithms, field union and intersection combine the value types and apply OR
-and AND to the absence flags. Field complement complements the full value type
-and negates the absence flag. Absence itself is not a value or a consumer basic type.
+these descriptions without deciding emptiness. The symbolic operations in
+`records.rs` intersect value types while ANDing absence flags; field difference
+subtracts value types and retains absence only when the excluded field does not
+allow it. Thus optional `Int` minus required `Int` leaves absence, whereas
+optional `Int` minus absence leaves required `Int`. Absence itself is not a
+value or a consumer basic type.
 
 An unlisted field defaults to absent in a closed constructor and optional
 `top` in an open one. Openness includes labels not yet interned by the
@@ -270,23 +274,33 @@ syntax to value-plus-absence descriptions and its defaults to open/closed.
 No field or row variables, row substitutions, or harmonization stage are
 needed for this extension.
 
-| Published rule | Planned integration |
+| Published rule | Integration |
 | --- | --- |
-| Section 3.2: remove noncontradictory outer variable literals for universal emptiness | A record-kind path handler in `subtype.rs`; retain nested occurrences and the record-kind restriction. |
-| Proposition 3.3: optional-type subtyping | Field-value emptiness plus an independent absence test. |
-| Proposition 3.6: record containment | Lazy decomposition over mentioned labels and an additional-fields case, in both `subtype.rs` and `constraints/normalize.rs`. |
-| Section 3.3.1: isolate substitutable variables | `Normalizer::isolate` already handles the constructor-free record shell, embedding clauses in full `Dnfs` before complementing bounds; constructor clauses remain deferred. |
-| Section 3.3.1: normalize constructor-only clauses | Extend the independent normalizer with record tasks; leave merging, saturation, and equation solving generic. |
+| Section 3.2: remove noncontradictory outer variable literals for universal emptiness | `records_are_empty` in `subtype.rs` erases only outer literals, retaining nested occurrences and the record-kind restriction. |
+| Proposition 3.3: optional-type subtyping | A field can be empty only when absence is forbidden and its full value type is empty. |
+| Proposition 3.6: record containment | `record_partitions_are_empty` streams mentioned-label assignments and the additional-fields case. |
+| Section 3.3.1: isolate substitutable variables | `Normalizer::isolate` embeds the full record clause before complementing an upper bound. |
+| Section 3.3.1: normalize constructor-only clauses | `RecordPartition` tasks require every assignment; `RecordFields` tasks offer alternative value-emptiness constraints. Merging, saturation, and equation solving stay generic. |
 
-For constructor decomposition, collect the labels mentioned by the positive
+`RecordComponents` in `records.rs` collects the labels mentioned by the positive
 and negative record atoms of one clause. Each negative atom must be violated
 at a named field or outside that set of labels. Proposition 3.6 quantifies
 over every assignment of negative atoms to these cases. Emptiness requires
 all assignments to succeed; within one assignment, an empty field or a
-covering default is sufficient. Stream these choices rather than collecting
-them. In the open/closed fragment the default intersection always allows
-absence, so it cannot itself be empty. A field accumulator allowing absence
-cannot be empty either; otherwise recurse on its full value type.
+covering default is sufficient. Both schedulers stream these choices rather
+than collecting them. Each keeps one partial assignment and defers its siblings,
+instead of constructing every partition or BDD path up front.
+
+In the open/closed fragment, a violation outside the mentioned labels is
+possible only when every positive record is open and the assigned negative
+record is closed. Several such negatives can use the same additional field.
+If a positive is closed or the negative is open, this assignment is impossible
+and needs no field-value checks. This is exact default coverage, not the
+existence approximation used by the planned field operations. The default
+intersection always allows absence, so it cannot itself be empty. Likewise,
+a named field allowing absence cannot be empty; otherwise the schedulers
+recurse on its full value type. An already empty accumulator discharges all
+extensions of a partial partition.
 
 Ordinary variables require different treatment in checking and solving.
 For universal emptiness, the tagged model permits changing a value's outer
@@ -297,7 +311,7 @@ of a constructor clause. This is an emptiness result, not type equivalence:
 rule replace nested `A` by `top`. The tagged account of the 2011 subtyping
 relation is given by [Gesbert et al.](#tagged-polymorphic-semantics), Section 5.
 Existing product/arrow paths retain their 2011-style elimination; the new
-record path can use the published outer-literal rule without transplanting
+record path uses the published outer-literal rule without transplanting
 the newer papers' descriptor layout or recursive cache.
 
 For tallying, an outer variable that may be substituted must instead be
@@ -308,13 +322,21 @@ finds no substitutable outer variable may the protected literals be removed
 and constructors decomposed. `TypeVar::is_free` remains unrelated to solver
 protection. Reuse the existing query-local variable order.
 
-Reference unfolding and recursion keep the existing regularity, contractivity,
-and finite instantiated-component-graph contracts. Record field descent will
-be a constructor guard; alias unfolding, variable erasure, and label/default
-processing will not. Retain original signed clauses for outer ancestor matching,
-branch-local assumptions, independent solver matching, and pending-aware
-exploration. Finite oracle fixtures in `testing::records` do not establish
-termination or completeness for recursive inputs.
+Reference unfolding keeps the existing context and definition contracts.
+Field emptiness enters the checker's bounded search like other component
+emptiness; field alternatives use pending-aware OR, while paths and partition
+assignments use pending-aware AND. The independent normalizer instead retains
+its frontier across bounded pulls. Neither scheduler normalizes BDDs or imports
+the other scheduler's proofs.
+
+Record ancestor matching and record normalization assumptions are not installed
+yet, so recursive cycles through record fields are outside the current input
+contract. Their planned integration must preserve the existing regularity,
+contractivity, and finite instantiated-component-graph requirements. Record
+field descent will be a guard; alias unfolding, variable erasure, and
+label/default processing will not. Retain original signed clauses for outer
+ancestor matching and branch-local assumptions. Finite oracle fixtures in
+`testing::records` do not establish termination or completeness for recursion.
 
 ### Transformation precision
 
@@ -420,7 +442,8 @@ Develops semantic record and map types, decomposition rules, and operations
 such as field selection, concatenation, and deletion. Section 3 and the
 open/closed specialization of Sections 4.1--4.3 guide the planned extension
 above. General maps and computed keys are outside that scope. Record storage
-is implemented; the operation API and constructor decomposition are not.
+and exact finite constructor decomposition are implemented; the operation API
+is not.
 
 ### Implementing set-theoretic types
 
@@ -431,7 +454,7 @@ PACMPL 10, OOPSLA2, 2026. [Author's extended PDF](https://mlaurent.ovh/publicati
 Section 6.1 describes open/closed records with optional fields, ordinary
 polymorphism, and tuple-like subtyping/tallying decomposition, without row
 polymorphism. Section 5.1 and Appendix A explain the tagged-variable account.
-These guide record representation and the planned semantic integration, without
+These guide record representation and decomposition, without
 replacing the crate's BDD layout or recursive-search implementation.
 
 ### Row polymorphism
@@ -442,7 +465,9 @@ Mickaël Laurent, Pierre Donat-Bouillud, Filip Křikava, and Jan Vitek,
 [DOI](https://doi.org/10.1145/3839505).
 
 Section 3.2, Propositions 3.3 and 3.6, and the row-free base algorithm in
-Section 3.3.1 supply the planned record subtyping and normalization rules.
+Section 3.3.1 supply the finite record subtyping and normalization rules in
+`subtype.rs`, `records.rs`, and `constraints/normalize.rs`. Recursive record
+search integration remains planned.
 The row-variable extensions in later sections are not selected for current
 implementation. Their restricted row-tallying completeness result must not
 be confused with the requirements for the row-free fragment.

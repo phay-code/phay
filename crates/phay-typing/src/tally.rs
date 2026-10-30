@@ -31,8 +31,9 @@
 //! See [`Tally`] for recursive-input and uniqueness requirements for generated
 //! variables and definition identifiers.
 //!
-//! Record constraint normalization is not implemented yet. Requesting results
-//! panics if the search reaches a record constructor, rather than ignoring it.
+//! Finite record constraints use exact normalization. Recursive cycles through
+//! record fields are not supported yet; recursive record tallying integration
+//! remains unfinished.
 //!
 //! # Example
 //!
@@ -307,8 +308,7 @@ impl<T: TypeConfig> Tally<T> {
     ///
     /// Panics if a reached reference is undefined or has the wrong number of
     /// arguments, or the definition source returns an identifier already known
-    /// to the context. Also panics if normalization reaches a record constructor;
-    /// record tallying is not implemented yet.
+    /// to the context.
     pub fn next(&mut self, context: &mut TypeContext<T>) -> Option<TallySolution<T>> {
         loop {
             let mut fuel = usize::MAX;

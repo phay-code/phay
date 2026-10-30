@@ -21,11 +21,11 @@
 //! - **Simplify types.** Reduce a type's representation without changing which
 //!   values it describes ([`simplify`]).
 //!
-//! Records currently support construction, Boolean combinations, formatting,
-//! and structural generic operations only. Semantic checking and tallying panic
-//! if they reach a record constructor. Field operations are not implemented.
+//! Records support construction, Boolean combinations, formatting, generic
+//! operations, exact finite checking, and constraint normalization. Recursive
+//! cycles through record fields and field operations are not supported yet.
 //! Simplification preserves record constructors without simplifying their field
-//! values; semantic reductions involving them may also panic.
+//! values.
 //!
 //! # Using this crate
 //!
@@ -47,6 +47,7 @@
 pub mod bdd;
 mod constraints;
 pub mod poly;
+mod records;
 pub mod simplify;
 pub mod subtype;
 pub mod tally;

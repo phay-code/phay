@@ -15,9 +15,9 @@
 //! [`TypeContext::is_meaningful`] checks a chosen variable, even if it is not
 //! marked free.
 //!
-//! Record constructors can be stored and traversed structurally, but record
-//! semantic checking is not implemented. A check that reaches one panics;
-//! irrelevant branches may still be skipped.
+//! Finite record types support exact Boolean checking, including required,
+//! optional, and absent fields and open/closed constructors. Recursive cycles
+//! through record fields are not supported yet.
 //!
 //! # Recursive types
 //!
@@ -26,6 +26,8 @@
 //! and every recursive cycle must pass through a pair or function
 //! (**contractivity**). These properties are the caller's responsibility, not
 //! validated automatically.
+//! In addition, no recursive cycle may descend through a record field until
+//! record ancestor matching is integrated.
 //!
 //! # Examples
 //!
@@ -104,9 +106,10 @@
 use crate::bdd::{Bdd, BddPath};
 use crate::constraints::poll_subtype_of_conjunction_instance;
 use crate::poly::Substitution;
+use crate::records::RecordComponents;
 use crate::types::{
-    ArrowAtom, BasicAtom, Dnfs, ProductAtom, RecordAtom, TypeBasic, TypeConfig, TypeContext,
-    VarSource,
+    ArrowAtom, BasicAtom, Dnfs, FieldType, ProductAtom, RecordAtom, TypeBasic, TypeConfig,
+    TypeContext, VarSource,
 };
 use std::collections::HashMap;
 use std::task::Poll;
@@ -277,6 +280,9 @@ pub(crate) struct Query<T: TypeConfig> {
     /// Test instrumentation for exploration cutoffs, not semantic failures.
     #[cfg(test)]
     depth_cutoffs: usize,
+    /// Test-only count of visited partial record partitions, not all possible leaves.
+    #[cfg(test)]
+    record_partitions: usize,
     /// Optional diagnostic depth guard, separate from the Pending cutoff.
     /// After the exploration-cutoff test, depth >= limit panics; admitted calls
     /// print their unfolded trees.
@@ -313,6 +319,8 @@ impl<T: TypeConfig> Query<T> {
             matching_steps: usize::MAX,
             #[cfg(test)]
             depth_cutoffs: 0,
+            #[cfg(test)]
+            record_partitions: 0,
             depth_limit: emptiness_depth_limit(),
             products: Vec::new(),
             arrows: Vec::new(),
@@ -437,6 +445,9 @@ impl<T: TypeConfig> TypeContext<T> {
     /// Input types must have finitely many distinct components after unfolding
     /// references and substituting their arguments (**regularity**). Every
     /// recursive cycle must pass through a pair or function (**contractivity**).
+    /// Recursive cycles through record fields are not supported yet, even if
+    /// the cycle also passes through a pair or function. Finite records may
+    /// contain recursive pair/function types that meet the existing contracts.
     /// These requirements are not validated. Consumer predicates and primitive
     /// type operations must terminate.
     ///
@@ -449,8 +460,6 @@ impl<T: TypeConfig> TypeContext<T> {
     /// Panics if a reference reached during the check is undefined or has the
     /// wrong number of arguments. The check can skip irrelevant references;
     /// success is not validation of every definition in the operands.
-    /// Panics if the check reaches a record constructor; record semantic
-    /// checking is not implemented yet.
     pub fn is_subtype(&mut self, s: &Dnfs, t: &Dnfs) -> bool {
         let mut query = Query::new();
         let d = self.diff(s, t);
@@ -474,8 +483,7 @@ impl<T: TypeConfig> TypeContext<T> {
     ///
     /// # Panics
     ///
-    /// Panics if a subtype check reaches an unsupported record constructor,
-    /// or a reference reached during a subtype check is undefined or has
+    /// Panics if a reference reached during a subtype check is undefined or has
     /// the wrong number of arguments.
     ///
     /// ```
@@ -628,31 +636,90 @@ impl<T: TypeConfig> TypeContext<T> {
         let empty = Decision::from(self.basics_are_empty(q, unfolded.basics))
             .and(|| self.products_are_empty(q, unfolded.products))
             .and(|| self.arrows_are_empty(q, unfolded.arrows))
-            .and(|| Decision::from(self.records_are_empty(unfolded.records)));
+            .and(|| self.records_are_empty(q, unfolded.records));
         q.depth -= 1;
         empty
     }
 
-    /// Checks the record-kind Boolean shell without interpreting constructors.
-    /// A streamed path has no contradictory literals. Without constructors its
-    /// outer variables can be assigned to include a record, so it is not
-    /// universally empty. Constructor semantics are a later integration stage;
-    /// reject them explicitly rather than accidentally report emptiness.
-    fn records_are_empty(&self, root: Bdd) -> bool {
+    /// Conjoins unfolded record paths, erasing only their noncontradictory outer
+    /// variable literals for universal emptiness (2026 row paper, Section 3.2).
+    /// Nested occurrences keep their shared identities. Unlike product/arrow
+    /// elimination, this needs no fresh variables or component substitutions.
+    /// Record ancestor matching is not installed yet; cycles through record
+    /// fields are outside the supported input contract.
+    fn records_are_empty(&mut self, q: &mut Query<T>, root: Bdd) -> Decision {
         let mut paths = self.records.paths(root);
-        if let Some(path) = self.records.next_path(&mut paths) {
-            for atom in path.positive.iter().chain(&path.negative) {
-                match atom {
-                    RecordAtom::Var(_) => {}
-                    RecordAtom::Record(_) => panic!("record semantic checking is not implemented"),
-                    RecordAtom::Ref(_, _) => {
-                        unreachable!("top-level references have been unfolded")
-                    }
+        let mut result = Decision::Proven;
+        while let Some(path) = self.records.next_path(&mut paths) {
+            let constructors = |atoms: Vec<RecordAtom<T::Var, T::DefId>>| {
+                atoms
+                    .into_iter()
+                    .filter_map(|atom| match atom {
+                        RecordAtom::Record(record) => Some(record),
+                        RecordAtom::Var(_) => None,
+                        RecordAtom::Ref(_, _) => {
+                            unreachable!("top-level references have been unfolded")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let positive = constructors(path.positive);
+            let negative = constructors(path.negative);
+            let components = RecordComponents::new(self, &positive, negative);
+            result = result
+                .and(|| self.record_partitions_are_empty(q, &components, &components.fields, 0));
+            if result == Decision::Refuted {
+                return result;
+            }
+        }
+        result
+    }
+
+    /// Checks all assignments of remaining negative records to a named-field
+    /// violation or the additional-fields case (Proposition 3.6). Fields shrink
+    /// monotonically, so an empty accumulator discharges every extension.
+    /// A field permitting absence cannot be empty, even with empty values.
+    /// Compose field alternatives with pending-aware OR and assignments with
+    /// AND. Only value emptiness calls increase constructor depth; partition
+    /// recursion and additional-field processing are not guards.
+    fn record_partitions_are_empty(
+        &mut self,
+        q: &mut Query<T>,
+        components: &RecordComponents,
+        fields: &[FieldType],
+        index: usize,
+    ) -> Decision {
+        #[cfg(test)]
+        {
+            q.record_partitions += 1;
+        }
+        let mut empty_field = Decision::Refuted;
+        for field in fields.iter().filter(|field| !field.may_be_absent) {
+            empty_field = empty_field.or(|| self.empty_at_depth(q, &field.value_type));
+            if empty_field == Decision::Proven {
+                return empty_field;
+            }
+        }
+        empty_field.or(|| {
+            if index == components.negative.len() {
+                return Decision::Refuted;
+            }
+            let mut result = Decision::Proven;
+            for label in 0..fields.len() {
+                result = result.and(|| {
+                    let next = components.exclude(self, fields, index, label);
+                    self.record_partitions_are_empty(q, components, &next, index + 1)
+                });
+                if result == Decision::Refuted {
+                    return result;
                 }
             }
-            return false;
-        }
-        true
+            if !components.extra_is_covered(index) {
+                result = result
+                    .and(|| self.record_partitions_are_empty(q, components, fields, index + 1));
+            }
+            result
+        })
     }
 
     /// Decides every basic-kind path after top-level references have been unfolded.
@@ -1361,11 +1428,205 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "record semantic checking is not implemented")]
-    fn reached_record_constructors_reject_unsupported_semantic_queries() {
+    fn record_subtyping_agrees_with_independent_semantic_fixtures() {
+        for case in crate::testing::records::subtyping_cases() {
+            let mut ctx = Ctx::new_test();
+            let left = case.subtype.eval(&mut ctx);
+            let right = case.supertype.eval(&mut ctx);
+            assert_eq!(
+                ctx.is_subtype(&left, &right),
+                case.expected,
+                "{}",
+                case.name
+            );
+        }
+    }
+
+    #[test]
+    fn nested_records_keep_full_value_kinds_and_shared_variable_meaning() {
+        use crate::types::{FieldType, RecordOpenness};
         let mut ctx = Ctx::new_test();
-        let record = ctx.record([], crate::types::RecordOpenness::Closed);
-        ctx.is_subtype(&record, &ctx.bottom());
+        let int = ctx.basic(Basic::Int);
+        let str_ = ctx.basic(Basic::Str);
+        let alpha = ctx.var(Var::Free(0));
+        let pair = ctx.product(&alpha, &int);
+        let function = ctx.arrow(&ctx.top(), &int);
+        let inner = ctx.record(
+            [
+                ("pair", FieldType::required(pair)),
+                ("function", FieldType::optional(function)),
+            ],
+            RecordOpenness::Closed,
+        );
+        let outer = ctx.record(
+            [("inner", FieldType::required(inner))],
+            RecordOpenness::Open,
+        );
+        let wide = ctx.record(
+            [("pair", FieldType::required(ctx.top()))],
+            RecordOpenness::Open,
+        );
+        let wide = ctx.record([("inner", FieldType::required(wide))], RecordOpenness::Open);
+        assert!(ctx.is_subtype(&outer, &wide));
+        let wrong = ctx.record([("inner", FieldType::required(str_))], RecordOpenness::Open);
+        assert!(!ctx.is_subtype(&outer, &wrong));
+        assert_eq!(ctx.meaningful_vars(&outer), vec![Var::Free(0)]);
+        let not_alpha = ctx.not(&alpha);
+        let negative = ctx.record(
+            [("x", FieldType::required(not_alpha))],
+            RecordOpenness::Open,
+        );
+        let constrained = ctx.intersect(&alpha, &negative);
+        // Erasing only the outer literal decides emptiness, not equivalence.
+        assert!(!ctx.is_subtype(&constrained, &ctx.bottom()));
+        assert!(!ctx.is_equivalent(&constrained, &negative));
+    }
+
+    #[test]
+    fn record_defaults_preserve_additional_field_existence() {
+        use crate::types::{FieldType, RecordOpenness};
+        let mut ctx = Ctx::new_test();
+        let empty = ctx.record([], RecordOpenness::Closed);
+        let all = ctx.record([], RecordOpenness::Open);
+        let absent = ctx.record([("x", ctx.absent_field())], RecordOpenness::Open);
+        let nonempty = ctx.diff(&all, &empty);
+        let outside_x = ctx.intersect(&nonempty, &absent);
+        assert!(!ctx.is_subtype(&outside_x, &ctx.bottom()));
+        assert!(!ctx.is_subtype(&outside_x, &empty));
+        let closed_absent = ctx.record([("x", ctx.absent_field())], RecordOpenness::Closed);
+        assert!(ctx.is_equivalent(&closed_absent, &empty));
+        // Interning more labels must not change any of these answers or bound
+        // open records to the finite registry. No new label is needed as a witness.
+        ctx.record(
+            [("already_known", FieldType::required(ctx.top()))],
+            RecordOpenness::Closed,
+        );
+        assert!(!ctx.is_subtype(&outside_x, &ctx.bottom()));
+        assert!(ctx.is_subtype(&outside_x, &absent));
+        let required = ctx.record(
+            [("x", FieldType::required(ctx.top()))],
+            RecordOpenness::Open,
+        );
+        let optional = ctx.record(
+            [("x", FieldType::optional(ctx.top()))],
+            RecordOpenness::Open,
+        );
+        let missing = ctx.diff(&optional, &required);
+        assert!(ctx.is_equivalent(&missing, &absent));
+    }
+
+    #[test]
+    fn optional_fields_need_no_value_emptiness_checks() {
+        use crate::types::{FieldType, RecordOpenness};
+        let mut ctx = Ctx::new_test();
+        let unknown = ctx.new_def_id();
+        let unknown = ctx.reference(unknown, vec![]);
+        let optional = ctx.record(
+            [("x", FieldType::optional(unknown))],
+            RecordOpenness::Closed,
+        );
+        assert!(!ctx.is_subtype(&optional, &ctx.bottom())); // The field can be absent.
+        let impossible = ctx.record(
+            [
+                ("x", FieldType::optional(unknown)),
+                ("y", FieldType::required(ctx.bottom())),
+            ],
+            RecordOpenness::Closed,
+        );
+        assert!(ctx.is_subtype(&impossible, &ctx.bottom()));
+    }
+
+    #[test]
+    fn record_partition_counterexample_stops_before_exponential_siblings() {
+        use crate::types::{FieldType, RecordOpenness};
+        for size in [8, 16, 32] {
+            let mut ctx = Ctx::new_test();
+            let excluded: Vec<_> = (0..size)
+                .map(|i| {
+                    let tag = ctx.var(Var::Bound(i as u32));
+                    ctx.record(
+                        [
+                            ("x", FieldType::optional(tag)),
+                            ("y", FieldType::optional(tag)),
+                        ],
+                        RecordOpenness::Open,
+                    )
+                })
+                .collect();
+            let union = ctx.union_all(excluded);
+            let all = ctx.record([], RecordOpenness::Open);
+            let subject = ctx.diff(&all, &union);
+            let before = crate::testing::type_node_count(&ctx);
+            let mut query = Query::new();
+            assert_eq!(ctx.empty_at_depth(&mut query, &subject), Decision::Refuted);
+            // Two explicit-field choices per negative already give 2^size
+            // assignments. Only the first path to an inhabited leaf is needed.
+            assert_eq!(query.record_partitions, size + 1);
+            assert!(crate::testing::type_node_count(&ctx) - before <= 64 * size * size + 128);
+        }
+    }
+
+    #[test]
+    fn record_field_and_partition_siblings_can_decide_after_pending() {
+        use crate::types::{FieldType, RecordOpenness};
+        let mut ctx = Ctx::new_test();
+        let int = ctx.basic(Basic::Int);
+        let str_ = ctx.basic(Basic::Str);
+        let deep = ctx.product(&int, &int);
+        let dead_sibling = ctx.record(
+            [
+                ("x", FieldType::required(deep)),
+                ("y", FieldType::required(ctx.bottom())),
+            ],
+            RecordOpenness::Open,
+        );
+        let mut query = Query::new();
+        query.exploration_limit = 2;
+        assert_eq!(
+            ctx.empty_at_depth(&mut query, &dead_sibling),
+            Decision::Proven
+        );
+        assert!(query.depth_cutoffs > 0);
+        assert_eq!(query.depth, 0);
+        let either = ctx.union(&deep, &int);
+        let positive = ctx.record(
+            [
+                ("x", FieldType::required(either)),
+                ("y", FieldType::required(int)),
+            ],
+            RecordOpenness::Closed,
+        );
+        let negative = ctx.record(
+            [
+                ("x", FieldType::required(int)),
+                ("y", FieldType::required(str_)),
+            ],
+            RecordOpenness::Open,
+        );
+        let subject = ctx.diff(&positive, &negative);
+        let mut query = Query::new();
+        query.exploration_limit = 2;
+        // Violating the negative at x leaves the deep product (Pending).
+        // Violating it at y leaves an immediate inhabited Int witness.
+        assert_eq!(ctx.empty_at_depth(&mut query, &subject), Decision::Refuted);
+        assert!(query.depth_cutoffs > 0);
+        assert_eq!(query.depth, 0);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
+
+        #[test]
+        fn flat_record_subtyping_agrees_with_exhaustive_tagged_membership(
+            left in crate::testing::records::arb_flat_type(),
+            right in crate::testing::records::arb_flat_type(),
+        ) {
+            let expected = left.is_subtype_on(&right, crate::testing::records::flat_values());
+            let mut ctx = Ctx::new_test();
+            let left = left.eval(&mut ctx);
+            let right = right.eval(&mut ctx);
+            prop_assert_eq!(ctx.is_subtype(&left, &right), expected);
+        }
     }
 
     fn node_counts(ctx: &Ctx) -> (usize, usize, usize, usize) {

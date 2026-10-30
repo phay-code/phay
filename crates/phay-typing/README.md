@@ -70,7 +70,7 @@ The reverse fails because `alpha` values need not belong to `beta`. These
 checks do not choose replacements for either variable; use `tally` when that
 is the task. See `TypeBasic`'s Rustdoc for concrete basic-type configurations.
 
-## Records: representation support only
+## Records
 
 Use `record` with `FieldType::required`, `FieldType::optional`, or `absent_field`.
 For example, a required integer field must exist and contain an integer; an
@@ -79,13 +79,14 @@ not present with a nil value. `RecordOpenness::Open` permits arbitrary unlisted
 fields, whereas `Closed` forbids them. Open records also permit labels that have
 not yet been used in the context.
 
-Construction, Boolean combinations, formatting, generic instantiation,
-substitution, and variable collection support records, including recursive
-references inside fields. **Record semantic checking, tallying, and field
-operations are not implemented yet.** Semantic queries that reach record
-constructors panic instead of ignoring them. Simplification preserves record
-constructors without simplifying their fields; semantic reductions involving
-them may also panic. Handle equality remains a representation comparison.
+Finite record types support exact subtype/equivalence checks and constraint
+normalization, including Boolean exclusions and shared ordinary variables.
+Construction, formatting, generic instantiation, substitution, and variable
+collection also support recursive references inside fields. **Recursive cycles
+through record fields are not yet supported by semantic queries.** Recursive
+record tallying and known-label field operations remain unfinished.
+Simplification preserves record constructors without simplifying their fields.
+Handle equality remains a representation comparison.
 
 ## Recursive inputs and limits
 
@@ -97,8 +98,9 @@ Recursive checks require finitely many distinct component types after
 unfolding and argument substitution (*regularity*), and every recursive cycle
 must pass through a pair or function (*contractivity*). The crate does not
 validate these properties. Constraint solving also requires a finite reachable
-instantiated component graph. See the `is_subtype` and `Tally` Rustdoc for the
-precise input contracts.
+instantiated component graph. Cycles through record fields are currently
+unsupported, even if the cycle also contains a pair or function. See the
+`is_subtype` and `Tally` Rustdoc for the precise input contracts.
 
 Semantic operations can be expensive. Tallying supports incremental polling,
 but its allowance is not a wall-clock timeout and does not interrupt every

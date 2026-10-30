@@ -426,19 +426,23 @@ pub fn arb_expr(depth: u8) -> BoxedStrategy<Expr> {
     }
 }
 
-/// Independent finite record semantics for testing the planned record algorithms.
+/// Independent finite record semantics for testing record algorithms.
 ///
 /// Membership follows the tagged model in [Revisiting Row Polymorphism for
 /// Set-Theoretic Types], Section 3.2 and Appendix B.2, restricted to finite basic
 /// and record values. Tags represent ordinary type-variable membership at each
 /// value, independently of its children; they are not runtime fields or labels.
 ///
-/// No BDD, subtype, normalization, or tallying code is used here. Checking a
-/// finite sample establishes only containment on that sample, not a proof over
-/// the full semantic domain. Recursive definitions, pairs, and arrows are absent.
+/// Membership uses no BDD, subtype, normalization, or tallying code. `eval` only
+/// lowers syntax to production inputs. General finite samples do not prove
+/// containment over the full semantic domain. Recursive definitions, pairs,
+/// and arrows are absent; `flat_values` covers a narrower generated fragment.
 ///
 /// [Revisiting Row Polymorphism for Set-Theoretic Types]: https://doi.org/10.1145/3839505
 pub(crate) mod records {
+    use super::{Ctx, Dnfs, Var, basic_from};
+    use crate::types::{FieldType, RecordOpenness};
+    use proptest::prelude::*;
     /// Finite syntax kept separate from `Dnfs` so expected answers do not depend
     /// on the implementation under test. Basic IDs name disjoint basic kinds;
     /// variable IDs are bit positions below eight in [`Value::tags`].
@@ -503,9 +507,57 @@ pub(crate) mod records {
     pub(crate) enum ValueKind {
         Basic(u8),
         Record(Vec<(&'static str, Value)>),
+        /// A value outside the basic and record kinds (for example a pair).
+        Other,
     }
 
     impl Type {
+        /// Lowers independent fixture syntax without performing semantic queries.
+        pub(crate) fn eval(&self, ctx: &mut Ctx) -> Dnfs {
+            match self {
+                Self::Top => ctx.top(),
+                Self::Bottom => ctx.bottom(),
+                Self::Basic(id) => ctx.basic(basic_from(*id)),
+                Self::Var(id) => ctx.var(Var::Free(u32::from(*id))),
+                Self::Record { fields, open } => {
+                    let fields: Vec<_> = fields
+                        .iter()
+                        .map(|(label, field)| {
+                            (
+                                *label,
+                                FieldType {
+                                    value_type: field.value.eval(ctx),
+                                    may_be_absent: field.optional,
+                                },
+                            )
+                        })
+                        .collect();
+                    ctx.record(
+                        fields,
+                        if *open {
+                            RecordOpenness::Open
+                        } else {
+                            RecordOpenness::Closed
+                        },
+                    )
+                }
+                Self::Union(left, right) => {
+                    let left = left.eval(ctx);
+                    let right = right.eval(ctx);
+                    ctx.union(&left, &right)
+                }
+                Self::Intersect(left, right) => {
+                    let left = left.eval(ctx);
+                    let right = right.eval(ctx);
+                    ctx.intersect(&left, &right)
+                }
+                Self::Not(inner) => {
+                    let inner = inner.eval(ctx);
+                    ctx.not(&inner)
+                }
+            }
+        }
+
         /// Builds fixture syntax, rejecting duplicate labels as malformed input.
         pub(crate) fn record(fields: Vec<(&'static str, Field)>, open: bool) -> Self {
             assert_unique_labels(&fields);
@@ -637,8 +689,8 @@ pub(crate) mod records {
     }
 
     /// A reusable subtype obligation with a hand-selected semantic answer.
-    /// Lower these expressions to production records once semantic checking is available;
-    /// finite membership checks alone do not validate the production checker.
+    /// Both production algorithms and the independent membership interpreter
+    /// consume these; finite membership checks alone do not prove completeness.
     pub(crate) struct SubtypeCase {
         pub(crate) name: &'static str,
         pub(crate) subtype: Type,
@@ -865,6 +917,88 @@ pub(crate) mod records {
             expected,
         })
         .collect()
+    }
+
+    /// Boolean syntax without nested constructors, over two variables and three
+    /// disjoint basics. This is the field fragment used by `arb_flat_type`.
+    fn arb_field_type() -> BoxedStrategy<Type> {
+        prop_oneof![
+            Just(Type::Top),
+            Just(Type::Bottom),
+            (0u8..3).prop_map(Type::Basic),
+            (0u8..2).prop_map(Type::Var)
+        ]
+        .prop_recursive(1, 6, 2, |inner| {
+            prop_oneof![
+                inner.clone().prop_map(Type::complement),
+                (inner.clone(), inner.clone()).prop_map(|(a, b)| a.and(b)),
+                (inner.clone(), inner).prop_map(|(a, b)| a.or(b)),
+            ]
+        })
+        .boxed()
+    }
+
+    /// Finite Boolean record types over x/y, with constructor-free field values.
+    /// Keep this generator aligned with the representative domain in `flat_values`.
+    pub(crate) fn arb_flat_type() -> BoxedStrategy<Type> {
+        let field = prop::option::of((arb_field_type(), any::<bool>()));
+        let record = (field.clone(), field, any::<bool>()).prop_map(|(x, y, open)| {
+            Type::record(
+                [("x", x), ("y", y)]
+                    .into_iter()
+                    .filter_map(|(label, field)| {
+                        field.map(|(value, optional)| (label, Field { value, optional }))
+                    })
+                    .collect(),
+                open,
+            )
+        });
+        prop_oneof![6 => record, 1 => arb_field_type()]
+            .prop_recursive(2, 12, 2, |inner| {
+                prop_oneof![
+                    inner.clone().prop_map(Type::complement),
+                    (inner.clone(), inner.clone()).prop_map(|(a, b)| a.and(b)),
+                    (inner.clone(), inner).prop_map(|(a, b)| a.or(b)),
+                ]
+            })
+            .boxed()
+    }
+
+    /// Complete representatives for `arb_flat_type`, not for arbitrary types.
+    /// Each present child is distinguished only by its basic kind and variable
+    /// tags: an empty record represents every nonbasic kind. At the root, x/y
+    /// presence and values matter independently; one fresh label represents all
+    /// other labels because every constructor has a uniform open/closed tail.
+    /// A separate opaque root represents pairs and functions, which root record
+    /// constructors distinguish from records but not from each other.
+    /// Enumerate all root and child tag combinations, preserving their independence.
+    pub(crate) fn flat_values() -> &'static [Value] {
+        static VALUES: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
+        VALUES.get_or_init(|| {
+            let mut children: Vec<_> = (0..3)
+                .flat_map(|id| {
+                    (0..4).map(move |tags| Value {
+                        tags,
+                        kind: ValueKind::Basic(id),
+                    })
+                })
+                .collect();
+            children.extend((0..4).map(|tags| Value {
+                tags,
+                kind: ValueKind::Record(vec![]),
+            }));
+            let mut values = children.clone();
+            values.extend((0..4).map(|tags| Value {
+                tags,
+                kind: ValueKind::Other,
+            }));
+            values.extend(record_values(
+                &["x", "y", "fresh"],
+                &children,
+                &[0, 1, 2, 3],
+            ));
+            values
+        })
     }
 }
 
