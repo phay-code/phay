@@ -219,6 +219,105 @@ are removed without changing the family; shared definition bodies remain
 unchanged. Combining relevant parameters or removing subsumed families is
 separate planned work, not part of this cleanup.
 
+## Planned record extension
+
+Production types do not yet include records. The selected extension adds a
+fourth value kind for immutable structural records, with consumer-defined
+field labels, required/optional/absent fields, and open/closed constructors.
+It does not add computed keys, typed defaults, row variables, or mutation.
+The remaining work is tracked in the [implementation notes](../../IMPLEMENTATION.md).
+
+### Representation and field semantics
+
+Keep record constructors, variables, and references in a new kind-local BDD
+arena, like products and arrows. The tuple reduction in [Implementing
+Set-Theoretic Types](#implementing-set-theoretic-types), Section 6.1, is an
+algorithm for constructor decomposition, not a replacement for BDD storage or
+a requirement to encode public record types as products.
+
+A field description is a pair `(value_type, may_be_absent)`. Required `Int`
+is `(Int, false)`, optional `Int` is `(Int, true)`, and a forbidden field is
+`(bottom, true)`. A required empty-valued field makes the record impossible;
+an optional empty-valued field merely requires absence. Field union and
+intersection combine the value types and apply OR and AND to the absence
+flags. Field complement complements the full value type and negates the
+absence flag. Absence itself is not a value or a consumer basic type.
+
+An unlisted field defaults to absent in a closed constructor and optional
+`top` in an open one. Openness includes labels not yet interned by the
+context; the current label registry is not a finite universe of possible
+fields. Labels are not drawn from value types and need no cardinality API.
+
+### Mapping the row-free rules
+
+[Revisiting Row Polymorphism](#row-polymorphism) explicitly gives record
+normalization without row variables in Section 3.3.1. Restrict its field
+syntax to value-plus-absence descriptions and its defaults to open/closed.
+No field or row variables, row substitutions, or harmonization stage are
+needed for this extension.
+
+| Published rule | Planned integration |
+| --- | --- |
+| Section 3.2: remove noncontradictory outer variable literals for universal emptiness | A record-kind path handler in `subtype.rs`; retain nested occurrences and the record-kind restriction. |
+| Proposition 3.3: optional-type subtyping | Field-value emptiness plus an independent absence test. |
+| Proposition 3.6: record containment | Lazy decomposition over mentioned labels and an additional-fields case, in both `subtype.rs` and `constraints/normalize.rs`. |
+| Section 3.3.1: isolate substitutable variables | Reuse `Normalizer::isolate`, embedding record clauses in full `Dnfs` before complementing bounds. |
+| Section 3.3.1: normalize constructor-only clauses | Extend the independent normalizer with record tasks; leave merging, saturation, and equation solving generic. |
+
+For constructor decomposition, collect the labels mentioned by the positive
+and negative record atoms of one clause. Each negative atom must be violated
+at a named field or outside that set of labels. Proposition 3.6 quantifies
+over every assignment of negative atoms to these cases. Emptiness requires
+all assignments to succeed; within one assignment, an empty field or a
+covering default is sufficient. Stream these choices rather than collecting
+them. In the open/closed fragment the default intersection always allows
+absence, so it cannot itself be empty. A field accumulator allowing absence
+cannot be empty either; otherwise recurse on its full value type.
+
+Ordinary variables require different treatment in checking and solving.
+For universal emptiness, the tagged model permits changing a value's outer
+variable-membership tags without changing its structure or its children's
+tags. Thus noncontradictory outer literals cannot remove the last witness
+of a constructor clause. This is an emptiness result, not type equivalence:
+`A & { x: ~A, ... }` is not equivalent to `{ x: ~A, ... }`, nor does the
+rule replace nested `A` by `top`. The tagged account of the 2011 subtyping
+relation is given by [Gesbert et al.](#tagged-polymorphic-semantics), Section 5.
+Existing product/arrow paths retain their 2011-style elimination; the new
+record path can use the published outer-literal rule without transplanting
+the newer papers' descriptor layout or recursive cache.
+
+For tallying, an outer variable that may be substituted must instead be
+isolated. Writing the rest of the full-type clause as `R`, emptiness of
+`A & R` gives `A <= ~R`, and emptiness of `~A & R` gives `R <= A`.
+One shared substitution spans all kinds and all fields. Only after isolation
+finds no substitutable outer variable may the protected literals be removed
+and constructors decomposed. `TypeVar::is_free` remains unrelated to solver
+protection. Reuse the existing query-local variable order.
+
+Reference unfolding and recursion keep the existing regularity, contractivity,
+and finite instantiated-component-graph contracts. Record field descent will
+be a constructor guard; alias unfolding, variable erasure, and label/default
+processing will not. Retain original signed clauses for outer ancestor matching,
+branch-local assumptions, independent solver matching, and pending-aware
+exploration. Finite oracle fixtures in `testing::records` do not establish
+termination or completeness for recursive inputs.
+
+### Transformation precision
+
+Keep exact Boolean record semantics in checking and solving. Only record
+operations derive the temporary positive forms of the [2023 record
+paper](#records-maps-and-structs), Section 4.1. In the open/closed fragment,
+Remark 4.3 reduces its `S` set to a Boolean: some field outside the explicit
+labels must exist. Include an operated-on label in that explicit set before
+decomposing the input.
+
+For known-label update/deletion and right-biased concatenation, use the
+conservative merge treatment in Section 4.2, equations (15)--(16): discard
+these outer existence requirements from positive operation forms. Never
+erase constraints globally, beneath negation, or inside field-value types.
+The computed-key formulas are out of scope. Projection exposes possible
+values and absence separately; missing-field policy belongs to the consumer.
+
 ## References
 
 These links identify the public sources, not optional local research copies.
@@ -304,6 +403,44 @@ Giuseppe Castagna, *Typing Records, Maps, and Structs*. PACMPL 7, ICFP, 2023.
 [DOI](https://doi.org/10.1145/3607838).
 
 Develops semantic record and map types, decomposition rules, and operations
-such as field selection, concatenation, and deletion. This is background for
-possible extensions only: no section is currently implemented as record/map
-support, and there is no corresponding value-kind field or solver stage.
+such as field selection, concatenation, and deletion. Section 3 and the
+open/closed specialization of Sections 4.1--4.3 guide the planned extension
+above. General maps and computed keys are outside that scope. No production
+record value kind, operation API, or solver stage is implemented yet.
+
+### Implementing set-theoretic types
+
+Mickaël Laurent and Kim Nguyễn, *Implementing Set-Theoretic Types*.
+PACMPL 10, OOPSLA2, 2026. [Author's extended PDF](https://mlaurent.ovh/publications/stt_implem.pdf),
+[DOI](https://doi.org/10.1145/3839466).
+
+Section 6.1 describes open/closed records with optional fields, ordinary
+polymorphism, and tuple-like subtyping/tallying decomposition, without row
+polymorphism. Section 5.1 and Appendix A explain the tagged-variable account.
+These guide the planned record integration, not a change to the crate's
+existing BDD layout, simplification policy, or recursive-search implementation.
+
+### Row polymorphism
+
+Mickaël Laurent, Pierre Donat-Bouillud, Filip Křikava, and Jan Vitek,
+*Revisiting Row Polymorphism for Set-Theoretic Types*. PACMPL 10, OOPSLA2,
+2026. [Author's extended PDF](https://mlaurent.ovh/publications/row_poly.pdf),
+[DOI](https://doi.org/10.1145/3839505).
+
+Section 3.2, Propositions 3.3 and 3.6, and the row-free base algorithm in
+Section 3.3.1 supply the planned record subtyping and normalization rules.
+The row-variable extensions in later sections are not selected for current
+implementation. Their restricted row-tallying completeness result must not
+be confused with the requirements for the row-free fragment.
+
+### Tagged polymorphic semantics
+
+Nils Gesbert, Pierre Genevès, and Nabil Layaïda, *A Logical Approach to
+Deciding Semantic Subtyping*. TOPLAS 38(1), 2015.
+[Author's PDF](https://tyrex.inria.fr/people/nils.gesbert/publis/2015-TOPLAS.pdf),
+[DOI](https://doi.org/10.1145/2812805).
+
+Section 5 gives a tagged interpretation and relates it to the convex-model
+subtyping of Castagna and Xu (2011). It supports the semantic correspondence
+used above; the crate does not implement this paper's tree-logic decision
+procedure.

@@ -1312,6 +1312,70 @@ mod tests {
     }
 
     #[test]
+    fn published_outer_variable_rule_agrees_with_existing_constructor_elimination() {
+        // The 2026 row paper, Section 3.2, drops noncontradictory outer variable
+        // literals for emptiness, keeping nested occurrences unchanged. Compare
+        // that rule with our existing 2011-style elimination on supported kinds.
+        // This is a differential regression, not an independent semantic oracle.
+        let mut ctx = Ctx::new_test();
+        let alpha = ctx.var(Var::Free(0));
+        let beta = ctx.var(Var::Bound(1));
+        let not_alpha = ctx.not(&alpha);
+        let not_beta = ctx.not(&beta);
+        let bottom = ctx.bottom();
+        let top = ctx.top();
+        let pair = ctx.product(&alpha, &not_alpha);
+        let other_pair = ctx.product(&not_alpha, &alpha);
+        let pair_difference = ctx.diff(&pair, &other_pair);
+        let arrow = ctx.arrow(&alpha, &not_alpha);
+        let other_arrow = ctx.arrow(&not_alpha, &alpha);
+        let arrow_difference = ctx.diff(&arrow, &other_arrow);
+        let impossible_pair = ctx.product(&bottom, &alpha);
+        let constructors = [
+            pair,
+            pair_difference,
+            arrow,
+            arrow_difference,
+            impossible_pair,
+        ];
+
+        for constructors in constructors {
+            let constructors_empty = ctx.is_subtype(&constructors, &bottom);
+            for positive in 0u8..4 {
+                for negative in 0u8..4 {
+                    let mut clause = constructors;
+                    for (index, (var, complement)) in [(alpha, not_alpha), (beta, not_beta)]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if positive & (1 << index) != 0 {
+                            clause = ctx.intersect(&clause, &var);
+                        }
+                        if negative & (1 << index) != 0 {
+                            clause = ctx.intersect(&clause, &complement);
+                        }
+                    }
+                    assert_eq!(
+                        ctx.is_subtype(&clause, &bottom),
+                        positive & negative != 0 || constructors_empty,
+                        "positive={positive}, negative={negative}"
+                    );
+                }
+            }
+        }
+
+        // Erasure is neither semantic equality nor a global substitution.
+        let pair = ctx.product(&not_alpha, &top);
+        let restricted = ctx.intersect(&alpha, &pair);
+        assert!(!ctx.is_equivalent(&restricted, &pair));
+        assert!(!ctx.is_subtype(&restricted, &bottom));
+        let mut substitution = Substitution::new();
+        substitution.bind(Var::Free(0), top);
+        let replaced = ctx.substitute(&substitution, &restricted);
+        assert!(ctx.is_subtype(&replaced, &bottom));
+    }
+
+    #[test]
     fn adversarial_large_unions_cover_full_traversal_and_witness_positions() {
         use crate::testing::{empty_product_union, type_node_count};
         for size in [32, 128, 512] {

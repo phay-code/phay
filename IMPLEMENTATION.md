@@ -9,12 +9,48 @@ test inventories, or historical benchmark logs.
 
 ## Planned work
 
-1. Add records according to [Typing Records, Maps, and Structs](https://doi.org/10.1145/3607838),
-   covering both struct-like and map-like uses. Defer row polymorphism.
+1. Add immutable structural records with consumer-defined compile-time labels,
+   required/optional/absent fields, open/closed constructors, ordinary variables,
+   recursion, and known-label projection, update, deletion, and concatenation.
+   Preserve exact subtyping and tallying; use the conservative operation
+   approximation described in [the design mapping](crates/phay-typing/DETAILS.md#planned-record-extension).
+   Defer computed keys, key-type partitions, typed defaults, and mutation. No
+   cardinality changes to `TypeBasic` are needed.
 2. Add row polymorphism later. Consider Castagna and Peyrot's *Polymorphic
-  Records for Dynamic Languages* (2025), Laurent et al.'s *Revisiting Row
-  Polymorphism for Set-Theoretic Types* (2026), and any relevant literature
-  available then. The design is not yet selected.
+   Records for Dynamic Languages* (2025), Laurent et al.'s *Revisiting Row
+   Polymorphism for Set-Theoretic Types* (2026), and any relevant literature
+   available then. The design is not yet selected.
+
+### Record integration
+
+No production record support is implemented yet. Follow the published row-free
+rules mapped in `DETAILS.md`, not the later row-variable extensions. Remaining
+implementation stages are:
+
+1. Add configured labels, field descriptions, a record BDD arena, and structural
+   traversals through substitution, references, and variable collection.
+2. Add exact record subtyping and independent constraint normalization using
+   lazy paths/partitions and full-type variable bounds. Connect the independent
+   membership fixtures to production queries once records can be constructed.
+3. Complete recursive search and tallying integration, including record guards,
+   scoped ancestors, protected variables, saturation, and generated definitions.
+4. Add known-label operations and their soundness checks. Derive positive
+   operation forms on demand; forget only their outer existence requirements
+   for update/deletion/concatenation, never negative or nested constraints.
+5. Complete simplification, rendering, and the corresponding documentation.
+
+When adapting Section 3.3.1 of the linked 2026 row paper, retain the existing
+`Normalizer::isolate` bound directions: `A & R` empty gives `A <= ~R`, whereas
+`~A & R` empty gives `R <= A`. The displayed negative-variable lower bound in
+the author's PDF appears to add an extra complement to `R`; this is not an
+author-confirmed erratum. Use the direct Boolean equivalence and the existing
+normalizer rather than copying that display literally. A kind-local upper
+bound must complement the full-type embedding, leaving other kinds available.
+
+The finite tagged record fixtures are independent membership checks, not a
+proof of record subtyping/tallying completeness. Add independent recursive and
+fair-search checks during integration; finite sample agreement does not replace
+the published semantic argument or the existing input contracts.
 
 ### Solution postprocessing
 
