@@ -42,3 +42,46 @@ jobs:
 
       - name: Run unit tests and doctests
         run: cargo test --workspace --locked
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust with LLVM tools
+        run: |
+          rustup toolchain install stable --profile minimal --component llvm-tools-preview
+          rustup default stable
+
+      - name: Cache Rust dependencies and build outputs
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2
+        with:
+          tool: cargo-llvm-cov@0.9.1
+
+      # Doctest coverage requires nightly; the checks job still runs doctests.
+      - name: Generate line coverage report
+        run: cargo llvm-cov --workspace --locked --lcov --output-path target/lcov.info
+
+      # Fork and Dependabot PRs generate coverage without requesting upload credentials.
+      - name: Upload coverage to Codecov
+        if: >-
+          github.actor != 'dependabot[bot]' &&
+          (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository)
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+        with:
+          use_oidc: true
+          files: target/lcov.info
+          disable_search: true
+          fail_ci_if_error: true

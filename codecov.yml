@@ -1,0 +1,5 @@
+# Report coverage without enforcing project or patch coverage thresholds.
+coverage:
+  status:
+    project: false
+    patch: false
