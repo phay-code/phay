@@ -1,6 +1,8 @@
 # <img src="phay-logo-wide.svg" alt="Phay logo" height="50"> 
 
+---
 
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
 Phay is an experimental functional language with a set-theoretic structural
 type system.
