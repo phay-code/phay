@@ -1,6 +1,6 @@
-<img src="phay-logo.svg" alt="Phay logo" width="128">
+# <img src="phay-logo-wide.svg" alt="Phay logo" height="50"> 
 
-# Phay
+
 
 Phay is an experimental functional language with a set-theoretic structural
 type system.
