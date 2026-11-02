@@ -31,9 +31,9 @@
 //! See [`Tally`] for recursive-input and uniqueness requirements for generated
 //! variables and definition identifiers.
 //!
-//! Finite record constraints use exact normalization. Recursive cycles through
-//! record fields are not supported yet; recursive record tallying integration
-//! remains unfinished.
+//! Record constraints use exact normalization and share one substitution with
+//! all other value kinds. Recursive records follow [`Tally`]'s regularity,
+//! contractivity, and finite-component requirements.
 //!
 //! # Example
 //!
@@ -359,7 +359,7 @@ impl<T: TypeConfig> Tally<T> {
 mod tests {
     use super::*;
     use crate::testing::{Basic, Name, Var};
-    use crate::types::{DefSource, Dnfs, VarSource};
+    use crate::types::{BasicAtom, DefSource, Dnfs, FieldType, RecordOpenness, VarSource};
     use std::cell::Cell;
 
     // Deliberately return non-free parameters: tallying must not classify them
@@ -431,6 +431,403 @@ mod tests {
             let right = context.substitute(solution, &input.supertype);
             context.is_subtype(&left, &right)
         })
+    }
+
+    fn record_cons(context: &mut Context, head: Dnfs, tail: Dnfs) -> Dnfs {
+        context.record(
+            [
+                ("head", FieldType::required(head)),
+                ("tail", FieldType::required(tail)),
+            ],
+            RecordOpenness::Closed,
+        )
+    }
+
+    #[test]
+    fn record_list_tallying_generates_closed_definitions_only_when_ready() {
+        let (mut ctx, vars, defs) = context();
+        let alpha = ctx.var(Var::Bound(0));
+        let element = ctx.var(Var::Free(0));
+        let empty = ctx.record([], RecordOpenness::Closed);
+        let cons = record_cons(&mut ctx, element, alpha);
+        let body = ctx.union(&empty, &cons);
+        let inputs = [c(body, alpha), c(alpha, body)];
+        let mut cursor = ctx.tally(&inputs, &[Var::Free(0)]);
+        let before = nodes(&ctx);
+        assert!(cursor.poll_next(&mut ctx, &mut 0).is_pending());
+        assert_eq!(nodes(&ctx), before);
+        let mut ready = None;
+        let mut suspended = false;
+        for _ in 0..4096 {
+            match cursor.poll_next(&mut ctx, &mut 1) {
+                Poll::Pending => {
+                    suspended = true;
+                    assert_eq!((vars.get(), defs.get()), (0, 0));
+                }
+                Poll::Ready(solution) => {
+                    ready = solution;
+                    break;
+                }
+            }
+        }
+        assert!(suspended);
+        let solution = ready.expect("record equality must yield a recursive solution");
+        assert_eq!((vars.get(), defs.get()), (1, 1));
+        assert_eq!(solution.substitution().bindings().len(), 1);
+        assert_eq!(solution.substitution().bindings()[0].0, Var::Bound(0));
+        let result = ctx.substitute(solution.substitution(), &alpha);
+        assert_eq!(ctx.substitute(solution.substitution(), &element), element);
+        let (parameters, closed_body) = ctx.definition(&Name(1000)).unwrap();
+        assert!(parameters.contains(&Var::Free(0)));
+        assert!(
+            ctx.all_vars(&closed_body)
+                .iter()
+                .all(|var| parameters.contains(var))
+        );
+        assert!(!ctx.all_vars(&closed_body).contains(&Var::Bound(0)));
+        assert!(satisfies(&mut ctx, &inputs, solution.substitution()));
+        let expected = ctx.substitute(solution.substitution(), &body);
+        let unfolded = ctx.unfold_references(&result);
+        assert!(equal(&mut ctx, unfolded, expected));
+        drop(cursor);
+        let definition = ctx.definition(&Name(1000));
+        let int = ctx.basic(Basic::Int);
+        let str_ = ctx.basic(Basic::Str);
+        let mut specialize = Substitution::new();
+        specialize.bind(Var::Free(0), int);
+        let int_list = ctx.substitute(&specialize, &result);
+        let mut witness = empty;
+        for _ in 0..5 {
+            assert!(ctx.is_subtype(&witness, &int_list));
+            let wrong = record_cons(&mut ctx, str_, witness);
+            assert!(!ctx.is_subtype(&wrong, &int_list));
+            witness = record_cons(&mut ctx, int, witness);
+        }
+        assert_eq!(ctx.definition(&Name(1000)), definition);
+    }
+
+    #[test]
+    fn mutually_recursive_record_solutions_reserve_the_whole_group_and_keep_negative_parameters() {
+        let (mut ctx, vars, defs) = context();
+        let alpha = ctx.var(Var::Bound(0));
+        let beta = ctx.var(Var::Free(1));
+        let protected = ctx.var(Var::Free(0));
+        let negative = ctx.not(&protected);
+        let first = ctx.record(
+            [
+                ("next", FieldType::optional(beta)),
+                ("value", FieldType::required(negative)),
+            ],
+            RecordOpenness::Closed,
+        );
+        let second = ctx.record([("back", FieldType::optional(alpha))], RecordOpenness::Open);
+        let inputs = [
+            c(first, alpha),
+            c(alpha, first),
+            c(second, beta),
+            c(beta, second),
+        ];
+        let solution = ctx.tally(&inputs, &[Var::Free(0)]).next(&mut ctx).unwrap();
+        assert_eq!((vars.get(), defs.get()), (2, 2));
+        assert_eq!(solution.substitution().bindings().len(), 2);
+        let domain = [Var::Bound(0), Var::Free(1)];
+        for def in [Name(1000), Name(1001)] {
+            let (parameters, body) = ctx
+                .definition(&def)
+                .expect("both forward definitions must resolve");
+            assert!(parameters.contains(&Var::Free(0)));
+            assert!(
+                ctx.all_vars(&body)
+                    .iter()
+                    .all(|var| parameters.contains(var) && !domain.contains(var))
+            );
+        }
+        for input in [&alpha, &beta] {
+            let result = ctx.substitute(solution.substitution(), input);
+            let BasicAtom::Ref(def, args) = ctx.basics.node_atom(result.basics) else {
+                panic!("expected a recursive reference")
+            };
+            assert!(ctx.definition(def).is_some());
+            assert!(args.contains(&protected));
+            assert!(
+                ctx.all_vars(&result)
+                    .iter()
+                    .all(|var| !domain.contains(var))
+            );
+        }
+        assert_eq!(
+            ctx.substitute(solution.substitution(), &protected),
+            protected
+        );
+        assert!(satisfies(&mut ctx, &inputs, solution.substitution()));
+        for parameter_value in [ctx.bottom(), ctx.top()] {
+            let mut instantiate = Substitution::new();
+            for parameter in solution.parameters() {
+                instantiate.bind(parameter.clone(), parameter_value);
+            }
+            let specialized = ctx.compose(solution.substitution(), &instantiate);
+            assert!(satisfies(&mut ctx, &inputs, &specialized));
+        }
+    }
+
+    #[test]
+    fn recursive_record_family_parameters_remain_meaningful_and_can_be_instantiated() {
+        let (mut ctx, vars, defs) = context();
+        let alpha = ctx.var(Var::Bound(0));
+        let element = ctx.var(Var::Free(0));
+        let empty = ctx.record([], RecordOpenness::Closed);
+        let cons = record_cons(&mut ctx, element, alpha);
+        let upper = ctx.union(&empty, &cons);
+        let inputs = [c(alpha, upper)];
+        let mut solution = ctx.tally(&inputs, &[Var::Free(0)]).next(&mut ctx).unwrap();
+        assert_eq!((vars.get(), defs.get()), (1, 1));
+        assert_eq!(solution.parameters().len(), 1);
+        let parameter = solution.parameters()[0].clone();
+        let result = ctx.substitute(solution.substitution(), &alpha);
+        assert!(ctx.all_vars(&result).contains(&parameter));
+        assert!(ctx.all_vars(&result).contains(&Var::Free(0)));
+        let definition = ctx.definition(&Name(1000));
+        assert_eq!(solution.cleanup_parameters(&mut ctx), 0);
+        assert_eq!(ctx.definition(&Name(1000)), definition);
+        let formal = ctx.var(Var::Free(99));
+        let recursive = ctx.reference(Name(0), vec![formal]);
+        let cons = record_cons(&mut ctx, formal, recursive);
+        let body = ctx.union(&empty, &cons);
+        ctx.define(Name(0), vec![Var::Free(99)], body);
+        let full_list = ctx.reference(Name(0), vec![element]);
+        for choice in [ctx.bottom(), ctx.top(), empty] {
+            let mut instantiate = Substitution::new();
+            instantiate.bind(parameter.clone(), choice);
+            let specialized = ctx.compose(solution.substitution(), &instantiate);
+            assert!(satisfies(&mut ctx, &inputs, &specialized));
+            let result = ctx.substitute(&specialized, &alpha);
+            let expected = if choice == ctx.bottom() {
+                ctx.bottom()
+            } else if choice == empty {
+                empty
+            } else {
+                full_list
+            };
+            assert!(equal(&mut ctx, result, expected));
+        }
+        assert_eq!(ctx.definition(&Name(1000)), definition);
+    }
+
+    #[test]
+    fn record_tallying_saturates_shared_fields_and_respects_presence_and_protection() {
+        let (mut ctx, _, _) = context();
+        let alpha = ctx.var(Var::Bound(0));
+        let fixed = ctx.var(Var::Free(0));
+        let int = ctx.basic(Basic::Int);
+        let str_ = ctx.basic(Basic::Str);
+        let universe = ctx.union(&int, &str_);
+        let actual = ctx.record(
+            [
+                ("x", FieldType::required(int)),
+                ("y", FieldType::required(str_)),
+            ],
+            RecordOpenness::Closed,
+        );
+        let target = ctx.record(
+            [
+                ("x", FieldType::required(alpha)),
+                ("y", FieldType::required(alpha)),
+            ],
+            RecordOpenness::Open,
+        );
+        let inputs = [c(actual, target), c(alpha, universe)];
+        let mut cursor = ctx.tally(&inputs, &[]);
+        let mut count = 0;
+        while let Some(solution) = cursor.next(&mut ctx) {
+            count += 1;
+            assert!(count <= 16);
+            assert!(satisfies(&mut ctx, &inputs, solution.substitution()));
+            let solved = ctx.substitute(solution.substitution(), &alpha);
+            assert!(equal(&mut ctx, solved, universe));
+        }
+        assert!(count > 0);
+        assert!(
+            ctx.tally(&inputs, &[Var::Bound(0)])
+                .next(&mut ctx)
+                .is_none()
+        );
+        let optional = ctx.record([("x", FieldType::optional(alpha))], RecordOpenness::Closed);
+        let required = ctx.record(
+            [("x", FieldType::required(ctx.top()))],
+            RecordOpenness::Open,
+        );
+        assert!(
+            ctx.tally(&[c(optional, required)], &[])
+                .next(&mut ctx)
+                .is_none()
+        );
+        let target = ctx.record([("x", FieldType::required(fixed))], RecordOpenness::Closed);
+        let source = ctx.record([("x", FieldType::required(alpha))], RecordOpenness::Closed);
+        let inputs = [c(source, target), c(int, alpha)];
+        assert!(ctx.tally(&inputs, &[Var::Free(0)]).next(&mut ctx).is_none());
+    }
+
+    #[test]
+    fn record_saturation_backtracks_with_recursive_consistency_consequences() {
+        let (mut ctx, _, _) = context();
+        let unknown = ctx.var(Var::Bound(0));
+        let alpha = ctx.var(Var::Free(0));
+        let beta = ctx.var(Var::Bound(1));
+        let p = ctx.var(Var::Free(99));
+        let recursive = ctx.reference(Name(0), vec![p]);
+        let next = ctx.record(
+            [("next", FieldType::required(recursive))],
+            RecordOpenness::Closed,
+        );
+        let body = ctx.union(&p, &next);
+        ctx.define(Name(0), vec![Var::Free(99)], body);
+        let recursive_beta = ctx.reference(Name(0), vec![beta]);
+        let lower = ctx.record(
+            [
+                ("x", FieldType::required(alpha)),
+                ("y", FieldType::required(recursive_beta)),
+            ],
+            RecordOpenness::Open,
+        );
+        let int = ctx.basic(Basic::Int);
+        let inputs = [c(lower, unknown), c(unknown, ctx.bottom()), c(int, alpha)];
+        let mut cursor = ctx.tally(&inputs, &[]);
+        let mut count = 0;
+        loop {
+            let result = match cursor.poll_next(&mut ctx, &mut 16_384) {
+                Poll::Ready(result) => result,
+                Poll::Pending => {
+                    panic!("recursive record consistency exceeded its continuation budget")
+                }
+            };
+            let Some(solution) = result else {
+                break;
+            };
+            count += 1;
+            assert!(count <= 8);
+            assert!(satisfies(&mut ctx, &inputs, solution.substitution()));
+            let bottom = ctx.bottom();
+            let actual = ctx.substitute(solution.substitution(), &beta);
+            assert!(equal(&mut ctx, actual, bottom));
+            let actual = ctx.substitute(solution.substitution(), &unknown);
+            assert!(equal(&mut ctx, actual, bottom));
+        }
+        assert!(count > 0);
+        // The alpha-empty alternative conflicts with Int <= alpha. The other
+        // alternative cannot empty the recursive base when beta is protected.
+        let mut protected = ctx.tally(&inputs, &[Var::Bound(1)]);
+        assert!(matches!(
+            protected.poll_next(&mut ctx, &mut 16_384),
+            Poll::Ready(None)
+        ));
+    }
+
+    #[test]
+    fn early_record_solution_does_not_enter_an_unneeded_recursive_field_alternative() {
+        let (mut ctx, vars, defs) = context();
+        let recursive = ctx.reference(Name(0), vec![]);
+        let body = ctx.record(
+            [("next", FieldType::required(recursive))],
+            RecordOpenness::Closed,
+        );
+        ctx.define(Name(0), vec![], body);
+        let unresolved = ctx.reference(Name(1), vec![]);
+        let outer = ctx.record(
+            [
+                ("cycle", FieldType::required(recursive)),
+                ("later", FieldType::required(unresolved)),
+            ],
+            RecordOpenness::Closed,
+        );
+        let inputs = [c(outer, ctx.bottom())];
+        let before = nodes(&ctx);
+        let mut cursor = ctx.tally(&inputs, &[]);
+        assert_eq!(nodes(&ctx), before);
+        assert_eq!((vars.get(), defs.get()), (0, 0));
+        let solution = cursor.next(&mut ctx).unwrap();
+        assert!(solution.substitution().bindings().is_empty());
+        assert!(solution.parameters().is_empty());
+        assert_eq!((vars.get(), defs.get()), (0, 0));
+        assert!(satisfies(&mut ctx, &inputs, solution.substitution()));
+        let after = (nodes(&ctx), vars.get(), defs.get());
+        drop(cursor);
+        assert_eq!((nodes(&ctx), vars.get(), defs.get()), after);
+        assert!(ctx.definition(&Name(1)).is_none());
+    }
+
+    #[test]
+    fn record_solution_families_cover_the_finite_basic_boolean_fragment() {
+        for optional in [false, true] {
+            let (mut ctx, _, _) = context();
+            let alpha = ctx.var(Var::Bound(0));
+            let beta = ctx.var(Var::Free(0));
+            let int = ctx.basic(Basic::Int);
+            let str_ = ctx.basic(Basic::Str);
+            let union = ctx.union(&int, &str_);
+            let types = [ctx.bottom(), int, str_, union];
+            let field = |value_type| FieldType {
+                value_type,
+                may_be_absent: optional,
+            };
+            let subject = ctx.record(
+                [("x", field(alpha)), ("y", field(beta))],
+                RecordOpenness::Closed,
+            );
+            let first = ctx.record(
+                [("x", field(int)), ("y", field(int))],
+                RecordOpenness::Closed,
+            );
+            let second = ctx.record(
+                [("x", field(str_)), ("y", field(str_))],
+                RecordOpenness::Closed,
+            );
+            let diagonal = ctx.union(&first, &second);
+            let inputs = [c(subject, diagonal), c(alpha, union), c(beta, union)];
+            let mut cursor = ctx.tally(&inputs, &[]);
+            let mut covered = [[false; 4]; 4];
+            let mut count = 0;
+            loop {
+                let solution = match cursor.poll_next(&mut ctx, &mut 50_000) {
+                    Poll::Ready(solution) => solution,
+                    Poll::Pending => {
+                        panic!("finite record fixture exceeded its continuation budget")
+                    }
+                };
+                let Some(solution) = solution else {
+                    break;
+                };
+                count += 1;
+                assert!(count <= 64);
+                assert!(solution.parameters().len() <= 2);
+                assert!(satisfies(&mut ctx, &inputs, solution.substitution()));
+                let solved_a = ctx.substitute(solution.substitution(), &alpha);
+                let solved_b = ctx.substitute(solution.substitution(), &beta);
+                // Exhaust the Boolean algebra of these two basic types, not
+                // arbitrary parameter choices that split a basic type further.
+                for assignment in 0..4usize.pow(solution.parameters().len() as u32) {
+                    let mut instantiate = Substitution::new();
+                    let mut assignment = assignment;
+                    for parameter in solution.parameters() {
+                        instantiate.bind(parameter.clone(), types[assignment % 4]);
+                        assignment /= 4;
+                    }
+                    let a = ctx.substitute(&instantiate, &solved_a);
+                    let b = ctx.substitute(&instantiate, &solved_b);
+                    let i = types.iter().position(|ty| equal(&mut ctx, a, *ty)).unwrap();
+                    let j = types.iter().position(|ty| equal(&mut ctx, b, *ty)).unwrap();
+                    covered[i][j] = true;
+                }
+            }
+            assert!(count > 0);
+            for (a, row) in covered.iter().enumerate() {
+                for (b, &found) in row.iter().enumerate() {
+                    // Independent finite-set oracle: membership fails exactly
+                    // when a record can have an Int/Str or Str/Int cross pair.
+                    let expected = !(a & 1 != 0 && b & 2 != 0 || a & 2 != 0 && b & 1 != 0);
+                    assert_eq!(found, expected, "optional={optional} a={a} b={b}");
+                }
+            }
+        }
     }
 
     #[test]

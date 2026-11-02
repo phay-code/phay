@@ -36,10 +36,9 @@
 //!
 //! Use [`FieldType`] and [`RecordOpenness`] with [`TypeContext::record`] for
 //! required, optional, or absent fields and open or closed records. Record
-//! storage, structural traversals, exact finite checking, and constraint
-//! normalization are supported. Recursive record checking/tallying and field
-//! operations are not implemented yet; see [`TypeContext::is_subtype`] for
-//! semantic-query input restrictions.
+//! storage, structural traversals, exact checking, and tallying support recursive
+//! definitions. Field operations are not implemented yet; see
+//! [`TypeContext::is_subtype`] for semantic-query input restrictions.
 //!
 //! Register type definitions with [`TypeContext::define`] and refer to them
 //! with [`TypeContext::reference`]. You choose their identifiers, such as fully
@@ -818,9 +817,10 @@ impl<T: TypeConfig> TypeContext<T> {
     ///
     /// Construction does not check emptiness or simplify fields: required
     /// bottom makes a record impossible but need not produce the bottom handle.
-    /// Finite record types support semantic checking and constraint normalization.
-    /// Recursive cycles through record fields are not supported yet; see
-    /// [`Self::is_subtype`]. Construction can still store recursive references.
+    /// Semantic checking and tallying support recursive records subject to
+    /// [`Self::is_subtype`]'s and [`crate::tally::Tally`]'s input requirements.
+    /// Construction stores recursive references without validating those
+    /// requirements.
     ///
     /// # Panics
     ///

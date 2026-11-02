@@ -22,8 +22,8 @@
 //!   values it describes ([`simplify`]).
 //!
 //! Records support construction, Boolean combinations, formatting, generic
-//! operations, exact finite checking, and constraint normalization. Recursive
-//! cycles through record fields and field operations are not supported yet.
+//! operations, exact checking, and tallying, including recursive definitions
+//! under the input requirements below. Field operations are not supported yet.
 //! Simplification preserves record constructors without simplifying their field
 //! values.
 //!

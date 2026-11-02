@@ -188,15 +188,15 @@ impl TypeContext<Cfg> {
 ///
 /// Structural equality normalizes every kind field and then compares the
 /// resulting BDDs and their structured atom components recursively. It is
-/// **stronger** than semantic equality: a product or arrow atom is opaque to
-/// the BDD layer, so semantically equal types can differ structurally. For
+/// **stronger** than semantic equality: product, arrow, and record atoms are opaque
+/// to the BDD layer, so semantically equal types can differ structurally. For
 /// example `bottom` and `product(bottom, top)` are both empty, and `top` and
 /// `not(product(bottom, top))` are both the universal type, yet neither pair
 /// is structurally equal. Use mutual [`TypeContext::is_subtype`] when
 /// semantic equality is what matters.
 ///
-/// Field normalization removes lazy unions, but product and arrow atoms can
-/// still contain equivalent component types with different handles. Those
+/// Field normalization removes lazy unions, but structured atoms can still
+/// contain equivalent component types with different handles. Those
 /// components are compared recursively.
 pub fn structurally_equal(ctx: &mut Ctx, u: &Dnfs, v: &Dnfs) -> bool {
     structural_difference(ctx, u, v).is_none()

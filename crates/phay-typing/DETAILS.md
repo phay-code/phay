@@ -79,11 +79,12 @@ the check:
 
 1. Streams conjunctions separately for each value kind. A union is empty only
    when every conjunction is empty.
-2. Eliminates top-level variables using the paper's rules. This must preserve
-   dependencies on the same variables inside pair and function components.
+2. Eliminates top-level variables using the paper's rules for pairs/functions
+   and the record-specific outer-literal rule below. Nested occurrences keep
+   their dependencies on the same shared variables.
 3. Checks basic conjunctions through the consumer's predicate, or decomposes
-   pair and function conjunctions into emptiness questions about their
-   components.
+   pair, function, and record conjunctions into emptiness questions about their
+   components or field values.
 
 Pair decomposition considers ways to exclude the negative pair types.
 Function decomposition checks domain coverage and the corresponding result
@@ -102,8 +103,8 @@ such an instance after removing intersected atoms.
 
 The implementation covers these cases through an exact-handle fast path and
 a more general containment question. Before eliminating variables, it records
-the current product or arrow conjunction as a conditional emptiness assumption:
-it assumes the conjunction is empty while checking its expansion.
+the current product, arrow, or record conjunction as a conditional emptiness
+assumption: it assumes the conjunction is empty while checking its expansion.
 A later conjunction can reuse an active same-kind ancestor when:
 
 ```text
@@ -117,8 +118,9 @@ satisfies this relation, as does an instance with additional intersections.
 The code does not reproduce the paper's memo layout or explicitly enumerate
 sets of atoms to remove.
 
-Reuse is guarded: the search must have descended through a pair or function
-component since recording the ancestor. Merely unfolding an alias does not
+Reuse is guarded: the search must have descended through a pair component,
+function component, or record field value since recording the ancestor.
+Merely unfolding an alias or processing record labels/defaults does not
 count. Assumptions last only for their active expansion; a completed descendant
 may depend on an ancestor, so its result cannot be cached as an unconditional
 emptiness proof.
@@ -224,11 +226,11 @@ separate planned work, not part of this cleanup.
 Records are a fourth value kind for immutable structural records, with
 consumer-defined field labels, required/optional/absent fields, and open/closed
 constructors. Construction, Boolean combinations, rendering, substitution,
-variable collection, and reference unfolding support them. Exact finite
+variable collection, and reference unfolding support them. Exact
 subtyping and independent constraint normalization handle Boolean combinations
-of constructors and ordinary variables. Recursive cycles through record fields
-and known-label field operations are not supported yet; recursive search and
-end-to-end tallying integration remain unfinished.
+of constructors and ordinary variables. Recursive checking and tallying use
+the existing guarded search and generic equation solver. Known-label field
+operations are not supported yet.
 Simplification preserves record constructors and their values unchanged,
 while still reducing variable/reference expressions when supported.
 The extension does not add computed keys, typed defaults, row variables, or
@@ -329,14 +331,29 @@ assignments use pending-aware AND. The independent normalizer instead retains
 its frontier across bounded pulls. Neither scheduler normalizes BDDs or imports
 the other scheduler's proofs.
 
-Record ancestor matching and record normalization assumptions are not installed
-yet, so recursive cycles through record fields are outside the current input
-contract. Their planned integration must preserve the existing regularity,
-contractivity, and finite instantiated-component-graph requirements. Record
-field descent will be a guard; alias unfolding, variable erasure, and
-label/default processing will not. Retain original signed clauses for outer
-ancestor matching and branch-local assumptions. Finite oracle fixtures in
-`testing::records` do not establish termination or completeness for recursion.
+Record recursion uses the same regularity, contractivity, and finite
+instantiated-component-graph contracts as the other constructors. The checker
+retains the original signed record clause before erasing its outer variables,
+and matches only against active, guarded record ancestors. Its factored
+requirements retain the record-kind restriction, both constructor polarities,
+and both variable polarities under one independent substitution witness.
+
+The normalizer instead scopes a constructor-only record assumption after
+variable isolation and removal of protected outer literals. It stays active
+across every partition and field alternative, then leaves scope before a sibling
+path runs. Repeated clauses reuse the current branch's accumulated bounds;
+neither assumptions nor chosen consequences leak between alternatives.
+Field-value descent is a guard; alias unfolding, variable erasure, and
+label/default processing are not. Bounded checker passes and suspended
+normalizer pulls retain their existing scope and `Pending` invariants.
+
+Record dependency collection, parameterized equations, and recursive group
+construction use the generic tallying stages unchanged. Generated groups reserve
+every definition ID before constructing bodies. Parameters expose all outside
+variables, including protected variables and negative field occurrences, so
+shared definitions capture no implicit environment. Finite oracle fixtures in
+`testing::records` do not establish termination or completeness for recursion;
+the guarded search and finite-component contracts remain essential.
 
 ### Transformation precision
 
@@ -442,7 +459,7 @@ Develops semantic record and map types, decomposition rules, and operations
 such as field selection, concatenation, and deletion. Section 3 and the
 open/closed specialization of Sections 4.1--4.3 guide the planned extension
 above. General maps and computed keys are outside that scope. Record storage
-and exact finite constructor decomposition are implemented; the operation API
+and exact constructor decomposition are implemented; the operation API
 is not.
 
 ### Implementing set-theoretic types
@@ -465,9 +482,9 @@ Mickaël Laurent, Pierre Donat-Bouillud, Filip Křikava, and Jan Vitek,
 [DOI](https://doi.org/10.1145/3839505).
 
 Section 3.2, Propositions 3.3 and 3.6, and the row-free base algorithm in
-Section 3.3.1 supply the finite record subtyping and normalization rules in
-`subtype.rs`, `records.rs`, and `constraints/normalize.rs`. Recursive record
-search integration remains planned.
+Section 3.3.1 supply the record subtyping and normalization rules in
+`subtype.rs`, `records.rs`, and `constraints/normalize.rs`. Recursion uses this
+crate's existing guarded search rather than the paper's caching implementation.
 The row-variable extensions in later sections are not selected for current
 implementation. Their restricted row-tallying completeness result must not
 be confused with the requirements for the row-free fragment.

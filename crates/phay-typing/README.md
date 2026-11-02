@@ -79,12 +79,12 @@ not present with a nil value. `RecordOpenness::Open` permits arbitrary unlisted
 fields, whereas `Closed` forbids them. Open records also permit labels that have
 not yet been used in the context.
 
-Finite record types support exact subtype/equivalence checks and constraint
-normalization, including Boolean exclusions and shared ordinary variables.
-Construction, formatting, generic instantiation, substitution, and variable
-collection also support recursive references inside fields. **Recursive cycles
-through record fields are not yet supported by semantic queries.** Recursive
-record tallying and known-label field operations remain unfinished.
+Record types support exact subtype/equivalence checks and tallying, including
+Boolean exclusions, shared ordinary variables, and recursive definitions.
+One substitution spans all fields and value kinds; selected variables can stay
+protected. Construction, formatting, generic instantiation, substitution, and
+variable collection also support records. Known-label field operations remain
+unfinished. The recursive-input requirements below apply to records too.
 Simplification preserves record constructors without simplifying their fields.
 Handle equality remains a representation comparison.
 
@@ -96,11 +96,12 @@ other variables explicitly as arguments.
 
 Recursive checks require finitely many distinct component types after
 unfolding and argument substitution (*regularity*), and every recursive cycle
-must pass through a pair or function (*contractivity*). The crate does not
-validate these properties. Constraint solving also requires a finite reachable
-instantiated component graph. Cycles through record fields are currently
-unsupported, even if the cycle also contains a pair or function. See the
-`is_subtype` and `Tally` Rustdoc for the precise input contracts.
+must pass through a pair component, function component, or record field value
+(*contractivity*). The crate does not validate these properties. Constraint
+solving also requires a finite reachable
+instantiated component graph. Merely unfolding an alias or processing record
+presence/defaults does not guard a recursive cycle. See the `is_subtype` and
+`Tally` Rustdoc for the precise input contracts.
 
 Semantic operations can be expensive. Tallying supports incremental polling,
 but its allowance is not a wall-clock timeout and does not interrupt every

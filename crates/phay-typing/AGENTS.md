@@ -40,6 +40,9 @@ does not define phay's language-level types or expression-typing rules.
   independent containment answers, not completed emptiness proofs that may
   depend on active ancestors. Never treat `Pending` as false or exhausted, and
   preserve decisive sibling exploration and scopes on suspension.
+- For record recursion, retain original signed clauses for outer matching;
+  isolate variables before installing normalizer constructor assumptions. Only
+  field-value descent is a record guard, not label/default or partition work.
 - Keep query variable IDs/order immutable. Collect all syntactic variables for
   solver dependencies and protection, including non-free variables and reference
   arguments. `TypeVar::is_free` is not solver protection or parameter metadata.

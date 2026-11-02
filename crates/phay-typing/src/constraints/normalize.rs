@@ -19,8 +19,9 @@
 //! Record clauses use the row-free rules of the 2026 row-polymorphism paper,
 //! Proposition 3.6 and Section 3.3.1: stream every assignment of negative records
 //! to violating fields or additional fields, with field emptiness as alternatives.
-//! Record ancestor assumptions are not installed yet; cycles through record
-//! fields remain outside the supported input contract.
+//! Record assumptions follow the same branch-local, constructor-guarded scopes
+//! as products/arrows. Partition/default processing does not establish a guard;
+//! only descending to field-value emptiness can revisit a record clause.
 //!
 //! The rules correspond to Appendix C.1.1 of [Polymorphic Functions, Part 2].
 //!
@@ -169,8 +170,6 @@ struct Branch {
 /// saturation constraints over those variables. Reached definitions must remain
 /// fixed, resolve with the correct arity, and be regular and contractive with a
 /// finite reachable instantiated component graph.
-/// Recursive cycles must not traverse record fields until record assumptions
-/// are integrated; finite record clauses can contain existing recursive types.
 ///
 /// Constructor assumptions are exact, kind-local clause handles. Install them
 /// only before constructor decomposition, and remove them before sibling clauses.
@@ -623,8 +622,9 @@ impl<V: Clone + Eq> Normalizer<V> {
 
     /// Isolates a full-type variable bound before decomposing record constructors.
     /// Only after isolation fails may protected outer literals be dropped;
-    /// nested occurrences keep their identities. Record recursion assumptions
-    /// are deferred: no record `Leave` task or ancestor proof is installed here.
+    /// nested occurrences keep their identities. Scope the constructor-only
+    /// assumption across every partition and field alternative; only field-value
+    /// descent can revisit it, not alias/default/partition processing.
     fn record_clause<T: TypeConfig<Var = V>>(
         &self,
         context: &mut TypeContext<T>,
@@ -645,14 +645,16 @@ impl<V: Clone + Eq> Normalizer<V> {
             branch.bounds.push(bound);
             return true;
         }
-        let components = RecordComponents::new(context, &clause.positive, clause.negative);
-        let fields = components.fields.clone().into();
-        branch.pending.push(Task::RecordPartition {
-            components: Rc::new(components),
-            fields,
-            index: 0,
-            choice: 0,
-        });
+        if assume(branch, Kind::Record, root) {
+            let components = RecordComponents::new(context, &clause.positive, clause.negative);
+            let fields = components.fields.clone().into();
+            branch.pending.push(Task::RecordPartition {
+                components: Rc::new(components),
+                fields,
+                index: 0,
+                choice: 0,
+            });
+        }
         true
     }
 
@@ -1617,6 +1619,144 @@ mod tests {
         context.define(def, vec![], body);
         context.define(alias, vec![], x);
         assert_eq!(empty(&mut context, a, &[]), vec![vec![]]);
+    }
+
+    #[test]
+    fn record_cycles_aliases_and_finite_bases_use_independent_guarded_assumptions() {
+        use crate::types::RecordOpenness;
+        let mut ctx = Ctx::new_test();
+        let def = ctx.new_def_id();
+        let alias = ctx.new_def_id();
+        let recursive = ctx.reference(def.clone(), vec![]);
+        let aliased = ctx.reference(alias.clone(), vec![]);
+        let body = ctx.record(
+            [("next", FieldType::required(aliased))],
+            RecordOpenness::Closed,
+        );
+        ctx.define(def.clone(), vec![], body);
+        ctx.define(alias, vec![], recursive);
+        let inputs = [constraint(aliased, ctx.bottom())];
+        let registry = VariableRegistry::from_constraints(&ctx, &inputs, &[]);
+        let mut cursor = Normalizer::new(&inputs, &registry);
+        cursor.remaining_steps = Some(256);
+        assert_eq!(cursor.next(&mut ctx), Some(vec![]));
+        assert_eq!(cursor.next(&mut ctx), None);
+        let empty = ctx.record([], RecordOpenness::Closed);
+        let with_base = ctx.union(&body, &empty);
+        ctx.define(def, vec![], with_base);
+        let mut cursor = Normalizer::new(&inputs, &registry);
+        cursor.remaining_steps = Some(256);
+        assert_eq!(cursor.next(&mut ctx), None);
+    }
+
+    #[test]
+    fn record_assumptions_resume_and_do_not_leak_across_paths_or_field_alternatives() {
+        use crate::types::RecordOpenness;
+        let mut ctx = Ctx::new_test();
+        let def = ctx.new_def_id();
+        let recursive = ctx.reference(def.clone(), vec![]);
+        let body = ctx.record(
+            [("next", FieldType::required(recursive))],
+            RecordOpenness::Closed,
+        );
+        ctx.define(def, vec![], body);
+        let alpha = ctx.var(Var::Free(0));
+        let outer = ctx.record(
+            [
+                ("loop", FieldType::required(recursive)),
+                ("value", FieldType::required(alpha)),
+            ],
+            RecordOpenness::Open,
+        );
+        let inputs = [constraint(outer, ctx.bottom())];
+        let registry = VariableRegistry::from_constraints(&ctx, &inputs, &[]);
+        let expected = normalize(&mut ctx, &inputs, &[]);
+        assert_eq!(expected.len(), 2);
+        assert!(expected[0].is_empty());
+        assert_eq!(expected[1].len(), 4);
+        let mut cursor = Normalizer::new(&inputs, &registry);
+        let mut actual = Vec::new();
+        let mut suspended_in_record = false;
+        let mut exhausted = false;
+        for _ in 0..512 {
+            match cursor.poll_next(&mut ctx, &mut 1) {
+                Poll::Pending => {
+                    suspended_in_record |= cursor.alternatives.iter().any(|branch| {
+                        branch
+                            .assumptions
+                            .iter()
+                            .any(|assumption| assumption.kind == Kind::Record)
+                    })
+                }
+                Poll::Ready(Some(bounds)) => actual.push(bounds),
+                Poll::Ready(None) => {
+                    exhausted = true;
+                    break;
+                }
+            }
+        }
+        assert!(suspended_in_record);
+        assert!(exhausted);
+        assert_eq!(actual, expected);
+        let int = ctx.basic(Basic::Int);
+        let inhabited = ctx.record([("next", FieldType::required(int))], RecordOpenness::Closed);
+        let union = ctx.union(&body, &inhabited);
+        let inputs = [constraint(union, ctx.bottom())];
+        let registry = VariableRegistry::from_constraints(&ctx, &inputs, &[]);
+        let mut cursor = Normalizer::new(&inputs, &registry);
+        cursor.remaining_steps = Some(256);
+        assert_eq!(cursor.next(&mut ctx), None);
+    }
+
+    #[test]
+    fn recursive_record_arguments_and_nested_protection_remain_shared() {
+        use crate::types::RecordOpenness;
+        let mut ctx = Ctx::new_test();
+        let first = ctx.new_def_id();
+        let second = ctx.new_def_id();
+        let p = ctx.var(Var::Bound(0));
+        let r = ctx.reference(first.clone(), vec![p]);
+        let s = ctx.reference(second.clone(), vec![p]);
+        let empty = ctx.record([], RecordOpenness::Closed);
+        let narrow = ctx.record(
+            [
+                ("head", FieldType::required(p)),
+                ("tail", FieldType::required(r)),
+            ],
+            RecordOpenness::Closed,
+        );
+        let wide = ctx.record(
+            [
+                ("head", FieldType::required(ctx.top())),
+                ("tail", FieldType::required(s)),
+            ],
+            RecordOpenness::Closed,
+        );
+        let narrow = ctx.union(&empty, &narrow);
+        let wide = ctx.union(&empty, &wide);
+        ctx.define(first.clone(), vec![Var::Bound(0)], narrow);
+        ctx.define(second.clone(), vec![Var::Bound(0)], wide);
+        let free = ctx.var(Var::Free(0));
+        let r = ctx.reference(first, vec![free]);
+        let s = ctx.reference(second, vec![free]);
+        for (left, right, expected) in [(r, s, true), (s, r, false)] {
+            let inputs = [constraint(left, right)];
+            let registry = VariableRegistry::from_constraints(&ctx, &inputs, &[Var::Free(0)]);
+            let mut cursor = Normalizer::new(&inputs, &registry);
+            cursor.remaining_steps = Some(4096);
+            assert_eq!(cursor.next(&mut ctx).is_some(), expected);
+            while let Some(bounds) = cursor.next(&mut ctx) {
+                assert!(bounds.is_empty());
+            }
+        }
+        // An outer protected variable can be dropped for emptiness, but the
+        // same nested occurrence remains an ordinary universally shared type.
+        let signed = ctx.intersect(&free, &r);
+        let inputs = [constraint(signed, ctx.bottom())];
+        let registry = VariableRegistry::from_constraints(&ctx, &inputs, &[Var::Free(0)]);
+        let mut cursor = Normalizer::new(&inputs, &registry);
+        cursor.remaining_steps = Some(4096);
+        assert_eq!(cursor.next(&mut ctx), None); // The empty-list base survives.
     }
 
     #[test]

@@ -9,9 +9,8 @@ test inventories, or historical benchmark logs.
 
 ## Planned work
 
-1. Complete semantic support for immutable structural records, including
-   recursive checking, tallying, and known-label projection, update, deletion,
-   and concatenation.
+1. Add known-label projection, update, deletion, and concatenation for immutable
+   structural records, then complete record-aware simplification.
    Preserve exact subtyping and tallying; use the conservative operation
    approximation described in [the design mapping](crates/phay-typing/DETAILS.md#record-extension).
    Defer computed keys, key-type partitions, typed defaults, and mutation. No
@@ -23,19 +22,14 @@ test inventories, or historical benchmark logs.
 
 ### Record integration
 
-Finite record checking and constraint normalization use the published row-free
-rules mapped in `DETAILS.md`. Recursive cycles through record fields are still
-unsupported: neither record ancestor matching nor record normalization
-assumptions are installed. Do not use the later row-variable extensions for
-this integration. Remaining implementation stages are:
+Record checking and tallying use the published row-free rules and guarded
+recursive search mapped in `DETAILS.md`. Do not use the later row-variable
+extensions for the remaining integration:
 
-1. Complete recursive search and end-to-end tallying integration, including
-   record guards, scoped ancestors, recursive protected-variable checks,
-   saturation, and generated definitions.
-2. Add known-label operations and their soundness checks. Derive positive
+1. Add known-label operations and their soundness checks. Derive positive
    operation forms on demand; forget only their outer existence requirements
    for update/deletion/concatenation, never negative or nested constraints.
-3. Complete record-aware simplification and operation-result rendering.
+2. Complete record-aware simplification and operation-result rendering.
    Simplification currently preserves record constructors without simplifying
    their field values.
 
@@ -46,11 +40,6 @@ the author's PDF appears to add an extra complement to `R`; this is not an
 author-confirmed erratum. Use the direct Boolean equivalence and the existing
 normalizer rather than copying that display literally. A kind-local upper
 bound must complement the full-type embedding, leaving other kinds available.
-
-The finite tagged record fixtures are independent membership checks, not a
-proof of record subtyping/tallying completeness. Add independent recursive and
-fair-search checks during integration; finite sample agreement does not replace
-the published semantic argument or the existing input contracts.
 
 ### Solution postprocessing
 
