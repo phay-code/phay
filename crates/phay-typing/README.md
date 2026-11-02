@@ -24,6 +24,8 @@ them with union (either type), intersection (both types), and complement
   belong to the outermost type; this is rank-1 polymorphism.
 - **Simplify results:** optionally reduce type representations and remove
   irrelevant parameters from tally solutions without changing their meaning.
+- **Use record fields:** project possible values and absence separately, or
+  describe immutable update, deletion, and right-biased concatenation.
 
 ## Configuration
 
@@ -83,10 +85,30 @@ Record types support exact subtype/equivalence checks and tallying, including
 Boolean exclusions, shared ordinary variables, and recursive definitions.
 One substitution spans all fields and value kinds; selected variables can stay
 protected. Construction, formatting, generic instantiation, substitution, and
-variable collection also support records. Known-label field operations remain
-unfinished. The recursive-input requirements below apply to records too.
+variable collection also support records. The recursive-input requirements
+below apply to records too.
 Simplification preserves record constructors without simplifying their fields.
 Handle equality remains a representation comparison.
+
+For a known label, `record_project` returns a `FieldType`: its `value_type`
+describes possible present values and `may_be_absent` reports possible absence.
+The consumer decides whether absence is an error, nil, or another language
+behavior. Bottom input reports neither values nor absence.
+
+`record_update` inserts or replaces a required field, `record_delete` requires
+it to be absent, and `record_concat` gives present right-hand fields priority.
+An optional right field falls back to the left when absent. These methods
+reject possible non-record operands with `RecordOperationError::NotRecord`;
+an unknown label is not an error.
+
+Transformations return sound upper bounds, not always exact images. They
+decompose Boolean exclusions first, then discard only outer requirements that
+some additional field exists. Untouched nested constraints remain unchanged.
+All operations forget outer variable membership while keeping variables in
+fields; without row polymorphism, they cannot preserve an unknown record's full
+polymorphic shape. Projection is exact for variable-free inputs, but can be
+wider for polymorphic inputs. These approximations do not affect checking or
+tallying. See `record_ops` Rustdoc for contracts and an example.
 
 ## Recursive inputs and limits
 

@@ -37,8 +37,9 @@
 //! Use [`FieldType`] and [`RecordOpenness`] with [`TypeContext::record`] for
 //! required, optional, or absent fields and open or closed records. Record
 //! storage, structural traversals, exact checking, and tallying support recursive
-//! definitions. Field operations are not implemented yet; see
-//! [`TypeContext::is_subtype`] for semantic-query input restrictions.
+//! definitions. [`crate::record_ops`] provides known-label projection and
+//! immutable transformations; see [`TypeContext::is_subtype`] for semantic-query
+//! input restrictions.
 //!
 //! Register type definitions with [`TypeContext::define`] and refer to them
 //! with [`TypeContext::reference`]. You choose their identifiers, such as fully
@@ -850,22 +851,30 @@ impl<T: TypeConfig> TypeContext<T> {
         }
         let mut fields: Vec<_> = fields
             .into_iter()
-            .map(|(label, field)| {
-                let id = match self.labels.iter().position(|known| *known == label) {
-                    Some(index) => LabelId(index),
-                    None => {
-                        let id = LabelId(self.labels.len());
-                        self.labels.push(label);
-                        id
-                    }
-                };
-                (id, field)
-            })
+            .map(|(label, field)| (self.intern_label(label), field))
             .collect();
         fields.sort_unstable_by_key(|(label, _)| *label);
-        let records = self
-            .records
-            .atom(RecordAtom::Record(Record { fields, openness }));
+        self.intern_record(Record { fields, openness })
+    }
+
+    /// Interns a consumer field identity without making the registry a universe
+    /// of all labels. Public record construction checks duplicates before calling.
+    pub(crate) fn intern_label(&mut self, label: T::Label) -> LabelId {
+        match self.labels.iter().position(|known| *known == label) {
+            Some(index) => LabelId(index),
+            None => {
+                let id = LabelId(self.labels.len());
+                self.labels.push(label);
+                id
+            }
+        }
+    }
+
+    /// Embeds an internally constructed record without resolving consumer labels.
+    /// Explicit fields must have unique, strictly increasing context-local IDs.
+    pub(crate) fn intern_record(&mut self, record: Record) -> Dnfs {
+        debug_assert!(record.fields.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        let records = self.records.atom(RecordAtom::Record(record));
         Dnfs {
             records,
             ..self.bottom()

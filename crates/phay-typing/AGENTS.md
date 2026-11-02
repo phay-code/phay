@@ -21,7 +21,8 @@ does not define phay's language-level types or expression-typing rules.
 | `src/bdd.rs` | Boolean operations, lazy unions, and path traversal; atoms are opaque. |
 | `src/types.rs` | Consumer configuration, context-local types and record labels, and named definitions. |
 | `src/poly.rs` | Simultaneous substitution, reference unfolding, and rank-1 polytypes. |
-| `src/records.rs` | Symbolic field algebra and finite label views, shared by checking and normalization; no semantic queries or partition enumeration. |
+| `src/records.rs` | Shared symbolic field algebra and finite label views; no semantic queries or partition enumeration. |
+| `src/record_ops.rs` | Known-label operations and on-demand positive forms; conservative operational approximation, separate from checking and solving. |
 | `src/subtype.rs` | Semantic subtyping/equivalence, guarded ancestor matching, and meaningful variables. |
 | `src/constraints/mod.rs` | Independent normalization, merging, saturation, and equation solving. |
 | `src/tally.rs` | Public solution enumeration and explicit solution postprocessing. |
@@ -54,6 +55,9 @@ does not define phay's language-level types or expression-typing rules.
   the intern registry must not limit which extra fields an open record permits.
 - Preserve exact record exclusions and additional-field constraints in checking
   and normalization. Operation approximations must not enter these algorithms.
+- Include operated-on labels before deriving positive operation forms. Check
+  emptiness before overwriting fields, and discard existence only from positive
+  outer forms, never from negative or nested constraints.
 - Preserve simultaneous substitution and restore BDD atom order when rebuilding.
   Reserve all generated IDs in a recursive group before building its bodies;
   collect outside parameters after substituting solved dependencies.

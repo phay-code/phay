@@ -229,8 +229,8 @@ constructors. Construction, Boolean combinations, rendering, substitution,
 variable collection, and reference unfolding support them. Exact
 subtyping and independent constraint normalization handle Boolean combinations
 of constructors and ordinary variables. Recursive checking and tallying use
-the existing guarded search and generic equation solver. Known-label field
-operations are not supported yet.
+the existing guarded search and generic equation solver. `record_ops.rs`
+provides known-label projection, update, deletion, and right-biased concatenation.
 Simplification preserves record constructors and their values unchanged,
 while still reducing variable/reference expressions when supported.
 The extension does not add computed keys, typed defaults, row variables, or
@@ -298,7 +298,7 @@ possible only when every positive record is open and the assigned negative
 record is closed. Several such negatives can use the same additional field.
 If a positive is closed or the negative is open, this assignment is impossible
 and needs no field-value checks. This is exact default coverage, not the
-existence approximation used by the planned field operations. The default
+existence approximation used by field transformations. The default
 intersection always allows absence, so it cannot itself be empty. Likewise,
 a named field allowing absence cannot be empty; otherwise the schedulers
 recurse on its full value type. An already empty accumulator discharges all
@@ -357,19 +357,48 @@ the guarded search and finite-component contracts remain essential.
 
 ### Transformation precision
 
-Keep exact Boolean record semantics in checking and solving. Only record
-operations derive the temporary positive forms of the [2023 record
-paper](#records-maps-and-structs), Section 4.1. In the open/closed fragment,
+Checking and solving keep exact Boolean record semantics. Only record
+operations in `record_ops.rs` derive the temporary positive forms of the
+[2023 record paper](#records-maps-and-structs), Section 4.1. In the open/closed fragment,
 Remark 4.3 reduces its `S` set to a Boolean: some field outside the explicit
-labels must exist. Include an operated-on label in that explicit set before
-decomposing the input.
+labels must exist. A streaming cursor adds the operated-on label to that
+explicit set before decomposing the input. Each negative record contributes a
+violation at one explicit field or an additional-field existence requirement.
+Empty forms are rejected before any field is overwritten; otherwise updating
+an impossible field could incorrectly turn an empty input into a nonempty result.
 
-For known-label update/deletion and right-biased concatenation, use the
-conservative merge treatment in Section 4.2, equations (15)--(16): discard
-these outer existence requirements from positive operation forms. Never
-erase constraints globally, beneath negation, or inside field-value types.
-The computed-key formulas are out of scope. Projection exposes possible
-values and absence separately; missing-field policy belongs to the consumer.
+Known-label update/deletion and right-biased concatenation use the
+conservative merge treatment in Section 4.2, equations (15)--(16), discarding
+these outer existence requirements from positive operation forms. The
+implementation does not erase constraints globally, beneath negation, or inside
+untouched field-value types. Projection retains the existence flag until empty
+forms have been removed, then unions the projected value types and absence flags
+(equation 14). For variable-free inputs this is exact; the flag places no further
+restriction on an explicit projected label.
+
+Concatenation streams pairs of forms, resolving each explicit label against both
+constructors' defaults. A required right field wins. An optional right field
+unions its possible values with the left values, and permits absence only when
+both sides permit it. Either open default makes the result open. This retains
+correlations between union branches instead of merging every field independently
+across the entire input. Operation results use ordinary BDD-backed record atoms;
+temporary forms and their existence flags are not persistent type storage.
+
+Operations also forget outer ordinary-variable literals, without substituting
+inside fields. A transformed value cannot retain arbitrary membership constraints
+on its original record. This is an operational upper bound, not the checker's
+emptiness equivalence or a row-polymorphic preservation rule. Even projection
+can be wider with variables: projecting `x` from `{ x: Int, y: A }` yields `Int`,
+although choosing `A = bottom` leaves no possible source record. The nested `A`
+is retained, not globally replaced with `top`. One shared assignment still
+interprets every retained field variable and update value.
+
+Possible non-record operands produce `RecordOperationError::NotRecord` rather
+than being silently filtered. Bottom inputs are accepted and have no observations
+or transformation results. Missing-label policy belongs to the consumer:
+projection exposes present values and absence separately, without introducing a
+nil basic type. Computed-key formulas, typed defaults, and mutation remain out of
+scope.
 
 ## References
 
@@ -457,10 +486,11 @@ Giuseppe Castagna, *Typing Records, Maps, and Structs*. PACMPL 7, ICFP, 2023.
 
 Develops semantic record and map types, decomposition rules, and operations
 such as field selection, concatenation, and deletion. Section 3 and the
-open/closed specialization of Sections 4.1--4.3 guide the planned extension
+open/closed specialization of Sections 4.1--4.3 guide the record extension
 above. General maps and computed keys are outside that scope. Record storage
-and exact constructor decomposition are implemented; the operation API
-is not.
+and exact constructor decomposition are implemented; `record_ops.rs` uses
+Section 4.1 and Section 4.2's known-label projection and conservative merge
+formulas. The generalized map/computed-key formulas are not implemented.
 
 ### Implementing set-theoretic types
 

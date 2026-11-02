@@ -9,10 +9,9 @@ test inventories, or historical benchmark logs.
 
 ## Planned work
 
-1. Add known-label projection, update, deletion, and concatenation for immutable
-   structural records, then complete record-aware simplification.
-   Preserve exact subtyping and tallying; use the conservative operation
-   approximation described in [the design mapping](crates/phay-typing/DETAILS.md#record-extension).
+1. Complete record-aware simplification and review operation-result rendering.
+   Preserve exact subtyping and tallying and the conservative transformation
+   boundary described in [the design mapping](crates/phay-typing/DETAILS.md#record-extension).
    Defer computed keys, key-type partitions, typed defaults, and mutation. No
    cardinality changes to `TypeBasic` are needed.
 2. Add row polymorphism later. Consider Castagna and Peyrot's *Polymorphic
@@ -24,14 +23,11 @@ test inventories, or historical benchmark logs.
 
 Record checking and tallying use the published row-free rules and guarded
 recursive search mapped in `DETAILS.md`. Do not use the later row-variable
-extensions for the remaining integration:
-
-1. Add known-label operations and their soundness checks. Derive positive
-   operation forms on demand; forget only their outer existence requirements
-   for update/deletion/concatenation, never negative or nested constraints.
-2. Complete record-aware simplification and operation-result rendering.
-   Simplification currently preserves record constructors without simplifying
-   their field values.
+extensions for the remaining integration. Complete record-aware simplification
+and review operation-result rendering. Simplification currently preserves
+record constructors without simplifying their field values. Projection and
+transformations use temporary positive forms; keep their operational widening
+outside semantic simplification.
 
 When adapting Section 3.3.1 of the linked 2026 row paper, retain the existing
 `Normalizer::isolate` bound directions: `A & R` empty gives `A <= ~R`, whereas

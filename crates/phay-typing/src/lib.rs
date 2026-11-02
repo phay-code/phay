@@ -20,10 +20,13 @@
 //!   arguments, and replace variables throughout a type ([`poly`]).
 //! - **Simplify types.** Reduce a type's representation without changing which
 //!   values it describes ([`simplify`]).
+//! - **Use record fields.** Project values and absence separately, or describe
+//!   immutable update, deletion, and right-biased concatenation ([`record_ops`]).
 //!
 //! Records support construction, Boolean combinations, formatting, generic
 //! operations, exact checking, and tallying, including recursive definitions
-//! under the input requirements below. Field operations are not supported yet.
+//! under the input requirements below. Record transformations are conservative
+//! upper bounds; exact checking and tallying do not use their approximations.
 //! Simplification preserves record constructors without simplifying their field
 //! values.
 //!
@@ -47,6 +50,7 @@
 pub mod bdd;
 mod constraints;
 pub mod poly;
+pub mod record_ops;
 mod records;
 pub mod simplify;
 pub mod subtype;
