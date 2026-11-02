@@ -11,6 +11,8 @@ Language features must remain useful outside mathematics, geometry, and CAD.
 
 ## Workspace layout
 
+- `crates/phay-syntax`: scaffold for the language's syntax front end; no
+  tokenizer or parser is implemented yet.
 - `crates/phay-typing`: generic representations and algorithms for
   set-theoretic types. It does not define phay's language-level types.
 - `crates/phay-typing/DETAILS.md`: architecture, design rationale, and
