@@ -34,12 +34,8 @@
 //! records are distinct categories: for example, intersecting a basic type with
 //! a pair type gives the empty type.
 //!
-//! Use [`FieldType`] and [`RecordOpenness`] with [`TypeContext::record`] for
-//! required, optional, or absent fields and open or closed records. Record
-//! storage, structural traversals, exact checking, and tallying support recursive
-//! definitions. [`crate::record_ops`] provides known-label projection and
-//! immutable transformations; see [`TypeContext::is_subtype`] for semantic-query
-//! input restrictions.
+//! Use [`TypeContext::basic`], [`TypeContext::product`], [`TypeContext::arrow`],
+//! and [`TypeContext::record`] to construct types of each kind.
 //!
 //! Register type definitions with [`TypeContext::define`] and refer to them
 //! with [`TypeContext::reference`]. You choose their identifiers, such as fully
@@ -771,8 +767,8 @@ impl<T: TypeConfig> TypeContext<T> {
 
     /// Constructs the type of pairs whose components belong to `first` and `second`.
     ///
-    /// Both components must belong to this context. The result contains no basic
-    /// values or functions. If either component is empty, the pair type is
+    /// Both components must belong to this context. The result contains only
+    /// pairs. If either component is empty, the pair type is
     /// empty too, though its handle need not equal [`Self::bottom`].
     pub fn product(&mut self, first: &Dnfs, second: &Dnfs) -> Dnfs {
         let bdd = self.products.atom(ProductAtom::Product(*first, *second));
@@ -818,25 +814,10 @@ impl<T: TypeConfig> TypeContext<T> {
     ///
     /// Construction does not check emptiness or simplify fields: required
     /// bottom makes a record impossible but need not produce the bottom handle.
-    /// Semantic checking and tallying support recursive records subject to
-    /// [`Self::is_subtype`]'s and [`crate::tally::Tally`]'s input requirements.
-    /// Construction stores recursive references without validating those
-    /// requirements.
     ///
     /// # Panics
     ///
     /// Panics on duplicate labels, before interning labels or allocating atoms.
-    ///
-    /// ```
-    /// use phay_typing::types::{FieldType, RecordOpenness, TypeConfig, TypeContext};
-    ///
-    /// fn with_field<T: TypeConfig>(ctx: &mut TypeContext<T>, label: T::Label) {
-    ///     let field = FieldType::required(ctx.top());
-    ///     let record = ctx.record([(label, field)], RecordOpenness::Open);
-    ///     let _ = ctx.display(&record).to_string();
-    ///     assert!(!ctx.is_subtype(&record, &ctx.bottom())); // A present field is possible.
-    /// }
-    /// ```
     pub fn record(
         &mut self,
         fields: impl IntoIterator<Item = (T::Label, FieldType)>,

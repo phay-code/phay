@@ -4,9 +4,7 @@
 //! For example, a pair with an empty component cannot contain any values, so
 //! it can be removed from a union. Simplification also handles redundancies
 //! inside pair components, function input/output types, record fields, and
-//! reference arguments. Required empty fields make a record empty; optional
-//! empty fields require absence. Fields matching the open/closed default can
-//! be omitted without changing the record's meaning.
+//! reference arguments.
 //! It preserves the meaning of type variables rather than assigning them types.
 //!
 //! Simplification is optional: type construction and constraint solving do not
@@ -183,9 +181,7 @@ impl<T: TypeConfig> TypeContext<T> {
     ///
     /// For example, a pair with an empty component becomes the empty type.
     /// Simplification also applies inside pairs, function types, record fields,
-    /// and reference arguments. Required empty fields make records empty;
-    /// optional empty fields require absence. Fields matching the open/closed
-    /// default can be omitted. Variables retain their meaning, regardless of
+    /// and reference arguments. Variables retain their meaning, regardless of
     /// whether they are marked free. References may disappear when redundant,
     /// but definition bodies are neither inlined into the result nor changed.
     ///
@@ -200,8 +196,6 @@ impl<T: TypeConfig> TypeContext<T> {
     /// internal variables for subtype checks, even when the result is small.
     /// It introduces no new variables in the result, generates no definition
     /// identifiers, and leaves registered definitions unchanged.
-    /// Record-operation approximations are not used: exclusions and variable
-    /// membership retain their exact meaning under every shared assignment.
     ///
     /// # Panics
     ///

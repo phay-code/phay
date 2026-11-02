@@ -1,7 +1,4 @@
-//! Test types, generators, adversarial fixtures, and comparison helpers.
-//!
-//! [`records`] interprets finite record fixtures independently of the production
-//! type representation. It is not a record subtype checker or a tallying solver.
+//! Test types, generators, independent value interpreters, and comparison helpers.
 
 use crate::bdd::Bdd;
 use crate::types::{

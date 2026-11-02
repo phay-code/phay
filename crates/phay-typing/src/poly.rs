@@ -26,7 +26,7 @@
 //!
 //! A [`Substitution`] maps variables to replacement types. Apply it with
 //! [`TypeContext::substitute`] to replace occurrences throughout a type,
-//! including inside pairs, functions, and reference arguments. Replacement
+//! including inside pairs, functions, records, and reference arguments. Replacement
 //! applies regardless of [`TypeVar::is_free`], leaving unmapped variables unchanged.
 //!
 //! Replacements are simultaneous: with `A -> B` and `B -> A`, substitution

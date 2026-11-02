@@ -71,6 +71,17 @@ this crate uses a generic BDD for all consumer-defined basic types.
 overlaps and complements. The crate does not prescribe a language's numeric
 hierarchy, string types, or tags.
 
+Record constructors use sorted, privately interned `TypeConfig::Label`
+identities. Labels name fields, not value types; consumer labels need equality
+but no hashing or ordering. Each field stores a full value type and a separate
+permission for absence: required `Int` is `(Int, false)`, optional `Int` is
+`(Int, true)`, and absence is `(bottom, true)`. Required bottom makes a record
+empty, whereas optional bottom forbids only that field's presence. Unlisted
+fields default to absence in closed constructors and optional top in open ones,
+including labels not registered in the context. This follows [Implementing
+Set-Theoretic Types](#implementing-set-theoretic-types), Section 6.1, without
+encoding records as stored products.
+
 ## Subtyping and recursive search
 
 [`subtype.rs`](src/subtype.rs) follows the [foundation paper](#parametric-subtyping):
@@ -79,9 +90,8 @@ the check:
 
 1. Streams conjunctions separately for each value kind. A union is empty only
    when every conjunction is empty.
-2. Eliminates top-level variables using the paper's rules for pairs/functions
-   and the record-specific outer-literal rule below. Nested occurrences keep
-   their dependencies on the same shared variables.
+2. Eliminates top-level variables while preserving their shared meaning inside
+   constructor components.
 3. Checks basic conjunctions through the consumer's predicate, or decomposes
    pair, function, and record conjunctions into emptiness questions about their
    components or field values.
@@ -91,6 +101,22 @@ Function decomposition checks domain coverage and the corresponding result
 requirements, using the primer's `Phi^0` search to avoid constructing every
 subset explicitly. These searches can branch substantially; they are not
 limited to comparing one constructor with another.
+
+Record decomposition follows [Revisiting Row Polymorphism](#row-polymorphism),
+Proposition 3.6. Each excluded constructor must fail at a mentioned label or an
+additional field. Checking streams every assignment of exclusions to these
+cases; an impossible default or empty required field discharges an assignment.
+An additional-field violation is possible only when all included records are
+open and the excluded record is closed. `records.rs` supplies field algebra
+and label alignment, not semantic decisions or partition enumeration.
+
+For record emptiness, Section 3.2 permits erasing noncontradictory outer variable
+literals while retaining nested occurrences. In the [tagged interpretation](#tagged-polymorphic-semantics),
+a value's outer variable memberships can vary independently of its children.
+This preserves emptiness, not equivalence: `A & { x: ~A, ... }` is not equivalent
+to `{ x: ~A, ... }`. Pairs and functions use the foundation paper's elimination
+rules. All three use the guarded recursive search below, not the record paper's
+cache layout.
 
 ### Instance memoization
 
@@ -135,6 +161,8 @@ This matcher shares normalization and saturation with tallying. It neither
 calls the public tally cursor nor constructs a witness substitution. The core
 does not call back into public subtyping or use the outer emptiness assumptions;
 otherwise matching could justify itself circularly.
+The normalizer isolates variables before installing constructor-only assumptions;
+it does not reuse the checker's signed clauses or proofs.
 
 ### Fair exploration
 
@@ -195,6 +223,16 @@ Each returned substitution describes a family through its fresh parameters,
 not just one choice of interval endpoints. Families may overlap or repeat;
 the implementation does not automatically minimize or deduplicate them.
 
+Record normalization uses the row-free rules of [Revisiting Row
+Polymorphism](#row-polymorphism), Section 3.3.1, with the same field decomposition
+as checking but independent scheduling and assumptions. Variable isolation comes
+first: emptiness of `A & R` gives `A <= ~R`, whereas emptiness of `~A & R` gives
+`R <= A`. Upper bounds complement the full-type embedding, leaving other kinds
+available. The linked paper's displayed negative-variable lower bound appears
+to add an extra complement; this is not an author-confirmed erratum. The
+implementation follows Boolean equivalence. Merging, saturation, and equation
+solving operate on full types independently of constructor kind.
+
 ## Substitution, generics, and optional cleanup
 
 [`poly.rs`](src/poly.rs) applies substitutions simultaneously throughout
@@ -213,6 +251,13 @@ smallest representation, canonicalize semantic equality, or inline definitions.
 Keeping it explicit avoids adding semantic checks to every construction or
 solver step.
 
+Local constructor reductions include empty pairs, universal function types with
+empty domains, and record fields matching their open/closed defaults. These
+preserve exact variable membership and exclusions; operational upper bounds
+cannot substitute for equivalence. Rendering is separate and read-only: it
+shows stored formulas or trees, limits nested components and arguments by
+depth, and never unfolds definition bodies.
+
 Tally solutions similarly offer explicit `simplify_replacements` and
 `cleanup_parameters` operations. Cleanup uses [meaningful
 variables](#meaningful-variables): a parameter matters when replacing it with
@@ -221,219 +266,31 @@ are removed without changing the family; shared definition bodies remain
 unchanged. Combining relevant parameters or removing subsumed families is
 separate planned work, not part of this cleanup.
 
-## Record extension
+## Record operations
 
-Records are a fourth value kind for immutable structural records, with
-consumer-defined field labels, required/optional/absent fields, and open/closed
-constructors. Construction, Boolean combinations, rendering, substitution,
-variable collection, and reference unfolding support them. Exact
-subtyping and independent constraint normalization handle Boolean combinations
-of constructors and ordinary variables. Recursive checking and tallying use
-the existing guarded search and generic equation solver. `record_ops.rs`
-provides known-label projection, update, deletion, and right-biased concatenation.
-Optional simplification reduces record field values and Boolean redundancy
-without using the operations' conservative approximations.
-The extension does not add computed keys, typed defaults, row variables, or
-mutation.
-Possible further extensions are tracked in the
-[implementation notes](../../IMPLEMENTATION.md).
+[`record_ops.rs`](src/record_ops.rs) implements known-label projection, immutable
+update/deletion, and right-biased concatenation using [Typing Records, Maps,
+and Structs](#records-maps-and-structs), Sections 4.1--4.2. These operations need
+temporary positive forms rather than signed constructor clauses: each form has
+explicit field constraints, openness, and a flag requiring an additional field
+to exist. Remark 4.3 reduces the paper's `S` set to this flag for open/closed
+defaults. A cursor streams forms, adding operated-on labels before decomposition
+and rejecting impossible forms before overwriting fields.
 
-### Representation and field semantics
+Projection unions possible field values and absence permissions (equation 14).
+Transformations follow equations 15--16, discarding only the forms' outer
+additional-field existence requirements. Concatenation streams pairs of forms
+to retain correlations across union branches; optional right fields fall back
+to the left. Results are ordinary BDD-backed types. Negative constraints are
+decomposed first, and untouched nested constraints remain intact.
 
-Record constructors, variables, and references live in a kind-local BDD
-arena, like products and arrows. The tuple reduction in [Implementing
-Set-Theoretic Types](#implementing-set-theoretic-types), Section 6.1, is an
-algorithm for constructor decomposition, not a replacement for BDD storage or
-a requirement to encode public record types as products.
-
-`TypeConfig::Label` provides field identities. Labels are privately interned by
-equality into stable integer IDs; constructor fields are sorted by these IDs.
-This shares constructors independently of input order without requiring
-consumer labels to support hashing or sorting. Diagnostic names do not define
-identity. Duplicate labels are rejected before changing the label or BDD arenas.
-The label registry is separate from basic types and from definition identities.
-
-A field description is a pair `(value_type, may_be_absent)`. Required `Int`
-is `(Int, false)`, optional `Int` is `(Int, true)`, and a forbidden field is
-`(bottom, true)`. A required empty-valued field makes the record impossible;
-an optional empty-valued field merely requires absence. Construction stores
-these descriptions without deciding emptiness. The symbolic operations in
-`records.rs` intersect value types while ANDing absence flags; field difference
-subtracts value types and retains absence only when the excluded field does not
-allow it. Thus optional `Int` minus required `Int` leaves absence, whereas
-optional `Int` minus absence leaves required `Int`. Absence itself is not a
-value or a consumer basic type.
-
-An unlisted field defaults to absent in a closed constructor and optional
-`top` in an open one. Openness includes labels not yet interned by the
-context; the current label registry is not a finite universe of possible
-fields. Labels are not drawn from value types and need no cardinality API.
-
-### Mapping the row-free rules
-
-[Revisiting Row Polymorphism](#row-polymorphism) explicitly gives record
-normalization without row variables in Section 3.3.1. Restrict its field
-syntax to value-plus-absence descriptions and its defaults to open/closed.
-No field or row variables, row substitutions, or harmonization stage are
-needed for this extension.
-
-| Published rule | Integration |
-| --- | --- |
-| Section 3.2: remove noncontradictory outer variable literals for universal emptiness | `records_are_empty` in `subtype.rs` erases only outer literals, retaining nested occurrences and the record-kind restriction. |
-| Proposition 3.3: optional-type subtyping | A field can be empty only when absence is forbidden and its full value type is empty. |
-| Proposition 3.6: record containment | `record_partitions_are_empty` streams mentioned-label assignments and the additional-fields case. |
-| Section 3.3.1: isolate substitutable variables | `Normalizer::isolate` embeds the full record clause before complementing an upper bound. |
-| Section 3.3.1: normalize constructor-only clauses | `RecordPartition` tasks require every assignment; `RecordFields` tasks offer alternative value-emptiness constraints. Merging, saturation, and equation solving stay generic. |
-
-`RecordComponents` in `records.rs` collects the labels mentioned by the positive
-and negative record atoms of one clause. Each negative atom must be violated
-at a named field or outside that set of labels. Proposition 3.6 quantifies
-over every assignment of negative atoms to these cases. Emptiness requires
-all assignments to succeed; within one assignment, an empty field or a
-covering default is sufficient. Both schedulers stream these choices rather
-than collecting them. Each keeps one partial assignment and defers its siblings,
-instead of constructing every partition or BDD path up front.
-
-In the open/closed fragment, a violation outside the mentioned labels is
-possible only when every positive record is open and the assigned negative
-record is closed. Several such negatives can use the same additional field.
-If a positive is closed or the negative is open, this assignment is impossible
-and needs no field-value checks. This is exact default coverage, not the
-existence approximation used by field transformations. The default
-intersection always allows absence, so it cannot itself be empty. Likewise,
-a named field allowing absence cannot be empty; otherwise the schedulers
-recurse on its full value type. An already empty accumulator discharges all
-extensions of a partial partition.
-
-Ordinary variables require different treatment in checking and solving.
-For universal emptiness, the tagged model permits changing a value's outer
-variable-membership tags without changing its structure or its children's
-tags. Thus noncontradictory outer literals cannot remove the last witness
-of a constructor clause. This is an emptiness result, not type equivalence:
-`A & { x: ~A, ... }` is not equivalent to `{ x: ~A, ... }`, nor does the
-rule replace nested `A` by `top`. The tagged account of the 2011 subtyping
-relation is given by [Gesbert et al.](#tagged-polymorphic-semantics), Section 5.
-Existing product/arrow paths retain their 2011-style elimination; the new
-record path uses the published outer-literal rule without transplanting
-the newer papers' descriptor layout or recursive cache.
-
-For tallying, an outer variable that may be substituted must instead be
-isolated. Writing the rest of the full-type clause as `R`, emptiness of
-`A & R` gives `A <= ~R`, and emptiness of `~A & R` gives `R <= A`.
-One shared substitution spans all kinds and all fields. Only after isolation
-finds no substitutable outer variable may the protected literals be removed
-and constructors decomposed. `TypeVar::is_free` remains unrelated to solver
-protection. Reuse the existing query-local variable order.
-
-These bound directions follow Boolean equivalence. Section 3.3.1's displayed
-negative-variable lower bound in the linked author's PDF appears to add an
-extra complement to `R`; this is not an author-confirmed erratum. The
-implementation retains `R <= A`, not `~R <= A`. Upper bounds complement the
-full-type embedding of a kind-local clause, leaving other value kinds available.
-
-Reference unfolding keeps the existing context and definition contracts.
-Field emptiness enters the checker's bounded search like other component
-emptiness; field alternatives use pending-aware OR, while paths and partition
-assignments use pending-aware AND. The independent normalizer instead retains
-its frontier across bounded pulls. Neither scheduler normalizes BDDs or imports
-the other scheduler's proofs.
-
-Record recursion uses the same regularity, contractivity, and finite
-instantiated-component-graph contracts as the other constructors. The checker
-retains the original signed record clause before erasing its outer variables,
-and matches only against active, guarded record ancestors. Its factored
-requirements retain the record-kind restriction, both constructor polarities,
-and both variable polarities under one independent substitution witness.
-
-The normalizer instead scopes a constructor-only record assumption after
-variable isolation and removal of protected outer literals. It stays active
-across every partition and field alternative, then leaves scope before a sibling
-path runs. Repeated clauses reuse the current branch's accumulated bounds;
-neither assumptions nor chosen consequences leak between alternatives.
-Field-value descent is a guard; alias unfolding, variable erasure, and
-label/default processing are not. Bounded checker passes and suspended
-normalizer pulls retain their existing scope and `Pending` invariants.
-
-Record dependency collection, parameterized equations, and recursive group
-construction use the generic tallying stages unchanged. Generated groups reserve
-every definition ID before constructing bodies. Parameters expose all outside
-variables, including protected variables and negative field occurrences, so
-shared definitions capture no implicit environment. Finite oracle fixtures in
-`testing::records` do not establish termination or completeness for recursion;
-the guarded search and finite-component contracts remain essential.
-
-### Transformation precision
-
-Checking and solving keep exact Boolean record semantics. Only record
-operations in `record_ops.rs` derive the temporary positive forms of the
-[2023 record paper](#records-maps-and-structs), Section 4.1. In the open/closed fragment,
-Remark 4.3 reduces its `S` set to a Boolean: some field outside the explicit
-labels must exist. A streaming cursor adds the operated-on label to that
-explicit set before decomposing the input. Each negative record contributes a
-violation at one explicit field or an additional-field existence requirement.
-Empty forms are rejected before any field is overwritten; otherwise updating
-an impossible field could incorrectly turn an empty input into a nonempty result.
-
-Known-label update/deletion and right-biased concatenation use the
-conservative merge treatment in Section 4.2, equations (15)--(16), discarding
-these outer existence requirements from positive operation forms. The
-implementation does not erase constraints globally, beneath negation, or inside
-untouched field-value types. Projection retains the existence flag until empty
-forms have been removed, then unions the projected value types and absence flags
-(equation 14). For variable-free inputs this is exact; the flag places no further
-restriction on an explicit projected label.
-
-Concatenation streams pairs of forms, resolving each explicit label against both
-constructors' defaults. A required right field wins. An optional right field
-unions its possible values with the left values, and permits absence only when
-both sides permit it. Either open default makes the result open. This retains
-correlations between union branches instead of merging every field independently
-across the entire input. Operation results use ordinary BDD-backed record atoms;
-temporary forms and their existence flags are not persistent type storage.
-
-Operations also forget outer ordinary-variable literals, without substituting
-inside fields. A transformed value cannot retain arbitrary membership constraints
-on its original record. This is an operational upper bound, not the checker's
-emptiness equivalence or a row-polymorphic preservation rule. Even projection
-can be wider with variables: projecting `x` from `{ x: Int, y: A }` yields `Int`,
-although choosing `A = bottom` leaves no possible source record. The nested `A`
-is retained, not globally replaced with `top`. One shared assignment still
-interprets every retained field variable and update value.
-
-Possible non-record operands produce `RecordOperationError::NotRecord` rather
-than being silently filtered. Bottom inputs are accepted and have no observations
-or transformation results. Missing-label policy belongs to the consumer:
-projection exposes present values and absence separately, without introducing a
-nil basic type. Computed-key formulas, typed defaults, and mutation remain out of
-scope.
-
-### Simplification and presentation
-
-Record simplification uses the same bottom-up BDD rewriting and exact subtype
-checks as the other value kinds. Required empty fields make a constructor empty;
-optional empty fields become absence. After simplifying value types, it omits
-optional `top` fields in open constructors and absent fields in closed ones,
-because they match the respective defaults. Required fields are never omitted
-for matching a default's value type alone. An empty open constructor becomes
-record-kind top, not the universe of all values.
-
-Boolean reduction preserves both outer variable membership and additional-field
-existence. For example, `open{} & ~closed{}` still excludes the empty record.
-The simplifier never derives the temporary positive operation forms. Doing so
-would lose precisely the constraints that distinguish semantic equivalence from
-an operation's upper bound. Reference arguments are simplified; registered
-definition bodies and formal parameters stay unchanged. Tally postprocessing
-shares this rewriting across replacements without changing binding domains or
-parameter metadata; parameter cleanup remains a separate explicit operation.
-
-Formula and tree rendering use the stored representation without semantic
-queries, simplification, or definition unfolding. Required fields use `x: T`,
-optional fields use `x?: T`, absence uses `x?: ⊥`, and `...` marks an open
-default. Simplifying deletion results can turn a closed `{ x?: ⊥ }` into
-`{}`, but the corresponding open exclusion must remain explicit. Simplifying
-an operation result preserves its existing upper bound, not a more precise
-image that the operation discarded. Nested values and reference arguments are
-depth-limited; recursive references show their names rather than their bodies.
+Operations also forget outer variable membership while retaining variables in
+fields. These are sound upper bounds, not row-polymorphic preservation rules.
+Even projection can be wider with variables: projecting `x` from
+`{ x: Int, y: A }` yields `Int`, although `A = bottom` leaves no source record.
+For variable-free types projection is exact. Exact checking, normalization, and
+simplification never use this operational widening. For example,
+`open{} & ~closed{}` must still exclude the empty record when simplified.
 
 ## References
 
@@ -519,13 +376,10 @@ Giuseppe Castagna, *Typing Records, Maps, and Structs*. PACMPL 7, ICFP, 2023.
 [Author's PDF](https://www.irif.fr/~gc/papers/icfp23.pdf),
 [DOI](https://doi.org/10.1145/3607838).
 
-Develops semantic record and map types, decomposition rules, and operations
-such as field selection, concatenation, and deletion. Section 3 and the
-open/closed specialization of Sections 4.1--4.3 guide the record extension
-above. General maps and computed keys are outside that scope. Record storage
-and exact constructor decomposition are implemented; `record_ops.rs` uses
-Section 4.1 and Section 4.2's known-label projection and conservative merge
-formulas. The generalized map/computed-key formulas are not implemented.
+Section 3 and the open/closed specialization of Sections 4.1--4.3 describe
+record semantics and decomposition. `record_ops.rs` uses Section 4.1's positive
+forms and Section 4.2's known-label projection and conservative merge formulas.
+General maps and computed keys are not implemented.
 
 ### Implementing set-theoretic types
 
@@ -546,13 +400,11 @@ Mickaël Laurent, Pierre Donat-Bouillud, Filip Křikava, and Jan Vitek,
 2026. [Author's extended PDF](https://mlaurent.ovh/publications/row_poly.pdf),
 [DOI](https://doi.org/10.1145/3839505).
 
-Section 3.2, Propositions 3.3 and 3.6, and the row-free base algorithm in
-Section 3.3.1 supply the record subtyping and normalization rules in
-`subtype.rs`, `records.rs`, and `constraints/normalize.rs`. Recursion uses this
-crate's existing guarded search rather than the paper's caching implementation.
-The row-variable extensions in later sections are not selected for current
-implementation. Their restricted row-tallying completeness result must not
-be confused with the requirements for the row-free fragment.
+Section 3.2, Propositions 3.3 and 3.6, and Section 3.3.1 supply the row-free
+subtyping and normalization rules in `subtype.rs`, `records.rs`, and
+`constraints/normalize.rs`. Recursion uses guarded search rather than the
+paper's cache layout. Row variables are not implemented; the later sections'
+row-tallying completeness result does not establish the row-free input contracts.
 
 ### Tagged polymorphic semantics
 

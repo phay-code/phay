@@ -25,7 +25,8 @@ them with union (either type), intersection (both types), and complement
 - **Simplify results:** optionally reduce type representations and remove
   irrelevant parameters from tally solutions without changing their meaning.
 - **Use record fields:** project possible values and absence separately, or
-  describe immutable update, deletion, and right-biased concatenation.
+  describe immutable update, deletion, and right-biased concatenation with
+  conservative result types. See `record_ops` Rustdoc for precision limits.
 
 ## Configuration
 
@@ -36,8 +37,7 @@ Implement [`TypeConfig`](src/types.rs) to supply:
   types may contain or partially overlap one another.
 - Variable and definition identities (`TypeVar` and `TypeDefId`).
 - Compile-time record labels (`TypeConfig::Label`), with cloning, equality,
-  and diagnostic formatting. Labels are field identities, not value types;
-  neither hashing nor ordering is required.
+  and diagnostic formatting. Labels are field identities, not value types.
 - Sources of fresh variables and generated definition identifiers (`VarSource`
   and `DefSource`). Keep generated names distinct from consumer-chosen names.
 
@@ -72,52 +72,6 @@ The reverse fails because `alpha` values need not belong to `beta`. These
 checks do not choose replacements for either variable; use `tally` when that
 is the task. See `TypeBasic`'s Rustdoc for concrete basic-type configurations.
 
-## Records
-
-Use `record` with `FieldType::required`, `FieldType::optional`, or `absent_field`.
-For example, a required integer field must exist and contain an integer; an
-optional integer field may instead be missing. An absent field must be missing,
-not present with a nil value. `RecordOpenness::Open` permits arbitrary unlisted
-fields, whereas `Closed` forbids them. Open records also permit labels that have
-not yet been used in the context.
-
-Record types support exact subtype/equivalence checks and tallying, including
-Boolean exclusions, shared ordinary variables, and recursive definitions.
-One substitution spans all fields and value kinds; selected variables can stay
-protected. Construction, formatting, generic instantiation, substitution, and
-variable collection also support records. The recursive-input requirements
-below apply to records too.
-Explicit `simplify` calls also reduce record field values and redundant Boolean
-parts. A required empty field makes the record empty; an optional empty field
-requires absence. Fields matching the open/closed default can disappear, but
-exclusions and shared variable meanings stay exact. Handle equality remains a
-representation comparison.
-
-For a known label, `record_project` returns a `FieldType`: its `value_type`
-describes possible present values and `may_be_absent` reports possible absence.
-The consumer decides whether absence is an error, nil, or another language
-behavior. Bottom input reports neither values nor absence.
-
-`record_update` inserts or replaces a required field, `record_delete` requires
-it to be absent, and `record_concat` gives present right-hand fields priority.
-An optional right field falls back to the left when absent. These methods
-reject possible non-record operands with `RecordOperationError::NotRecord`;
-an unknown label is not an error.
-
-Transformations return sound upper bounds, not always exact images. They
-decompose Boolean exclusions first, then discard only outer requirements that
-some additional field exists. Untouched nested constraints remain unchanged.
-All operations forget outer variable membership while keeping variables in
-fields; without row polymorphism, they cannot preserve an unknown record's full
-polymorphic shape. Projection is exact for variable-free inputs, but can be
-wider for polymorphic inputs. These approximations do not affect checking or
-tallying. See `record_ops` Rustdoc for contracts and an example.
-
-You can simplify operation results before displaying them. Simplification
-preserves the computed upper bound; it does not recover precision already lost
-by the operation. Formatting itself is read-only and does not simplify types
-or unfold recursive definitions.
-
 ## Recursive inputs and limits
 
 Register named definitions with `define` and construct references with
@@ -128,10 +82,8 @@ Recursive checks require finitely many distinct component types after
 unfolding and argument substitution (*regularity*), and every recursive cycle
 must pass through a pair component, function component, or record field value
 (*contractivity*). The crate does not validate these properties. Constraint
-solving also requires a finite reachable
-instantiated component graph. Merely unfolding an alias or processing record
-presence/defaults does not guard a recursive cycle. See the `is_subtype` and
-`Tally` Rustdoc for the precise input contracts.
+solving also requires a finite reachable instantiated component graph. See the
+`is_subtype` and `Tally` Rustdoc for the precise input contracts.
 
 Semantic operations can be expensive. Tallying supports incremental polling,
 but its allowance is not a wall-clock timeout and does not interrupt every

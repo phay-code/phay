@@ -15,9 +15,6 @@
 //! [`TypeContext::is_meaningful`] checks a chosen variable, even if it is not
 //! marked free.
 //!
-//! Record types support exact Boolean checking, including required, optional,
-//! and absent fields, open/closed constructors, and recursive definitions.
-//!
 //! # Recursive types
 //!
 //! Checks support recursive definitions as well as finite types. Recursive

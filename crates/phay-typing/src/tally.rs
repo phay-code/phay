@@ -31,10 +31,6 @@
 //! See [`Tally`] for recursive-input and uniqueness requirements for generated
 //! variables and definition identifiers.
 //!
-//! Record constraints use exact normalization and share one substitution with
-//! all other value kinds. Recursive records follow [`Tally`]'s regularity,
-//! contractivity, and finite-component requirements.
-//!
 //! # Example
 //!
 //! Find replacements for a variable that include every value of `lower` and

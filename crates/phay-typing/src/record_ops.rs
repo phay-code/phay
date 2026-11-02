@@ -12,21 +12,15 @@
 //! context, regularity, contractivity, and termination requirements.
 //! All handles, including update values, must belong to the same context.
 //!
-//! Transformations soundly overapproximate results: after decomposing exclusions,
-//! they discard only outer requirements that some additional field exists.
-//! Untouched nested value constraints stay unchanged. All operations also forget
-//! outer variable membership, while preserving variables inside fields; this is
-//! not row polymorphism. Projection is exact for variable-free types; variables
-//! can also make another required field conditionally empty, so polymorphic
-//! projection may overapproximate even without outer literals.
+//! Results are sound upper bounds: they can include values beyond the actual
+//! operation's results. Transformations can lose requirements that an additional
+//! field exists. All operations forget variable membership of the original
+//! record while retaining variables in fields. Projection is exact for
+//! variable-free types, but can be wider with variables. These approximations
+//! are not used by subtype checking, tallying, or simplification.
 //! Operations can allocate substantial storage and have no work or time limit.
 //! Semantic checks may generate internal variables, but operations generate no
 //! definition identifiers and leave registered definitions unchanged.
-//!
-//! Call [`TypeContext::simplify`] explicitly to reduce a result before rendering
-//! it. Simplification preserves that result's meaning, including any operational
-//! overapproximation; it cannot recover discarded precision. Formatting itself
-//! neither simplifies types nor unfolds recursive definitions.
 //!
 //! # Example
 //!

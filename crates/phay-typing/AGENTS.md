@@ -19,10 +19,10 @@ does not define phay's language-level types or expression-typing rules.
 | Module | Responsibility |
 | --- | --- |
 | `src/bdd.rs` | Boolean operations, lazy unions, and path traversal; atoms are opaque. |
-| `src/types.rs` | Consumer configuration, context-local types and record labels, and named definitions. |
+| `src/types.rs` | Consumer configuration, context-local types, and named definitions. |
 | `src/poly.rs` | Simultaneous substitution, reference unfolding, and rank-1 polytypes. |
 | `src/records.rs` | Shared symbolic field algebra and finite label views; no semantic queries or partition enumeration. |
-| `src/record_ops.rs` | Known-label operations and on-demand positive forms; conservative operational approximation, separate from checking and solving. |
+| `src/record_ops.rs` | Known-label record operations and conservative result types. |
 | `src/subtype.rs` | Semantic subtyping/equivalence, guarded ancestor matching, and meaningful variables. |
 | `src/constraints/mod.rs` | Independent normalization, merging, saturation, and equation solving. |
 | `src/tally.rs` | Public solution enumeration and explicit solution postprocessing. |
@@ -42,8 +42,7 @@ does not define phay's language-level types or expression-typing rules.
   depend on active ancestors. Never treat `Pending` as false or exhausted, and
   preserve decisive sibling exploration and scopes on suspension.
 - For record recursion, retain original signed clauses for outer matching;
-  isolate variables before installing normalizer constructor assumptions. Only
-  field-value descent is a record guard, not label/default or partition work.
+  isolate variables before installing normalizer constructor assumptions.
 - Keep query variable IDs/order immutable. Collect all syntactic variables for
   solver dependencies and protection, including non-free variables and reference
   arguments. `TypeVar::is_free` is not solver protection or parameter metadata.
@@ -53,20 +52,15 @@ does not define phay's language-level types or expression-typing rules.
   variables: expose dependencies through declared parameters and reference args.
 - Keep record labels separate from value types. Internal label order is private;
   the intern registry must not limit which extra fields an open record permits.
-- Preserve exact record exclusions and additional-field constraints in checking
-  and normalization. Operation approximations must not enter these algorithms.
-- Include operated-on labels before deriving positive operation forms. Check
-  emptiness before overwriting fields, and discard existence only from positive
-  outer forms, never from negative or nested constraints.
+- Keep conservative operation forms out of exact checking, normalization, and
+  simplification. Include operated-on labels before deriving record forms and
+  check emptiness before overwriting fields.
 - Preserve simultaneous substitution and restore BDD atom order when rebuilding.
   Reserve all generated IDs in a recursive group before building its bodies;
   collect outside parameters after substituting solved dependencies.
 - Keep simplification and parameter cleanup explicit and outside the independent
   solver and cursor pulls. Preserve solution families, binding domains, and
   shared definition bodies when postprocessing.
-- Simplify record fields with exact equivalences, not positive operation forms.
-  Omit fields only when both value type and absence match the open/closed default;
-  preserve outer variable membership and additional-field existence constraints.
 
 ## Verification
 

@@ -21,14 +21,8 @@
 //! - **Simplify types.** Reduce a type's representation without changing which
 //!   values it describes ([`simplify`]).
 //! - **Use record fields.** Project values and absence separately, or describe
-//!   immutable update, deletion, and right-biased concatenation ([`record_ops`]).
-//!
-//! Records support construction, Boolean combinations, formatting, generic
-//! operations, exact checking, and tallying, including recursive definitions
-//! under the input requirements below. Record transformations are conservative
-//! upper bounds; exact checking and tallying do not use their approximations.
-//! Optional simplification also reduces record fields and Boolean redundancy,
-//! preserving exact exclusions and shared variable meanings.
+//!   immutable update, deletion, and right-biased concatenation with conservative
+//!   result types ([`record_ops`]).
 //!
 //! # Using this crate
 //!

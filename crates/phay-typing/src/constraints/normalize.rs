@@ -16,14 +16,9 @@
 //! subtyping, semantic emptiness, or BDD normalization. Reference unfolding
 //! and the consumer's basic-type predicate are part of decomposition itself.
 //! Its constructor assumptions are independent of the outer subtype query.
-//! Record clauses use the row-free rules of the 2026 row-polymorphism paper,
-//! Proposition 3.6 and Section 3.3.1: stream every assignment of negative records
-//! to violating fields or additional fields, with field emptiness as alternatives.
-//! Record assumptions follow the same branch-local, constructor-guarded scopes
-//! as products/arrows. Partition/default processing does not establish a guard;
-//! only descending to field-value emptiness can revisit a record clause.
 //!
-//! The rules correspond to Appendix C.1.1 of [Polymorphic Functions, Part 2].
+//! The rules follow [Polymorphic Functions, Part 2], Appendix C.1.1, and the
+//! row-free record normalization of [Revisiting Row Polymorphism], Section 3.3.1.
 //!
 //! With a finite reachable instantiated component graph, decomposition forms
 //! Boolean combinations of a finite atom vocabulary; it introduces no fresh
@@ -34,6 +29,7 @@
 //! distinct from the outer checker's substitution-instance matching.
 //!
 //! [Polymorphic Functions, Part 2]: https://www.irif.fr/~gc/papers/polydeuces-part2.pdf
+//! [Revisiting Row Polymorphism]: https://doi.org/10.1145/3839505
 
 use super::{
     Bound, Constraint, NormalizedConstraintSet, VariableId, VariableRegistry, VariableRole,
