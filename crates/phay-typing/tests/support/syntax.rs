@@ -133,6 +133,52 @@ impl<B: TypeBasic> Type<B> {
         result
     }
 
+    /// Independent simultaneous tree replacement. Later bindings win; inserted
+    /// trees are copied without following other bindings. Unlike library type
+    /// operations, this performs no Boolean reduction or semantic comparison.
+    pub fn substitute(&self, bindings: &[(Variable, Self)]) -> Self {
+        match self {
+            Self::Variable(variable) => bindings
+                .iter()
+                .rev()
+                .find(|(key, _)| key == variable)
+                .map_or_else(|| self.clone(), |(_, value)| value.clone()),
+            Self::Product(a, b) => Self::Product(
+                Box::new(a.substitute(bindings)),
+                Box::new(b.substitute(bindings)),
+            ),
+            Self::Arrow(a, b) => Self::Arrow(
+                Box::new(a.substitute(bindings)),
+                Box::new(b.substitute(bindings)),
+            ),
+            Self::Record { fields, open } => Self::Record {
+                fields: fields
+                    .iter()
+                    .map(|field| Field {
+                        label: field.label.clone(),
+                        value: field.value.substitute(bindings),
+                        allows_absence: field.allows_absence,
+                    })
+                    .collect(),
+                open: *open,
+            },
+            Self::Union(a, b) => Self::Union(
+                Box::new(a.substitute(bindings)),
+                Box::new(b.substitute(bindings)),
+            ),
+            Self::Intersection(a, b) => Self::Intersection(
+                Box::new(a.substitute(bindings)),
+                Box::new(b.substitute(bindings)),
+            ),
+            Self::Complement(a) => Self::Complement(Box::new(a.substitute(bindings))),
+            Self::Difference(a, b) => Self::Difference(
+                Box::new(a.substitute(bindings)),
+                Box::new(b.substitute(bindings)),
+            ),
+            _ => self.clone(),
+        }
+    }
+
     fn collect_variables(&self, result: &mut Vec<Variable>) {
         if let Self::Variable(variable) = self
             && !result.contains(variable)
@@ -245,5 +291,23 @@ mod tests {
             Box::new(Type::Basic(HierarchyBasic::Text)),
         );
         let _ = syntax.lower(&mut ctx);
+    }
+
+    #[test]
+    fn syntax_replacement_is_simultaneous_and_last_binding_wins() {
+        let a = Variable::Free(0);
+        let b = Variable::Bound(0);
+        let left: Type = Type::Variable(a.clone());
+        let right = Type::Variable(b.clone());
+        let pair = Type::Product(Box::new(left.clone()), Box::new(right.clone()));
+        let swapped = pair.substitute(&[(a.clone(), right.clone()), (b, left.clone())]);
+        assert_eq!(
+            swapped,
+            Type::Product(Box::new(right.clone()), Box::new(left.clone()))
+        );
+        assert_eq!(
+            left.substitute(&[(a.clone(), Type::Top), (a, right.clone())]),
+            right
+        );
     }
 }

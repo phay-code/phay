@@ -16,22 +16,53 @@ Normal `cargo test` and the workspace CI commands include this target.
 
 ## Current scope
 
-The target currently checks its consumer configurations, syntax lowering, and
-finite generators. It does **not yet** provide the planned public subtyping,
-solving, or independent-model suites. Constructor-dispatch checks compare the
-adapter with the same public constructor calls; they are not semantic oracles.
+The target exercises finite public subtyping, substitution, generics, variable
+queries, and simplification, as well as its own configurations and generators.
+It does **not yet** provide end-to-end solving properties, recursive generators,
+stateful workflows, or independent composite-type models. Constructor-dispatch
+checks still test only the adapter, not semantic correctness.
+
+Behavioral groups:
+
+- `cases/subtyping.rs`: Boolean laws, constructed subtype chains, constructor
+  variance, presence/default rules, positive and negative examples, basic-type
+  semantics, renaming, and independence from registration order/unrelated
+  definitions. The basic bit-set checks use the consumer's known semantics;
+  the general laws do not constitute an independent subtype oracle.
+- `cases/substitution.rs`: simultaneous replacement against independently
+  rewritten syntax, rebinding, unmapped variables, composition, Boolean laws,
+  preservation of constructed subtyping, and a finite reference-argument case.
+- `cases/generics.rs`: parameter selection/order, keep-free behavior, explicit
+  arguments, fresh independent instances, free and meaningful variables, and
+  incorrect argument counts. Source observations identify returned names without
+  assuming the library requests them in quantified-parameter order.
+- `cases/simplification.rs`: equivalence under shared variable assignments,
+  retained dependencies, selected reductions/nonreductions, and unchanged finite
+  definitions. Neither canonical handles nor one-pass idempotence are required.
+
+Extremes, generalization round trips, explicit argument replacement, and
+simplification visit every constructor root in each generated case. Substitution
+also visits every root with explicit free and bound variables, in addition to
+arbitrary mixed syntax. Relationships are constructed rather than obtained by
+filtering random pairs for a convenient premise. These checks still compare
+meaning through public library APIs, so shared bugs can escape them.
 
 Support modules:
 
 - `support/config.rs`: consumer identities, basic-type semantics, and observable
-  name sources. The bit-set family supports empty, overlapping, and contained
-  basic types. The separate Number/Integer/Text hierarchy satisfies the public
+  name sources, including the actual variables they return. The bit-set family
+  supports empty, overlapping, and contained basic types. The separate
+  Number/Integer/Text hierarchy satisfies the public
   containment helper's stronger requirements. Neither family is phay's language.
 - `support/syntax.rs`: owned finite syntax lowered using public constructors.
   The basic family is configurable. Syntax traversal does not inspect library
-  storage or decide subtype relationships.
+  storage or decide subtype relationships. Simultaneous syntax replacement
+  supplies expected input trees without using library substitution.
 - `support/strategies.rs`: every finite syntax variant, with mixed nesting,
-  both variable classifications, and explicit compound-root strategies.
+  both variable classifications, explicit compound-root strategies, smaller
+  operands, binding sequences, and deterministic constructor cases.
+- `support/checks.rs`: public equivalence assertions and per-group failure
+  persistence, preserving environment-controlled case counts and seeds.
 
 The mixed strategy has maximum edge depth three and at most four children per
 node (four explicit record labels), hence at most 85 type occurrences. The
@@ -40,17 +71,23 @@ Record shrinking removes fixed label slots or shrinks their values/flags; it
 cannot create duplicate labels. Generated syntax uses only consumer-chosen
 variable names, leaving the generated namespace exclusively to the name sources.
 
-Reference/recursive generators, related-type and constraint strategies,
-independent models, and stateful workflows are planned. The finite generator
-does not stand in for those features. Its bounded labels and basic family also
-do not establish coverage of arbitrary consumer configurations.
+Multi-input laws generally use depth-two operands (at most 21 type occurrences
+each). The properties can build larger expressions from those operands,
+especially through substitution. These bounds are input-generation limits,
+not claims about library allocation or semantic search complexity.
+
+Reference/recursive generators, constraint strategies, independent composite
+models, and stateful workflows are planned. The finite generator and the two
+hand-built finite-reference patterns do not stand in for those features. Bounded
+labels and basic families do not establish coverage of arbitrary configurations.
 
 ## Public API coverage matrix
 
 This matrix assigns all public API groups a test responsibility. **Harness**
-means only the setup/adapter checks above exist. **Planned** means the behavior
-has no tests in this integration target yet; existing internal tests are not
-counted here. Planned groups will live under `cases/` as they are implemented.
+means only setup/adapter checks exist. **Behavioral** identifies implemented
+contract/property checks, not complete coverage of the row. **Planned** means
+the behavior has no tests in this integration target yet; existing internal
+tests are not counted here. Remaining groups will live under `cases/`.
 
 Expectation kinds:
 
@@ -64,25 +101,25 @@ Expectation kinds:
 | Public API | Group and behavior | Expectations | Current status |
 | --- | --- | --- | --- |
 | `TypeConfig`, `TypeVar::is_free`, `TypeDefId` | Configuration: compile with equality-only identities, independent free/bound status, and colliding diagnostic names | Contract | Harness configurations compile; classification and label fixtures checked |
-| `VarSource::fresh`, `DefSource::fresh` | Configuration/definitions: unique generated namespaces and observable consumer callbacks | Contract | Harness source checks |
+| `VarSource::fresh`, `DefSource::fresh` | Configuration/definitions: unique generated namespaces and observable consumer callbacks | Contract | Harness source checks; behavioral fresh-instance checks; generated-definition workflows planned |
 | `TypeBasic::conjunction_is_empty` | Configuration/subtyping: exact consumer semantics, including overlaps and empty basics | Model, exhaustive | Harness predicate checked against direct membership |
-| `TypeBasic::{is_subtype_of, overlaps}` | Configuration/subtyping: default pairwise queries agree with the consumer model | Model, exhaustive | Planned |
+| `TypeBasic::{is_subtype_of, overlaps}` | Configuration/subtyping: default pairwise queries agree with the consumer model | Model, exhaustive | Behavioral bit-set properties; exhaustive API checks planned |
 | `TypeBasic::containment_conjunction_is_empty` | Configuration/subtyping: hierarchical configuration, without applying the helper to partial overlaps or finite covers | Model, exhaustive | Harness hierarchy checked over every positive/negative subset |
 | `TypeContext::{new, fresh_var, fresh_def_id}` | Configuration/definitions: construction, source calls, identifier reservation and collisions | Contract | Harness construction/source smoke checks; full contracts planned |
-| `TypeContext::{top, bottom, basic, var}` | Subtyping/construction: all value kinds, basics, variables, extremes, kind disjointness | Contract/law, model | Harness dispatch only |
-| `TypeContext::{product, arrow, record}` | Subtyping/construction: variance, mixed nesting, fields/defaults, empty components, function divergence and domain requirements | Contract/law, model for supported fragments | Harness dispatch only |
-| `RecordOpenness`, `FieldType::{required, optional}`, `FieldType` fields, `TypeContext::absent_field` | Records/construction: required/optional/absent/impossible combinations, open/closed defaults, duplicate labels | Contract/law, model | Harness adapter constructs field combinations; full contracts planned |
-| `TypeContext::{union, intersect, not, diff}` | Subtyping: Boolean laws, full-type complements, cross-kind combinations | Contract/law, model | Harness dispatch only |
-| `TypeContext::{is_subtype, is_equivalent}` | Subtyping: positive and negative cases, shared variables, recursive definitions, independent construction orders | Contract/law, cross-check, model, exhaustive | Planned |
-| `TypeContext::{free_vars, meaningful_vars, is_meaningful}` | Variables/generics: classification versus semantic relevance, negative and recursive occurrences | Contract/law, cross-check, model | Planned |
-| `Substitution::{new, default, bind, bindings}`, `TypeContext::{substitute, compose}` | Substitution: simultaneous replacement, rebinding, unmapped variables, composition, every constructor and reference argument | Contract/law, model | Planned |
-| `Polytype::{quantified, clone}`, `TypeContext::{generalize, instantiate, instantiate_at}` | Generics: keep-free selection, argument order, fresh instances, round trips, incorrect arity | Contract/law, cross-check | Planned |
-| `TypeContext::{define, definition, reference}` | Definitions: declared dependencies, arguments, aliases, guarded recursion, redefinition between completed queries, reached invalid references | Contract/law, cross-check | Named-definition namespace smoke check only; full contracts planned |
+| `TypeContext::{top, bottom, basic, var}` | Subtyping/construction: all value kinds, basics, variables, extremes, kind disjointness | Contract/law, model | Behavioral finite laws and counterexamples; bit-set and hierarchy cases |
+| `TypeContext::{product, arrow, record}` | Subtyping/construction: variance, mixed nesting, fields/defaults, empty components, function divergence and domain requirements | Contract/law, model for supported fragments | Behavioral variance/distribution properties and counterexamples; composite models planned |
+| `RecordOpenness`, `FieldType::{required, optional}`, `FieldType` fields, `TypeContext::absent_field` | Records/construction: required/optional/absent/impossible combinations, open/closed defaults, duplicate labels | Contract/law, model | Behavioral construction/presence/default checks; duplicate-label errors and models planned |
+| `TypeContext::{union, intersect, not, diff}` | Subtyping: Boolean laws, full-type complements, cross-kind combinations | Contract/law, model | Behavioral finite laws, negative kind-boundary checks; composite models planned |
+| `TypeContext::{is_subtype, is_equivalent}` | Subtyping: positive and negative cases, shared variables, recursive definitions, independent construction orders | Contract/law, cross-check, model, exhaustive | Behavioral finite comparisons, renaming, registration order, unrelated definitions; recursion/models/exhaustive checks planned |
+| `TypeContext::{free_vars, meaningful_vars, is_meaningful}` | Variables/generics: classification versus semantic relevance, negative and recursive occurrences | Contract/law, cross-check, model | Behavioral finite queries, order/filtering and bottom-replacement cross-checks; recursive cases/models planned |
+| `Substitution::{new, default, bind, bindings}`, `TypeContext::{substitute, compose}` | Substitution: simultaneous replacement, rebinding, unmapped variables, composition, every constructor and reference argument | Contract/law, model | Behavioral syntax-backed substitution, composition, shared-variable and finite-argument checks; recursive references planned |
+| `Polytype::{quantified, clone}`, `TypeContext::{generalize, instantiate, instantiate_at}` | Generics: keep-free selection, argument order, fresh instances, round trips, incorrect arity | Contract/law, cross-check | Behavioral finite properties and arity error; recursive/reference workflows planned |
+| `TypeContext::{define, definition, reference}` | Definitions: declared dependencies, arguments, aliases, guarded recursion, redefinition between completed queries, reached invalid references | Contract/law, cross-check | Behavioral finite argument/body-preservation cases; broader definition/error/recursive workflows planned |
 | `Constraint` fields, `TypeContext::tally` | Solving: shared constraints, protection, empty/contradictory/known-satisfiable inputs, lazy construction | Contract/law, cross-check, model | Planned |
 | `Tally::{next, poll_next}` | Solving: sound results, bounded-domain coverage, suspension, exhaustion, independent cursors, early drop | Contract/law, cross-check, model, exhaustive | Planned |
 | `TallySolution::{substitution, parameters, into_parts}` | Solving: usable family parameters, binding domains, generated definitions and lifetime after cursor drop | Contract/law, cross-check | Planned |
 | `TallySolution::{simplify_replacements, cleanup_parameters}` | Solving/simplification: unchanged families and definitions, retained binding domains, irrelevant parameters | Contract/law, cross-check, exhaustive for specified fragments | Planned |
-| `TypeContext::simplify` | Simplification: equivalent output, retained dependencies, unchanged definitions, no canonical-handle requirement | Contract/law, cross-check, model | Planned |
+| `TypeContext::simplify` | Simplification: equivalent output, retained dependencies, unchanged definitions, no canonical-handle requirement | Contract/law, cross-check, model | Behavioral finite preservation, repeated calls, reductions/nonreductions, finite definitions; recursive cases/models planned |
 | `TypeContext::{record_project, record_update, record_delete, record_concat}` | Records: concrete field behavior, error cases, exact projection where promised, conservative transformation results | Contract/law, model | Planned |
 | `RecordOperationError::{NotRecord, fmt, source}` | Records/presentation: public error matching and standard error/display behavior | Contract | Planned |
 | `TypeContext::{display, tree}`, `RenderedDnfs`, `RenderedDnfTrees`, public `Debug` implementations | Presentation: documented formatting, nested-depth limits, named references, read-only behavior; do not require canonical output | Contract | Rendering smoke check only; full contracts planned |
@@ -101,9 +138,9 @@ prerequisite for arrow contract/law coverage.
 
 ## Failure handling and boundaries
 
-Use proptest's failure persistence, not just successful random runs. Generator
-regressions are saved to `tests/proptest-regressions/strategies.txt`; Cargo runs
-the target with the package as its working directory. `PROPTEST_CASES` and
+Use proptest's failure persistence, not just successful random runs. Each group
+saves to its own `tests/proptest-regressions/<group>.txt`; Cargo runs the target
+with the package as its working directory. `PROPTEST_CASES` and
 `PROPTEST_RNG_SEED` can adjust/replay these tests using normal proptest settings.
 Keep important minimized failures as readable regression tests as well.
 

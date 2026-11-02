@@ -28,7 +28,7 @@ does not define phay's language-level types or expression-typing rules.
 | `src/tally.rs` | Public solution enumeration and explicit solution postprocessing. |
 | `src/simplify.rs` | Optional semantic simplification in the existing representation. |
 | `src/testing.rs` | Shared test configurations, fixtures, and assertions. |
-| `tests/public_api.rs` | Separate consumer-side test target; support code and the API coverage matrix are under `tests/`. |
+| `tests/public_api.rs` | Consumer-side integration target; behavioral groups in `tests/cases/`, helpers in `tests/support/`, API coverage matrix in `tests/README.md`. |
 
 ## Maintenance boundaries
 

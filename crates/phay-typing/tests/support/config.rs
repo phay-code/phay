@@ -6,7 +6,7 @@
 use phay_typing::types::{
     DefSource, TypeBasic, TypeConfig, TypeContext, TypeDefId, TypeVar, VarSource,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -135,13 +135,24 @@ impl fmt::Display for Label {
 /// this handle when creating a context to inspect name-source requests later.
 #[derive(Clone, Debug, Default)]
 pub struct SourceCounts {
-    variables: Rc<Cell<u64>>,
+    variables: Rc<RefCell<Vec<Variable>>>,
     definitions: Rc<Cell<u64>>,
 }
 
 impl SourceCounts {
     pub fn variables(&self) -> u64 {
-        self.variables.get()
+        self.variables
+            .borrow()
+            .len()
+            .try_into()
+            .expect("test variable IDs exhausted")
+    }
+
+    /// Actual names returned by the consumer source, including non-free names.
+    /// Use call-local slices to distinguish instances without inspecting types
+    /// or assuming which generated names the library requests internally.
+    pub fn issued_variables(&self) -> Vec<Variable> {
+        self.variables.borrow().clone()
     }
 
     pub fn definitions(&self) -> u64 {
@@ -149,16 +160,20 @@ impl SourceCounts {
     }
 }
 
-pub struct Variables(Rc<Cell<u64>>);
+pub struct Variables(Rc<RefCell<Vec<Variable>>>);
 
 impl VarSource for Variables {
     type Var = Variable;
 
     fn fresh(&mut self) -> Variable {
-        let id = self.0.get();
-        self.0
-            .set(id.checked_add(1).expect("test variable IDs exhausted"));
-        Variable::Generated(id)
+        let mut issued = self.0.borrow_mut();
+        let id = issued
+            .len()
+            .try_into()
+            .expect("test variable IDs exhausted");
+        let variable = Variable::Generated(id);
+        issued.push(variable.clone());
+        variable
     }
 }
 
@@ -274,6 +289,7 @@ mod tests {
         assert_ne!(first, second);
         assert_ne!(first, free);
         assert_ne!(first, bound);
+        assert_eq!(counts.issued_variables(), vec![first.clone(), second]);
         assert!(!first.is_free());
         assert!(free.is_free());
         assert!(!bound.is_free());

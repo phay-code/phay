@@ -1,6 +1,7 @@
 //! Bounded finite-type generation. Record fields occupy fixed distinct label
 //! slots, so ordinary proptest shrinking cannot introduce duplicate labels.
-//! Definitions, recursive graphs, and semantic oracles are separate planned work.
+//! Reference/recursive generators and composite semantic oracles remain separate
+//! planned work.
 
 use super::config::{Basic, Label, Variable};
 use super::syntax::{Field, Type};
@@ -50,6 +51,55 @@ pub fn arb_variable() -> impl Strategy<Value = Variable> {
 /// All finite syntax variants, including mixed nesting and full-type complements.
 pub fn arb_type() -> BoxedStrategy<Type> {
     finite_type(MAX_DEPTH)
+}
+
+/// Smaller mixed operands for laws that combine several trees. Depth two gives
+/// at most 21 syntax occurrences per operand; wrapping in a constructor adds a
+/// level without excluding any constructor from nested positions.
+pub fn arb_operand() -> BoxedStrategy<Type> {
+    finite_type(MAX_DEPTH - 1)
+}
+
+pub fn arb_bindings() -> impl Strategy<Value = Vec<(Variable, Type)>> {
+    prop::collection::vec((arb_variable(), arb_operand()), 0..=4)
+}
+
+/// Every root is visited in each property case, rather than hoping a randomly
+/// selected root covers it. The supplied operands occupy constructor components
+/// and field values. Include both record defaults and both variable classes.
+pub fn constructor_cases(a: &Type, b: &Type) -> Vec<Type> {
+    let pair =
+        |make: fn(Box<Type>, Box<Type>) -> Type| make(Box::new(a.clone()), Box::new(b.clone()));
+    let fields = vec![
+        Field {
+            label: Label(0),
+            value: a.clone(),
+            allows_absence: false,
+        },
+        Field {
+            label: Label(1),
+            value: b.clone(),
+            allows_absence: true,
+        },
+    ];
+    vec![
+        Type::Top,
+        Type::Bottom,
+        Type::Basic(Basic::from_bits(0b0101)),
+        Type::Variable(Variable::Free(0)),
+        Type::Variable(Variable::Bound(0)),
+        pair(Type::Product),
+        pair(Type::Arrow),
+        Type::Record {
+            fields: fields.clone(),
+            open: false,
+        },
+        Type::Record { fields, open: true },
+        pair(Type::Union),
+        pair(Type::Intersection),
+        Type::Complement(Box::new(a.clone())),
+        pair(Type::Difference),
+    ]
 }
 
 /// Forces a compound root without filtering random cases. The overall depth
@@ -121,9 +171,10 @@ fn compound(inner: BoxedStrategy<Type>, root: Constructor) -> BoxedStrategy<Type
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::support::checks::config;
     use crate::support::config::context;
     use proptest::strategy::ValueTree;
-    use proptest::test_runner::{Config, FileFailurePersistence, TestRunner};
+    use proptest::test_runner::TestRunner;
 
     fn assert_valid(ty: &Type) {
         assert!(ty.depth() <= MAX_DEPTH, "{ty:?}");
@@ -162,12 +213,7 @@ mod tests {
     }
 
     proptest! {
-        #![proptest_config(Config {
-            failure_persistence: Some(Box::new(FileFailurePersistence::Direct(
-                "tests/proptest-regressions/strategies.txt",
-            ))),
-            ..Config::default()
-        })]
+        #![proptest_config(config("tests/proptest-regressions/strategies.txt"))]
 
         #[test]
         fn generated_finite_syntax_is_valid_and_constructible(ty in arb_type()) {
@@ -198,6 +244,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn constructor_cases_preserve_operand_bounds_and_include_every_root() {
+        let a = Type::Variable(Variable::Free(0));
+        let b = Type::Variable(Variable::Bound(0));
+        let cases = constructor_cases(&a, &b);
+        for ty in &cases {
+            assert_valid(ty);
+        }
+        for root in Constructor::ALL {
+            assert!(
+                cases.iter().any(|ty| has_root(ty, root)),
+                "missing {root:?}"
+            );
+        }
+        assert!(
+            cases
+                .iter()
+                .any(|ty| matches!(ty, Type::Record { open: false, .. }))
+        );
+        assert!(
+            cases
+                .iter()
+                .any(|ty| matches!(ty, Type::Record { open: true, .. }))
+        );
     }
 
     #[test]
