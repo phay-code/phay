@@ -40,7 +40,7 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Run unit tests and doctests
+      - name: Run tests and doctests
         run: cargo test --workspace --locked
 
   coverage:

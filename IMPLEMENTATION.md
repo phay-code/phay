@@ -41,6 +41,15 @@ Inspect actual results before selecting further rules. Preserve equivalence
 under shared variable assignments, not merely the existence of some satisfying
 substitution, and keep simplification optional.
 
+### Public API conformance
+
+Complete the external behavioral suite using the API assignments and explicit
+coverage gaps in [the test guide](crates/phay-typing/tests/README.md). Add broad
+subtyping and solving properties before independent/exhaustive models, then
+recursive generators, stateful workflows, and mutation/fuzzing campaigns.
+Keep existing internal regressions and distinguish cross-checks from independent
+expectations and bounded coverage from unrestricted completeness.
+
 ## Performance investigations
 
 ### Boolean expansion and atom ordering

@@ -28,6 +28,7 @@ does not define phay's language-level types or expression-typing rules.
 | `src/tally.rs` | Public solution enumeration and explicit solution postprocessing. |
 | `src/simplify.rs` | Optional semantic simplification in the existing representation. |
 | `src/testing.rs` | Shared test configurations, fixtures, and assertions. |
+| `tests/public_api.rs` | Separate consumer-side test target; support code and the API coverage matrix are under `tests/`. |
 
 ## Maintenance boundaries
 
@@ -61,6 +62,10 @@ does not define phay's language-level types or expression-typing rules.
 - Keep simplification and parameter cleanup explicit and outside the independent
   solver and cursor pulls. Preserve solution families, binding domains, and
   shared definition bodies when postprocessing.
+- Keep integration tests public-only: no source-path imports, internal test
+  helpers, or test-only public hooks. Their configurations and syntax belong in
+  `tests/support/`; retain inline unit tests for implementation invariants. See
+  `tests/README.md` for current versus planned conformance coverage.
 
 ## Verification
 

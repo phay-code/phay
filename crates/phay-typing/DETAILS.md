@@ -292,6 +292,16 @@ For variable-free types projection is exact. Exact checking, normalization, and
 simplification never use this operational widening. For example,
 `open{} & ~closed{}` must still exclude the empty record when simplified.
 
+## Testing boundary
+
+Inline unit tests can inspect implementation invariants. The separate
+`tests/public_api.rs` integration target instead compiles against the public
+library, enforcing the same access restrictions as a consumer. Its owned syntax
+and configurations do not reuse production test helpers or expose private
+storage. The [test guide](tests/README.md) distinguishes harness checks, planned
+behavioral properties, and independent or exhaustive expectations; constructor
+lowering alone is not a semantic oracle.
+
 ## References
 
 These links identify the public sources, not optional local research copies.

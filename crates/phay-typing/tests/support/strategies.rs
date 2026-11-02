@@ -1,0 +1,229 @@
+//! Bounded finite-type generation. Record fields occupy fixed distinct label
+//! slots, so ordinary proptest shrinking cannot introduce duplicate labels.
+//! Definitions, recursive graphs, and semantic oracles are separate planned work.
+
+use super::config::{Basic, Label, Variable};
+use super::syntax::{Field, Type};
+use proptest::prelude::*;
+
+/// Hard maximum edge depth. `prop_recursive`'s desired size is only a sampling
+/// target; the depth and maximum record arity give the actual structural bound.
+pub const MAX_DEPTH: u32 = 3;
+pub const MAX_FIELDS: usize = 4;
+
+/// Compound root shapes available explicitly as well as in the mixed strategy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Constructor {
+    Product,
+    Arrow,
+    Record,
+    Union,
+    Intersection,
+    Complement,
+    Difference,
+}
+
+impl Constructor {
+    pub const ALL: [Self; 7] = [
+        Self::Product,
+        Self::Arrow,
+        Self::Record,
+        Self::Union,
+        Self::Intersection,
+        Self::Complement,
+        Self::Difference,
+    ];
+}
+
+pub fn arb_basic() -> impl Strategy<Value = Basic> {
+    (0..=Basic::UNIVERSE).prop_map(Basic::from_bits)
+}
+
+/// Consumer-chosen variables only; generated names remain reserved for sources.
+pub fn arb_variable() -> impl Strategy<Value = Variable> {
+    prop_oneof![
+        (0u8..4).prop_map(Variable::Free),
+        (0u8..4).prop_map(Variable::Bound)
+    ]
+}
+
+/// All finite syntax variants, including mixed nesting and full-type complements.
+pub fn arb_type() -> BoxedStrategy<Type> {
+    finite_type(MAX_DEPTH)
+}
+
+/// Forces a compound root without filtering random cases. The overall depth
+/// bound is unchanged; nested children still use the complete finite strategy.
+pub fn arb_rooted_type(root: Constructor) -> BoxedStrategy<Type> {
+    compound(finite_type(MAX_DEPTH - 1), root)
+}
+
+fn finite_type(depth: u32) -> BoxedStrategy<Type> {
+    let leaf = prop_oneof![
+        Just(Type::Top),
+        Just(Type::Bottom),
+        arb_basic().prop_map(Type::Basic),
+        arb_variable().prop_map(Type::Variable),
+    ];
+    leaf.prop_recursive(depth, 48, MAX_FIELDS as u32, |inner| {
+        prop_oneof![
+            compound(inner.clone(), Constructor::Product),
+            compound(inner.clone(), Constructor::Arrow),
+            compound(inner.clone(), Constructor::Record),
+            compound(inner.clone(), Constructor::Union),
+            compound(inner.clone(), Constructor::Intersection),
+            compound(inner.clone(), Constructor::Complement),
+            compound(inner, Constructor::Difference),
+        ]
+    })
+    .boxed()
+}
+
+fn compound(inner: BoxedStrategy<Type>, root: Constructor) -> BoxedStrategy<Type> {
+    match root {
+        Constructor::Complement => inner.prop_map(|ty| Type::Complement(Box::new(ty))).boxed(),
+        Constructor::Record => {
+            let slot = prop::option::of((inner, any::<bool>()));
+            (prop::array::uniform::<_, MAX_FIELDS>(slot), any::<bool>())
+                .prop_map(|(slots, open)| {
+                    let fields = slots
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(|(id, slot)| {
+                            slot.map(|(value, allows_absence)| Field {
+                                label: Label(id as u8),
+                                value,
+                                allows_absence,
+                            })
+                        })
+                        .collect();
+                    Type::Record { fields, open }
+                })
+                .boxed()
+        }
+        root => (inner.clone(), inner)
+            .prop_map(move |(a, b)| {
+                let a = Box::new(a);
+                let b = Box::new(b);
+                match root {
+                    Constructor::Product => Type::Product(a, b),
+                    Constructor::Arrow => Type::Arrow(a, b),
+                    Constructor::Union => Type::Union(a, b),
+                    Constructor::Intersection => Type::Intersection(a, b),
+                    Constructor::Difference => Type::Difference(a, b),
+                    _ => unreachable!("unary and record roots handled separately"),
+                }
+            })
+            .boxed(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::support::config::context;
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::{Config, FileFailurePersistence, TestRunner};
+
+    fn assert_valid(ty: &Type) {
+        assert!(ty.depth() <= MAX_DEPTH, "{ty:?}");
+        let maximum_nodes: usize = (0..=MAX_DEPTH).map(|depth| MAX_FIELDS.pow(depth)).sum();
+        assert!(ty.node_count() <= maximum_nodes, "{ty:?}");
+        match ty {
+            Type::Record { fields, .. } => {
+                assert!(fields.len() <= MAX_FIELDS);
+                for (i, field) in fields.iter().enumerate() {
+                    assert!(!fields[..i].iter().any(|known| known.label == field.label));
+                }
+            }
+            Type::Variable(variable) => assert!(matches!(
+                variable,
+                Variable::Free(0..=3) | Variable::Bound(0..=3)
+            )),
+            Type::Basic(basic) => assert_eq!(basic.bits() & !Basic::UNIVERSE, 0),
+            _ => {}
+        }
+        for child in ty.children() {
+            assert_valid(child);
+        }
+    }
+
+    fn has_root(ty: &Type, root: Constructor) -> bool {
+        matches!(
+            (ty, root),
+            (Type::Product(..), Constructor::Product)
+                | (Type::Arrow(..), Constructor::Arrow)
+                | (Type::Record { .. }, Constructor::Record)
+                | (Type::Union(..), Constructor::Union)
+                | (Type::Intersection(..), Constructor::Intersection)
+                | (Type::Complement(..), Constructor::Complement)
+                | (Type::Difference(..), Constructor::Difference)
+        )
+    }
+
+    proptest! {
+        #![proptest_config(Config {
+            failure_persistence: Some(Box::new(FileFailurePersistence::Direct(
+                "tests/proptest-regressions/strategies.txt",
+            ))),
+            ..Config::default()
+        })]
+
+        #[test]
+        fn generated_finite_syntax_is_valid_and_constructible(ty in arb_type()) {
+            assert_valid(&ty);
+            let (mut ctx, counts) = context::<Basic>();
+            let lowered = ty.lower(&mut ctx);
+            // Smoke-test handle ownership without asking the implementation to
+            // validate its own semantic answers. These are not subtype tests.
+            prop_assert!(!ctx.display(&lowered).to_string().is_empty());
+            prop_assert_eq!((counts.variables(), counts.definitions()), (0, 0));
+        }
+    }
+
+    #[test]
+    fn mixed_strategy_stays_valid_during_shrinking_and_backtracking() {
+        let mut runner = TestRunner::deterministic();
+        for _ in 0..32 {
+            let mut tree = arb_type().new_tree(&mut runner).unwrap();
+            for step in 0..128 {
+                assert_valid(&tree.current());
+                if !tree.simplify() {
+                    break;
+                }
+                assert_valid(&tree.current());
+                if step % 3 == 0 {
+                    tree.complicate();
+                    assert_valid(&tree.current());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_compound_root_can_be_forced_and_survives_shrinking() {
+        let mut runner = TestRunner::deterministic();
+        for root in Constructor::ALL {
+            for _ in 0..16 {
+                let mut tree = arb_rooted_type(root).new_tree(&mut runner).unwrap();
+                for step in 0..128 {
+                    let current = tree.current();
+                    assert_valid(&current);
+                    assert!(has_root(&current, root), "{root:?}: {current:?}");
+                    if !tree.simplify() {
+                        break;
+                    }
+                    assert_valid(&tree.current());
+                    assert!(has_root(&tree.current(), root));
+                    if step % 3 == 0 {
+                        tree.complicate();
+                        assert_valid(&tree.current());
+                        assert!(has_root(&tree.current(), root));
+                    }
+                }
+                let (mut ctx, _) = context::<Basic>();
+                let _ = tree.current().lower(&mut ctx);
+            }
+        }
+    }
+}
