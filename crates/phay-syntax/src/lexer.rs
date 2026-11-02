@@ -2,8 +2,9 @@
 //!
 //! The scanner advances only across complete UTF-8 characters and emits a span
 //! for every token. Malformed strings and comments retain their source text;
-//! structured lexical diagnostics are not implemented yet.
+//! structured diagnostics describe errors without altering token storage.
 
+use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::source::{CstId, Source, Span};
 use crate::token::{KEYWORDS, OPERATORS, Token};
 
@@ -16,9 +17,11 @@ use crate::token::{KEYWORDS, OPERATORS, Token};
 /// EOF. Block comments nest; line comments leave the line ending as whitespace.
 /// Whitespace includes space, tab, CR, LF, vertical tab, and form feed.
 ///
-/// Unsupported characters become individual [`Token::Invalid`] tokens. Invalid
-/// escapes and unterminated strings/comments are preserved, but are not yet
-/// reported as diagnostics. No grammar or delimiter matching is performed.
+/// Unsupported characters become individual [`Token::Invalid`] tokens. Errors
+/// are available through [`Lexed::diagnostics`], including unsupported escapes
+/// and unterminated strings/comments. Supported escapes are `\"`, `\\`, `\n`,
+/// `\r`, `\t`, and `\0`; their spelling is preserved, not decoded. No grammar or
+/// delimiter matching is performed.
 ///
 /// ```
 /// use phay_syntax::{lex, token::Token};
@@ -28,12 +31,19 @@ use crate::token::{KEYWORDS, OPERATORS, Token};
 /// assert_eq!(lexed.tokens()[2], Token::Identifier("Count".into()));
 /// let name = lexed.token_id(2).unwrap();
 /// assert_eq!(lexed.source().slice(name), Some("Count"));
+/// assert!(lexed.diagnostics().is_empty());
+///
+/// let malformed = lex("\"unfinished\ntype Next = Int");
+/// assert_eq!(malformed.diagnostics().len(), 1);
+/// // The line ending bounds the error; the next declaration is still tokenized.
+/// assert!(malformed.tokens().contains(&Token::Type));
 /// ```
 pub fn lex(text: impl Into<String>) -> Lexed {
     Scanner {
         source: Source::new(text),
         offset: 0,
         tokens: Vec::new(),
+        diagnostics: Vec::new(),
     }
     .scan()
 }
@@ -48,14 +58,17 @@ pub fn lex(text: impl Into<String>) -> Lexed {
 /// reordering. A later parser can consume this container with [`Self::into_parts`]
 /// and append node spans while retaining the original token IDs.
 ///
-/// Construct this container with [`lex`]. Lexical diagnostics are not implemented
-/// yet, so a result does not establish that the input is lexically valid.
+/// Construct this container with [`lex`]. Inspect [`Self::diagnostics`] before
+/// treating input as lexically valid. An empty diagnostic list does not establish
+/// grammatical or semantic validity.
 #[derive(Debug)]
 pub struct Lexed {
     /// Owns the immutable source and the span table indexed by token position.
     source: Source,
     /// Source-ordered tokens; the first table entries describe these occurrences.
     tokens: Vec<Token>,
+    /// Errors in scan order; their byte ranges do not allocate token IDs.
+    diagnostics: Vec<Diagnostic>,
 }
 
 impl Lexed {
@@ -67,6 +80,16 @@ impl Lexed {
     /// Returns the tokens in source order, including trivia and invalid input.
     pub fn tokens(&self) -> &[Token] {
         &self.tokens
+    }
+
+    /// Returns lexical errors in scan order, without discarding malformed tokens.
+    ///
+    /// Multiple unsupported escapes can be reported within one string. A dangling
+    /// backslash at a line ending or EOF produces only an unterminated-string
+    /// error, not a second escape error. An unterminated nested block comment
+    /// produces one error referring to its outermost opener.
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
     }
 
     /// Returns the token occurrence's ID, or `None` for an out-of-bounds index.
@@ -83,12 +106,14 @@ impl Lexed {
         self.tokens.get(id.index())
     }
 
-    /// Moves out the source/span table and token vector without cloning them.
+    /// Moves out the source/span table, token vector, and diagnostics without
+    /// cloning them.
     ///
     /// Keep tokens in their original order while token IDs are in use. New node
     /// spans may be allocated on the returned source without changing those IDs.
-    pub fn into_parts(self) -> (Source, Vec<Token>) {
-        (self.source, self.tokens)
+    /// Diagnostic spans continue to refer to the returned source.
+    pub fn into_parts(self) -> (Source, Vec<Token>, Vec<Diagnostic>) {
+        (self.source, self.tokens, self.diagnostics)
     }
 }
 
@@ -101,6 +126,8 @@ struct Scanner {
     offset: usize,
     /// Completed tokens, in the same order as their allocated spans.
     tokens: Vec<Token>,
+    /// Errors accumulated during scanning, independent of span-table allocation.
+    diagnostics: Vec<Diagnostic>,
 }
 
 impl Scanner {
@@ -123,6 +150,7 @@ impl Scanner {
         Lexed {
             source: self.source,
             tokens: self.tokens,
+            diagnostics: self.diagnostics,
         }
     }
 
@@ -163,6 +191,10 @@ impl Scanner {
 
         let start = self.offset;
         self.bump();
+        self.report(
+            DiagnosticKind::UnrecognizedCharacter { character: ch },
+            start,
+        );
         Token::Invalid(self.text_since(start).into())
     }
 
@@ -216,16 +248,25 @@ impl Scanner {
             match ch {
                 '"' => {
                     self.bump();
-                    break;
+                    return Token::StringLiteral(self.text_since(start).into());
                 }
                 '\r' | '\n' => break,
                 '\\' => {
+                    let escape_start = self.offset;
                     self.bump();
-                    // An escaped quote is content, not a terminator. Unknown
-                    // escapes also keep their spelling; validation comes later.
-                    // Physical line continuation is not part of string syntax.
-                    if self.peek().is_some_and(|ch| !matches!(ch, '\r' | '\n')) {
-                        self.bump();
+                    match self.peek() {
+                        // Let the enclosing string report the missing terminator
+                        // once; a second escape error would describe the same cause.
+                        None | Some('\r' | '\n') => break,
+                        Some(escaped) => {
+                            self.bump();
+                            if !matches!(escaped, '"' | '\\' | 'n' | 'r' | 't' | '0') {
+                                self.report(
+                                    DiagnosticKind::UnsupportedEscape { character: escaped },
+                                    escape_start,
+                                );
+                            }
+                        }
                     }
                 }
                 _ => {
@@ -233,6 +274,15 @@ impl Scanner {
                 }
             }
         }
+        self.report(
+            DiagnosticKind::UnterminatedString {
+                opening: Span {
+                    start,
+                    end: start + 1,
+                },
+            },
+            self.offset,
+        );
         Token::StringLiteral(self.text_since(start).into())
     }
 
@@ -265,7 +315,30 @@ impl Scanner {
                 self.bump();
             }
         }
+        if depth != 0 {
+            self.report(
+                DiagnosticKind::UnterminatedBlockComment {
+                    opening: Span {
+                        start,
+                        end: start + 2,
+                    },
+                },
+                self.offset,
+            );
+        }
         Token::Trivia(self.text_since(start).into())
+    }
+
+    /// Reports a range ending at the cursor, without allocating a CST identity.
+    /// `start` must be a character boundary no later than the cursor.
+    fn report(&mut self, kind: DiagnosticKind, start: usize) {
+        self.diagnostics.push(Diagnostic {
+            kind,
+            span: Span {
+                start,
+                end: self.offset,
+            },
+        });
     }
 
     /// Returns the unconsumed suffix at the cursor's character boundary.
@@ -299,6 +372,7 @@ fn is_whitespace(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{Lexed, lex};
+    use crate::diagnostic::{Diagnostic, DiagnosticKind};
     use crate::source::{Source, Span};
     use crate::token::{KEYWORDS, OPERATORS, Token};
 
@@ -339,6 +413,252 @@ mod tests {
         }
         assert_eq!(end, text.len());
         assert_eq!(reconstructed, text);
+        assert_diagnostic_spans(&lexed);
+    }
+
+    /// Checks diagnostic locations without allocating IDs or assuming token-sized
+    /// ranges: escapes can be inside a token and missing terminators are empty.
+    fn assert_diagnostic_spans(lexed: &Lexed) {
+        let text = lexed.source().text();
+        for diagnostic in lexed.diagnostics() {
+            assert!(text.get(diagnostic.span.range()).is_some());
+            match diagnostic.kind {
+                DiagnosticKind::UnterminatedString { opening } => {
+                    assert_eq!(text.get(opening.range()), Some("\""));
+                    assert_eq!(diagnostic.span.start, diagnostic.span.end);
+                }
+                DiagnosticKind::UnterminatedBlockComment { opening } => {
+                    assert_eq!(text.get(opening.range()), Some("/*"));
+                    assert_eq!(diagnostic.span.start, text.len());
+                    assert_eq!(diagnostic.span.end, text.len());
+                }
+                DiagnosticKind::UnrecognizedCharacter { character } => {
+                    assert_eq!(&text[diagnostic.span.range()], character.to_string());
+                }
+                DiagnosticKind::UnsupportedEscape { character } => {
+                    assert_eq!(&text[diagnostic.span.range()], format!("\\{character}"));
+                }
+            }
+        }
+    }
+
+    /// Verifies exact errors and that reporting never changes token/span alignment.
+    fn assert_diagnostics(text: &str, expected: &[Diagnostic]) -> Lexed {
+        let lexed = lex(text);
+        assert_eq!(lexed.diagnostics(), expected, "wrong errors for {text:?}");
+        assert_eq!(lexed.source().span_count(), lexed.tokens().len());
+        assert_diagnostic_spans(&lexed);
+        lexed
+    }
+
+    #[test]
+    fn valid_tokens_comments_and_supported_escapes_have_no_diagnostics() {
+        for (spelling, _) in OPERATORS.iter().chain(KEYWORDS) {
+            assert_diagnostics(spelling, &[]);
+        }
+        for text in [
+            "",
+            "type A = Int | (Bool & [123, 001.050])",
+            " \t\r\n\u{b}\u{c}",
+            r#""café 🦀 \" \\ \n \r \t \0""#,
+            "// @ \\q café\n/**/ /* \\q /* nested */ */",
+            "12e3 0x10 1_000",
+        ] {
+            assert_diagnostics(text, &[]);
+        }
+    }
+
+    #[test]
+    fn unrecognized_characters_report_exact_utf8_byte_spans_and_continue() {
+        let text = "@é🦀\u{a0}type";
+        let expected = [('@', 0, 1), ('é', 1, 3), ('🦀', 3, 7), ('\u{a0}', 7, 9)].map(
+            |(character, start, end)| Diagnostic {
+                kind: DiagnosticKind::UnrecognizedCharacter { character },
+                span: Span { start, end },
+            },
+        );
+        let lexed = assert_diagnostics(text, &expected);
+        assert_eq!(lexed.tokens().last(), Some(&Token::Type));
+        assert_eq!(lexed.token_id(4).unwrap().index(), 4);
+    }
+
+    #[test]
+    fn unsupported_escapes_report_each_complete_escape_without_splitting_the_string() {
+        let text = r#""é\🦀\q"type"#;
+        let lexed = assert_diagnostics(
+            text,
+            &[
+                Diagnostic {
+                    kind: DiagnosticKind::UnsupportedEscape { character: '🦀' },
+                    span: Span { start: 3, end: 8 },
+                },
+                Diagnostic {
+                    kind: DiagnosticKind::UnsupportedEscape { character: 'q' },
+                    span: Span { start: 8, end: 10 },
+                },
+            ],
+        );
+        assert_eq!(
+            lexed.tokens(),
+            &[Token::StringLiteral(r#""é\🦀\q""#.into()), Token::Type],
+        );
+        assert_eq!(lexed.token_id(1).unwrap().index(), 1);
+        assert_tokens(text, lexed.tokens());
+    }
+
+    #[test]
+    fn unicode_and_hex_escape_syntax_are_not_supported_yet() {
+        for (text, character) in [(r#""\u{1F980}""#, 'u'), (r#""\x41""#, 'x')] {
+            assert_diagnostics(
+                text,
+                &[Diagnostic {
+                    kind: DiagnosticKind::UnsupportedEscape { character },
+                    span: Span { start: 1, end: 3 },
+                }],
+            );
+        }
+    }
+
+    #[test]
+    fn unterminated_strings_at_eof_report_one_insertion_point_and_the_opener() {
+        let prefix = "type A = ";
+        for string in ["\"", "\"café", "\"abc\\"] {
+            let text = format!("{prefix}{string}");
+            let end = text.len();
+            let lexed = assert_diagnostics(
+                &text,
+                &[Diagnostic {
+                    kind: DiagnosticKind::UnterminatedString {
+                        opening: Span {
+                            start: prefix.len(),
+                            end: prefix.len() + 1,
+                        },
+                    },
+                    span: Span { start: end, end },
+                }],
+            );
+            assert_eq!(
+                lexed.tokens().last(),
+                Some(&Token::StringLiteral(string.into()))
+            );
+        }
+    }
+
+    #[test]
+    fn unterminated_strings_leave_each_kind_of_line_ending_and_the_next_declaration() {
+        for newline in ["\n", "\r", "\r\n"] {
+            for string in ["\"café", "\"abc\\"] {
+                let lexed = assert_diagnostics(
+                    &format!("{string}{newline}type"),
+                    &[Diagnostic {
+                        kind: DiagnosticKind::UnterminatedString {
+                            opening: Span { start: 0, end: 1 },
+                        },
+                        span: Span {
+                            start: string.len(),
+                            end: string.len(),
+                        },
+                    }],
+                );
+                assert_eq!(
+                    lexed.tokens(),
+                    &[
+                        Token::StringLiteral(string.into()),
+                        Token::Trivia(newline.into()),
+                        Token::Type,
+                    ],
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unsupported_escape_and_missing_quote_are_independent_errors() {
+        assert_diagnostics(
+            "\"\\q\\",
+            &[
+                Diagnostic {
+                    kind: DiagnosticKind::UnsupportedEscape { character: 'q' },
+                    span: Span { start: 1, end: 3 },
+                },
+                Diagnostic {
+                    kind: DiagnosticKind::UnterminatedString {
+                        opening: Span { start: 0, end: 1 },
+                    },
+                    span: Span { start: 4, end: 4 },
+                },
+            ],
+        );
+    }
+
+    #[test]
+    fn unterminated_nested_comments_report_once_at_eof_with_the_outermost_opener() {
+        let prefix = "type ";
+        for comment in ["/*", "/*/", "/* café", "/* outer /* inner */", "/* /* /*"] {
+            let text = format!("{prefix}{comment}");
+            let end = text.len();
+            let lexed = assert_diagnostics(
+                &text,
+                &[Diagnostic {
+                    kind: DiagnosticKind::UnterminatedBlockComment {
+                        opening: Span {
+                            start: prefix.len(),
+                            end: prefix.len() + 2,
+                        },
+                    },
+                    span: Span { start: end, end },
+                }],
+            );
+            assert_eq!(lexed.tokens().last(), Some(&Token::Trivia(comment.into())));
+            assert_tokens(&text, lexed.tokens());
+        }
+    }
+
+    #[test]
+    fn independent_errors_are_reported_in_scan_order_without_losing_later_tokens() {
+        let text = "@ \"\\q\"\n\"unfinished\r\ntype B = Bool";
+        let insertion = text.find('\r').unwrap();
+        let lexed = assert_diagnostics(
+            text,
+            &[
+                Diagnostic {
+                    kind: DiagnosticKind::UnrecognizedCharacter { character: '@' },
+                    span: Span { start: 0, end: 1 },
+                },
+                Diagnostic {
+                    kind: DiagnosticKind::UnsupportedEscape { character: 'q' },
+                    span: Span { start: 3, end: 5 },
+                },
+                Diagnostic {
+                    kind: DiagnosticKind::UnterminatedString {
+                        opening: Span { start: 7, end: 8 },
+                    },
+                    span: Span {
+                        start: insertion,
+                        end: insertion,
+                    },
+                },
+            ],
+        );
+        assert!(lexed.tokens().contains(&Token::Type));
+        assert_eq!(
+            lexed.tokens().last(),
+            Some(&Token::Identifier("Bool".into()))
+        );
+        assert_tokens(text, lexed.tokens());
+    }
+
+    #[test]
+    fn consuming_output_preserves_diagnostics_and_does_not_reserve_extra_ids() {
+        let lexed = lex("@");
+        let token_id = lexed.token_id(0).unwrap();
+        let expected = lexed.diagnostics().to_vec();
+        let (mut source, tokens, diagnostics) = lexed.into_parts();
+        assert_eq!(diagnostics, expected);
+        assert_eq!(tokens, [Token::Invalid("@".into())]);
+        assert_eq!(source.slice(token_id), Some("@"));
+        let node = source.alloc_span(Span { start: 0, end: 1 }).unwrap();
+        assert_eq!(node.index(), 1);
     }
 
     #[test]
@@ -572,6 +892,7 @@ mod tests {
                 Token::Trivia(" ".into()),
                 Token::StringLiteral("\"é\"".into()),
             ],
+            diagnostics: Vec::new(),
         };
 
         let mut reconstructed = String::new();
@@ -592,6 +913,7 @@ mod tests {
         let lexed = Lexed {
             source: Source::new(""),
             tokens: Vec::new(),
+            diagnostics: Vec::new(),
         };
         assert_eq!(lexed.source().text(), "");
         assert!(lexed.tokens().is_empty());
@@ -606,8 +928,10 @@ mod tests {
         let lexed = Lexed {
             source,
             tokens: vec![Token::Identifier("x".into())],
+            diagnostics: Vec::new(),
         };
-        let (mut source, tokens) = lexed.into_parts();
+        let (mut source, tokens, diagnostics) = lexed.into_parts();
+        assert!(diagnostics.is_empty());
         let node_id = source.alloc_span(Span { start: 0, end: 1 }).unwrap();
         assert_eq!(token_id.index(), 0);
         assert_eq!(node_id.index(), 1);
@@ -623,6 +947,7 @@ mod tests {
         let lexed = Lexed {
             source,
             tokens: vec![Token::Identifier("x".into())],
+            diagnostics: Vec::new(),
         };
         assert_eq!(lexed.source().slice(node_id), Some("x"));
         assert_eq!(lexed.token_id(1), None);

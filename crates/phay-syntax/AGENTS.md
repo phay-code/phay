@@ -1,12 +1,12 @@
 # phay-syntax
 
-The phay syntax front end. Lossless tokenization and source-span storage are
-implemented; lexical diagnostics and grammar parsing are not.
+The phay syntax front end. Lossless tokenization, source-span storage, and lexical
+diagnostics are implemented; delimiter grouping and grammar parsing are not.
 
 ## Module map
 
-The token and source modules are public. `lex` and `Lexed` are re-exported from
-the private lexer module; diagnostics remain a private placeholder.
+The token, source, and diagnostic modules are public. `lex` and `Lexed` are
+re-exported from the private lexer module.
 
 | Module | Responsibility |
 | --- | --- |
@@ -31,6 +31,12 @@ the private lexer module; diagnostics remain a private placeholder.
   not stable identities across reparses; foreign IDs are not detected.
 - Keep the first span-table entries aligned with the token vector. Future node
   allocations append after token spans; do not reorder tokens while IDs are used.
+- Keep diagnostic byte ranges outside the syntax span table so errors do not
+  consume token IDs. Preserve diagnostics when consuming `Lexed` into parts.
+- Report a dangling string escape only as an unterminated string, and report an
+  unterminated nested block comment once with its outermost opening delimiter.
+- Keep structured error data and short messages separate from terminal/editor
+  rendering. Escape control characters when displaying malformed input.
 - Follow the workspace rules for inline unit tests and module directories.
 - Keep implemented capabilities distinct from planned work in documentation.
 

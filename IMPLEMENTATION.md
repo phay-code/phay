@@ -9,12 +9,9 @@ test inventories, or historical benchmark logs.
 
 ## Syntax front end
 
-Add structured lexical diagnostics to `phay-syntax` for unrecognized characters,
-unsupported string escapes, unterminated strings, and unterminated block
-comments. Validate the supported escapes (`\"`, `\\`, `\n`, `\r`, `\t`, `\0`)
-without decoding or discarding their spelling. Scanning already preserves
-malformed input, but does not report these errors. Extend recovery assertions,
-delimiter-boundary tests, and generated-input losslessness checks.
+Extend delimiter-boundary tests and generated-input losslessness checks in
+`phay-syntax`. Diagnostics provide structured lexical errors and short messages,
+but no source excerpts, line/column conversion, or terminal/editor rendering.
 Delimiter grouping and recursive descent grammar parsers follow in later work.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 

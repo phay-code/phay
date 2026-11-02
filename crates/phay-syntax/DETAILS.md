@@ -1,7 +1,8 @@
 # Syntax front-end design
 
 `phay-syntax` implements lossless token scanning, static vocabulary tables, and
-source-span storage. Lexical diagnostics and parsing remain unimplemented. See the
+source-span storage, with structured lexical diagnostics. Parsing remains
+unimplemented. See the
 [implementation notes](../../IMPLEMENTATION.md) for unfinished work.
 
 ## Boundaries
@@ -19,7 +20,7 @@ parsing library. Planned recursive descent parsers will follow the same approach
 and keywords have dedicated variants. Identifiers, literals, trivia, and invalid
 input carry their original spelling as strings. Construction does not validate
 spelling: a recognizable malformed literal or comment keeps its category.
-Planned diagnostics will report errors separately without discarding that text.
+Diagnostics report errors separately without discarding that text.
 
 `token::OPERATORS` and `token::KEYWORDS` hold spelling-to-token entries outside
 the scanning implementation. Adding a fixed token requires an enum variant and
@@ -50,11 +51,35 @@ of a larger construct: `12e3` becomes an integer and an identifier.
 Strings retain their quotes and escape spellings. A backslash consumes the next
 character as string content, except for physical CR/LF line endings, preventing
 escaped quotes from ending the token. A string ends at a closing quote, a line
-ending, or EOF; line endings remain unconsumed even after a backslash. Escape
-validation is not implemented yet. Unterminated block comments consume through
-EOF. Other unrecognized input becomes one invalid token per Unicode scalar.
-These boundaries preserve source and progress without claiming lexical validity;
-structured diagnostics will be added separately.
+ending, or EOF; line endings remain unconsumed even after a backslash. Supported
+escapes are `\"`, `\\`, `\n`, `\r`, `\t`, and `\0`; checking them does not decode
+the literal. Unterminated block comments consume through EOF. Other unrecognized
+input becomes one invalid token per Unicode scalar.
+
+## Diagnostics and recovery
+
+`diagnostic::Diagnostic` stores a structured kind and primary byte span.
+Unrecognized-character spans cover one complete scalar, and unsupported-escape
+spans cover the backslash and following scalar inside the string token. An
+unterminated construct uses a zero-width primary span at the line ending or EOF
+and carries its opening-delimiter span for a related label. A nested block
+comment reports only once, referring to its outermost opener.
+
+The scanner records errors in scan order and always retains malformed source.
+Unsupported escapes do not end the string. A dangling backslash at a line ending
+or EOF reports only the missing closing quote, avoiding a duplicate escape error
+for the same omission. Earlier unsupported escapes remain independently useful
+errors even if the string also lacks a closing quote.
+
+Diagnostic spans are stored directly in the separate diagnostic vector, not
+allocated in the syntax span table: they describe positions and subranges, not
+syntax identities. Reporting errors therefore cannot disturb the correspondence
+between token indices and IDs. `Lexed::into_parts` transfers diagnostics along
+with source and tokens so a later parser can retain lexical errors.
+
+`Display` supplies a short message and escapes control characters. It does not
+render source snippets, line/column positions, or terminal/editor annotations.
+Those presentation concerns are separate from scanning and recovery.
 
 ## Source preservation
 

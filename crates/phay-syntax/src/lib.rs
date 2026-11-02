@@ -1,15 +1,16 @@
 //! Lossless tokenization for the phay language.
 //!
 //! [`lex`] recognizes symbols, keywords, identifiers, strings, numbers, and trivia
-//! while preserving every source byte. [`Lexed`] exposes tokens and source spans;
+//! while preserving every source byte. [`Lexed`] exposes tokens, spans, and errors;
 //! [`source`] stores locations separately from tokens and future tree nodes.
 //! [`token`] defines the vocabulary tables outside the scanning implementation.
 //!
-//! Malformed input is preserved, but lexical diagnostics are not implemented yet.
-//! Delimiter grouping and grammar parsing are also unimplemented. This crate does
-//! not perform name resolution, type checking, or semantic validation.
+//! [`diagnostic`] provides structured lexical errors and short messages without
+//! terminal or editor rendering. Malformed input is preserved during recovery.
+//! Delimiter grouping and grammar parsing are unimplemented. This crate does not
+//! perform name resolution, type checking, or semantic validation.
 
-mod diagnostic;
+pub mod diagnostic;
 mod lexer;
 pub mod source;
 pub mod token;
