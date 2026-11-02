@@ -1,7 +1,14 @@
 # phay-syntax
 
-The syntax front end for phay. This crate is currently a scaffold: it has no
-tokenization or parsing API yet.
+The syntax front end for phay. The crate defines a token enum and static keyword
+and operator tables in `phay_syntax::token`. Tokenization and parsing are not
+implemented yet.
+
+Tokens distinguish fixed symbols and keywords from identifiers, literals,
+trivia, and invalid input. String payloads retain exact source spelling rather
+than decoded or numeric values. Vocabulary tables live outside the lexer;
+operators are ordered longest-first and keywords alphabetically, with unit tests
+enforcing those conventions.
 
 The planned front end uses a hand-written tokenizer and recursive descent
 parsers. It will preserve all source text, including whitespace, comments, and

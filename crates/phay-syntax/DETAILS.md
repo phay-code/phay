@@ -1,8 +1,8 @@
 # Syntax front-end design
 
-`phay-syntax` currently contains only a crate and module scaffold. The design
-below describes the intended boundaries, not implemented capabilities. See
-the [implementation notes](../../IMPLEMENTATION.md) for unfinished work.
+`phay-syntax` defines tokens and static vocabulary tables. Scanning, source-span
+storage, diagnostics, and parsing remain unimplemented. See the
+[implementation notes](../../IMPLEMENTATION.md) for unfinished work.
 
 ## Boundaries
 
@@ -11,9 +11,23 @@ types, or performing semantic validation. It will remain independent of
 `phay-typing`; a later compiler crate will consume both libraries.
 
 The tokenizer and recursive descent parsers will be hand-written and specific
-to phay, rather than a configurable parsing library. Static keyword and
-operator tables will live outside the scanning implementation so vocabulary
-changes do not require changes to scanning control flow.
+to phay, rather than a configurable parsing library.
+
+## Token vocabulary
+
+`token::Token` represents a token without its source location. Fixed symbols
+and keywords have dedicated variants. Identifiers, literals, trivia, and invalid
+input carry their original spelling as strings. Construction does not validate
+spelling: a recognizable malformed literal or comment can keep its category
+while a separate diagnostic reports the error.
+
+`token::OPERATORS` and `token::KEYWORDS` hold spelling-to-token entries outside
+the scanning implementation. Adding a fixed token requires an enum variant and
+a table entry, not a change to scanning control flow. The operator table is
+longest-first so the planned scanner can take the first match without sorting
+at runtime. Keyword lookup will follow scanning of a complete identifier.
+Unit tests enforce table ordering, unique spellings and variants, and separation
+of operator and keyword categories.
 
 ## Source preservation
 

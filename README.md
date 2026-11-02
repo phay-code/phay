@@ -12,8 +12,8 @@ boundary representation (BREP) kernel, but the language is intended for
 general-purpose use.
 
 The workspace contains [phay-typing](crates/phay-typing/README.md), the generic
-type-system library, and [phay-syntax](crates/phay-syntax/README.md), a scaffold
-for the language's syntax front end. See the
+type-system library, and [phay-syntax](crates/phay-syntax/README.md), the language's
+syntax front end with token definitions but no tokenizer or parser yet. See the
 [implementation notes](IMPLEMENTATION.md) for planned work and open
 investigations.
 

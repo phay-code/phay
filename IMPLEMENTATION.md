@@ -9,11 +9,11 @@ test inventories, or historical benchmark logs.
 
 ## Syntax front end
 
-`phay-syntax` currently contains only a module scaffold. Implement the lossless
-tokenizer next: token definitions and static vocabulary tables, a source-span
-side table, structured diagnostics, and hand-written scanning with lexical
-recovery. Delimiter grouping and recursive descent grammar parsers follow in
-later work. See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
+`phay-syntax` defines tokens and static vocabulary tables. Next add source
+ownership, CST identities, and a source-span side table. Hand-written scanning
+and structured lexical diagnostics follow, with losslessness and recovery tests.
+Delimiter grouping and recursive descent grammar parsers follow in later work.
+See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 
 ## Planned typing work
 
