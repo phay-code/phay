@@ -64,6 +64,18 @@ pub fn arb_bindings() -> impl Strategy<Value = Vec<(Variable, Type)>> {
     prop::collection::vec((arb_variable(), arb_operand()), 0..=4)
 }
 
+/// Solver inputs use depth-one operands (at most five occurrences each).
+/// Repeated variables can still induce recursive output equations. Keep general
+/// random search smaller than the deliberately constructed satisfiable cases.
+pub fn arb_solver_operand() -> BoxedStrategy<Type> {
+    finite_type(1)
+}
+
+/// Zero to three jointly interpreted inequalities, not prefiltered for success.
+pub fn arb_constraints() -> impl Strategy<Value = Vec<(Type, Type)>> {
+    prop::collection::vec((arb_solver_operand(), arb_solver_operand()), 0..=3)
+}
+
 /// Every root is visited in each property case, rather than hoping a randomly
 /// selected root covers it. The supplied operands occupy constructor components
 /// and field values. Include both record defaults and both variable classes.
@@ -241,6 +253,35 @@ mod tests {
                 if step % 3 == 0 {
                     tree.complicate();
                     assert_valid(&tree.current());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn constraint_bounds_survive_shrinking_and_backtracking() {
+        let check = |inputs: Vec<(Type, Type)>| {
+            assert!(inputs.len() <= 3);
+            for (a, b) in inputs {
+                for ty in [a, b] {
+                    assert_valid(&ty);
+                    assert!(ty.depth() <= 1);
+                    assert!(ty.node_count() <= 5);
+                }
+            }
+        };
+        let mut runner = TestRunner::deterministic();
+        for _ in 0..32 {
+            let mut tree = arb_constraints().new_tree(&mut runner).unwrap();
+            for step in 0..128 {
+                check(tree.current());
+                if !tree.simplify() {
+                    break;
+                }
+                check(tree.current());
+                if step % 3 == 0 {
+                    tree.complicate();
+                    check(tree.current());
                 }
             }
         }

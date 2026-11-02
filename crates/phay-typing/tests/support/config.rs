@@ -6,7 +6,7 @@
 use phay_typing::types::{
     DefSource, TypeBasic, TypeConfig, TypeContext, TypeDefId, TypeVar, VarSource,
 };
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -136,7 +136,7 @@ impl fmt::Display for Label {
 #[derive(Clone, Debug, Default)]
 pub struct SourceCounts {
     variables: Rc<RefCell<Vec<Variable>>>,
-    definitions: Rc<Cell<u64>>,
+    definitions: Rc<RefCell<Vec<Definition>>>,
 }
 
 impl SourceCounts {
@@ -156,7 +156,17 @@ impl SourceCounts {
     }
 
     pub fn definitions(&self) -> u64 {
-        self.definitions.get()
+        self.definitions
+            .borrow()
+            .len()
+            .try_into()
+            .expect("test definition IDs exhausted")
+    }
+
+    /// Actual identifiers returned by the consumer source. Tests can inspect
+    /// generated definitions through `definition` without guessing their names.
+    pub fn issued_definitions(&self) -> Vec<Definition> {
+        self.definitions.borrow().clone()
     }
 }
 
@@ -177,16 +187,20 @@ impl VarSource for Variables {
     }
 }
 
-pub struct Definitions(Rc<Cell<u64>>);
+pub struct Definitions(Rc<RefCell<Vec<Definition>>>);
 
 impl DefSource for Definitions {
     type DefId = Definition;
 
     fn fresh(&mut self) -> Definition {
-        let id = self.0.get();
-        self.0
-            .set(id.checked_add(1).expect("test definition IDs exhausted"));
-        Definition::Generated(id)
+        let mut issued = self.0.borrow_mut();
+        let id = issued
+            .len()
+            .try_into()
+            .expect("test definition IDs exhausted");
+        let definition = Definition::Generated(id);
+        issued.push(definition.clone());
+        definition
     }
 }
 
@@ -297,6 +311,7 @@ mod tests {
         let second = ctx.fresh_def_id();
         assert_ne!(first, second);
         assert_ne!(first, Definition::Named(0));
+        assert_eq!(counts.issued_definitions(), vec![first, second]);
         assert_eq!((counts.variables(), counts.definitions()), (2, 2));
     }
 

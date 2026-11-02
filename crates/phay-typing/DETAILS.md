@@ -298,10 +298,11 @@ Inline unit tests can inspect implementation invariants. The separate
 `tests/public_api.rs` integration target instead compiles against the public
 library, enforcing the same access restrictions as a consumer. Its owned syntax
 and configurations do not reuse production test helpers or expose private
-storage. Behavioral laws and syntax-backed replacement checks run through public
-comparison APIs, not an independent subtype implementation. The
-[test guide](tests/README.md) distinguishes implemented properties from planned
-independent/exhaustive models; constructor lowering alone is not a semantic oracle.
+storage. Behavioral laws, syntax-backed replacement checks, and solution
+soundness checks use public comparison APIs, not an independent subtype
+implementation. The [test guide](tests/README.md) distinguishes implemented
+properties from planned independent/exhaustive models; constructor lowering
+alone is not a semantic oracle.
 
 ## References
 

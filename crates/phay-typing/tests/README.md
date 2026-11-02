@@ -16,11 +16,12 @@ Normal `cargo test` and the workspace CI commands include this target.
 
 ## Current scope
 
-The target exercises finite public subtyping, substitution, generics, variable
+The target exercises public subtyping, solving, substitution, generics, variable
 queries, and simplification, as well as its own configurations and generators.
-It does **not yet** provide end-to-end solving properties, recursive generators,
-stateful workflows, or independent composite-type models. Constructor-dispatch
-checks still test only the adapter, not semantic correctness.
+Generated inputs are finite; hand-built equations also exercise recursive solver
+outputs. Recursive input generators, broader stateful workflows, and independent
+composite-type models remain planned. Constructor-dispatch checks still test
+only the adapter, not semantic correctness.
 
 Behavioral groups:
 
@@ -39,6 +40,14 @@ Behavioral groups:
 - `cases/simplification.rs`: equivalence under shared variable assignments,
   retained dependencies, selected reductions/nonreductions, and unchanged finite
   definitions. Neither canonical handles nor one-pass idempotence are required.
+- `cases/solving.rs`: returned-family soundness, sampled parameter assignments,
+  independently rewritten syntax witnesses for every constructor, shared bounds
+  and contradictions, protection, polling, cursor independence, postprocessing,
+  and generated-definition lifetime. Known witnesses require a result; arbitrary
+  inputs check returned results without claiming completeness. Fully protected
+  queries cross-check existence against public subtyping. Direct and one-step
+  polling must both retain two constructed product witnesses; family membership
+  is cross-checked with another public solve, not an independent oracle.
 
 Extremes, generalization round trips, explicit argument replacement, and
 simplification visit every constructor root in each generated case. Substitution
@@ -50,17 +59,18 @@ meaning through public library APIs, so shared bugs can escape them.
 Support modules:
 
 - `support/config.rs`: consumer identities, basic-type semantics, and observable
-  name sources, including the actual variables they return. The bit-set family
-  supports empty, overlapping, and contained basic types. The separate
-  Number/Integer/Text hierarchy satisfies the public
-  containment helper's stronger requirements. Neither family is phay's language.
+  name sources, including the variables and definition identifiers they return.
+  The bit-set family supports empty, overlapping, and contained basic types.
+  The separate Number/Integer/Text hierarchy satisfies the public containment
+  helper's stronger requirements. Neither family is phay's language.
 - `support/syntax.rs`: owned finite syntax lowered using public constructors.
   The basic family is configurable. Syntax traversal does not inspect library
   storage or decide subtype relationships. Simultaneous syntax replacement
   supplies expected input trees without using library substitution.
 - `support/strategies.rs`: every finite syntax variant, with mixed nesting,
   both variable classifications, explicit compound-root strategies, smaller
-  operands, binding sequences, and deterministic constructor cases.
+  operands, binding sequences, bounded constraint sets, and deterministic
+  constructor cases.
 - `support/checks.rs`: public equivalence assertions and per-group failure
   persistence, preserving environment-controlled case counts and seeds.
 
@@ -76,10 +86,17 @@ each). The properties can build larger expressions from those operands,
 especially through substitution. These bounds are input-generation limits,
 not claims about library allocation or semantic search complexity.
 
-Reference/recursive generators, constraint strategies, independent composite
-models, and stateful workflows are planned. The finite generator and the two
-hand-built finite-reference patterns do not stand in for those features. Bounded
-labels and basic families do not establish coverage of arbitrary configurations.
+Arbitrary constraint sets have zero to three inequalities with depth-one operands
+(at most five occurrences per side). Constructor-root witness cases wrap such
+operands and use depth-one replacements in a disjoint protected namespace;
+shrinking preserves the witness construction. Shared-interval and fully protected
+queries use depth-two operands. Solver tests sample bottom, top, and heterogeneous
+parameter choices, not every member of a family.
+
+Reference/recursive input generators, independent composite models, and broader
+stateful workflows are planned. Hand-built reference and recursive-output cases
+do not replace those features. Bounded labels and basic families do not establish
+coverage of arbitrary configurations.
 
 ## Public API coverage matrix
 
@@ -101,7 +118,7 @@ Expectation kinds:
 | Public API | Group and behavior | Expectations | Current status |
 | --- | --- | --- | --- |
 | `TypeConfig`, `TypeVar::is_free`, `TypeDefId` | Configuration: compile with equality-only identities, independent free/bound status, and colliding diagnostic names | Contract | Harness configurations compile; classification and label fixtures checked |
-| `VarSource::fresh`, `DefSource::fresh` | Configuration/definitions: unique generated namespaces and observable consumer callbacks | Contract | Harness source checks; behavioral fresh-instance checks; generated-definition workflows planned |
+| `VarSource::fresh`, `DefSource::fresh` | Configuration/definitions: unique generated namespaces and observable consumer callbacks | Contract | Harness source checks; behavioral fresh-instance, solver parameter, and generated-definition checks |
 | `TypeBasic::conjunction_is_empty` | Configuration/subtyping: exact consumer semantics, including overlaps and empty basics | Model, exhaustive | Harness predicate checked against direct membership |
 | `TypeBasic::{is_subtype_of, overlaps}` | Configuration/subtyping: default pairwise queries agree with the consumer model | Model, exhaustive | Behavioral bit-set properties; exhaustive API checks planned |
 | `TypeBasic::containment_conjunction_is_empty` | Configuration/subtyping: hierarchical configuration, without applying the helper to partial overlaps or finite covers | Model, exhaustive | Harness hierarchy checked over every positive/negative subset |
@@ -115,10 +132,10 @@ Expectation kinds:
 | `Substitution::{new, default, bind, bindings}`, `TypeContext::{substitute, compose}` | Substitution: simultaneous replacement, rebinding, unmapped variables, composition, every constructor and reference argument | Contract/law, model | Behavioral syntax-backed substitution, composition, shared-variable and finite-argument checks; recursive references planned |
 | `Polytype::{quantified, clone}`, `TypeContext::{generalize, instantiate, instantiate_at}` | Generics: keep-free selection, argument order, fresh instances, round trips, incorrect arity | Contract/law, cross-check | Behavioral finite properties and arity error; recursive/reference workflows planned |
 | `TypeContext::{define, definition, reference}` | Definitions: declared dependencies, arguments, aliases, guarded recursion, redefinition between completed queries, reached invalid references | Contract/law, cross-check | Behavioral finite argument/body-preservation cases; broader definition/error/recursive workflows planned |
-| `Constraint` fields, `TypeContext::tally` | Solving: shared constraints, protection, empty/contradictory/known-satisfiable inputs, lazy construction | Contract/law, cross-check, model | Planned |
-| `Tally::{next, poll_next}` | Solving: sound results, bounded-domain coverage, suspension, exhaustion, independent cursors, early drop | Contract/law, cross-check, model, exhaustive | Planned |
-| `TallySolution::{substitution, parameters, into_parts}` | Solving: usable family parameters, binding domains, generated definitions and lifetime after cursor drop | Contract/law, cross-check | Planned |
-| `TallySolution::{simplify_replacements, cleanup_parameters}` | Solving/simplification: unchanged families and definitions, retained binding domains, irrelevant parameters | Contract/law, cross-check, exhaustive for specified fragments | Planned |
+| `Constraint` fields, `TypeContext::tally` | Solving: shared constraints, protection, empty/contradictory/known-satisfiable inputs, lazy construction | Contract/law, cross-check, model | Behavioral bounded random inputs, syntax witnesses, intervals, constructor conflicts, free/bound/generated protection, lazy source observations |
+| `Tally::{next, poll_next}` | Solving: sound results, bounded-domain coverage, suspension, exhaustion, independent cursors, early drop | Contract/law, cross-check, model, exhaustive | Behavioral soundness, suspension/resumption, sticky exhaustion, owned inputs, interleaved cursors, early drop; independent/exhaustive coverage planned |
+| `TallySolution::{substitution, parameters, into_parts}` | Solving: usable family parameters, binding domains, generated definitions and lifetime after cursor drop | Contract/law, cross-check | Behavioral sampled instantiation, metadata, solved-substitution stability, pair/record recursive outputs and lifetime after result/cursor drop |
+| `TallySolution::{simplify_replacements, cleanup_parameters}` | Solving/simplification: unchanged families and definitions, retained binding domains, irrelevant parameters | Contract/law, cross-check, exhaustive for specified fragments | Behavioral equivalence, binding domain/order, parameter filtering/order, both processing orders, unchanged generated bodies, early-result processing; exhaustive family coverage planned |
 | `TypeContext::simplify` | Simplification: equivalent output, retained dependencies, unchanged definitions, no canonical-handle requirement | Contract/law, cross-check, model | Behavioral finite preservation, repeated calls, reductions/nonreductions, finite definitions; recursive cases/models planned |
 | `TypeContext::{record_project, record_update, record_delete, record_concat}` | Records: concrete field behavior, error cases, exact projection where promised, conservative transformation results | Contract/law, model | Planned |
 | `RecordOperationError::{NotRecord, fmt, source}` | Records/presentation: public error matching and standard error/display behavior | Contract | Planned |
@@ -151,3 +168,11 @@ failure, never silently treated as a negative semantic answer. Mixing contexts
 and invalid recursive graphs are unsupported inputs, not expected rejection
 tests. Error tests must account for documented short-circuiting of unused
 references.
+
+Solver cursors have per-query limits of 65,536 continuation steps and 256 returned
+families; one-step polling has a 65,536-call limit. Exceeding a limit fails the
+test. These are test search budgets, not exhaustive semantic domains or timeouts:
+individual type operations and ready-solution construction remain unpreempted.
+Known-witness constructor cases request only the first family. Draining arbitrary
+small queries checks every returned family, not coverage of every possible input
+solution; independent bounded coverage checks are separate planned work.

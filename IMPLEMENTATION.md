@@ -45,8 +45,8 @@ substitution, and keep simplification optional.
 
 Complete the external behavioral suite using the API assignments and explicit
 coverage gaps in [the test guide](crates/phay-typing/tests/README.md). Add
-end-to-end solving properties, then independent/exhaustive composite models,
-recursive generators, stateful workflows, and mutation/fuzzing campaigns.
+independent/exhaustive composite models, recursive input generators, broader
+stateful workflows, and mutation/fuzzing campaigns.
 Keep existing internal regressions and distinguish cross-checks from independent
 expectations and bounded coverage from unrestricted completeness.
 

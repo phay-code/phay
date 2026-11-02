@@ -2,5 +2,6 @@
 
 mod generics;
 mod simplification;
+mod solving;
 mod substitution;
 mod subtyping;
