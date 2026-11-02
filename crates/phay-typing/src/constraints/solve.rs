@@ -219,7 +219,7 @@ mod tests {
     use crate::constraints::saturate::Saturator;
     use crate::constraints::{Constraint, VariableRegistry};
     use crate::testing::{Basic, Name, Var};
-    use crate::types::{ArrowAtom, BasicAtom, DefSource, ProductAtom, VarSource};
+    use crate::types::{ArrowAtom, BasicAtom, DefSource, ProductAtom, RecordAtom, VarSource};
     use std::cell::Cell;
     use std::collections::HashSet;
     use std::rc::Rc;
@@ -257,6 +257,7 @@ mod tests {
     struct Cfg;
 
     impl TypeConfig for Cfg {
+        type Label = &'static str;
         type Var = Var;
         type Basic = Basic;
         type DefId = Name;
@@ -351,6 +352,18 @@ mod tests {
                         pending.extend(args);
                     }
                     ArrowAtom::Var(_) => {}
+                }
+            }
+            for atom in atoms(&context.records, ty.records) {
+                match atom {
+                    RecordAtom::Record(record) => {
+                        pending.extend(record.fields.into_iter().map(|(_, field)| field.value_type))
+                    }
+                    RecordAtom::Ref(name, args) => {
+                        refs.push(name);
+                        pending.extend(args);
+                    }
+                    RecordAtom::Var(_) => {}
                 }
             }
             for name in refs {
@@ -467,6 +480,34 @@ mod tests {
     }
 
     #[test]
+    fn record_equation_dependencies_are_closed_structurally() {
+        use crate::types::{FieldType, RecordOpenness};
+        let (mut ctx, sources) = context();
+        let alpha = ctx.var(Var::Free(0));
+        let beta = ctx.var(Var::Free(1));
+        let outside = ctx.var(Var::Bound(7));
+        let body = ctx.record(
+            [
+                ("next", FieldType::optional(alpha)),
+                ("value", FieldType::required(beta)),
+            ],
+            RecordOpenness::Closed,
+        );
+        let equations = [e(Var::Free(0), body), e(Var::Free(1), outside)];
+        let solution = solve(&mut ctx, &equations);
+        let result = value(&mut ctx, &solution, Var::Free(0));
+        let (def, args) = ref_parts(&ctx, result);
+        assert_eq!(args, vec![outside]);
+        let (params, closed) = ctx.definition(&def).unwrap();
+        assert_eq!(params, vec![Var::Bound(7)]);
+        assert_eq!(ctx.all_vars(&closed), vec![Var::Bound(7)]);
+        let expected = ctx.substitute(&solution, &body);
+        assert_eq!(ctx.unfold_references(&result), expected);
+        assert_eq!(sources.variables.get(), 0);
+        assert_eq!(sources.definitions.get(), 1);
+    }
+
+    #[test]
     fn acyclic_diamond_preserves_outside_variables_and_reuses_closed_lazy_types() {
         let (mut context, sources) = context();
         let b = context.var(Var::Free(1));
@@ -494,13 +535,15 @@ mod tests {
             context.basics.node_count(),
             context.products.node_count(),
             context.arrows.node_count(),
+            context.records.node_count(),
         );
         let solution = solve(&mut context, &[e(Var::Free(0), large)]);
         assert_eq!(
             (
                 context.basics.node_count(),
                 context.products.node_count(),
-                context.arrows.node_count()
+                context.arrows.node_count(),
+                context.records.node_count()
             ),
             before
         );

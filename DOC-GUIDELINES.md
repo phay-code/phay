@@ -102,6 +102,24 @@ limitations, and useful ongoing investigations belong in
 Crate-level `AGENTS.md` files should provide navigation and actionable
 maintenance guidance, not duplicate architecture explanations or the roadmap.
 
+## Document the current state proportionally
+
+Write documentation as if the current design had always been present, not as
+a record of the changes that introduced it. Integrate features into the
+relevant descriptions instead of appending support summaries or change-focused
+sections. Development history belongs in source control, not capability docs.
+
+Give analogous features comparable space and detail. For example, records
+should not dominate an introduction that also covers pairs and functions merely
+because records were added most recently. More coverage is justified by greater
+importance to the component's purpose or genuinely greater complexity, not
+recency. Do not pad other features' documentation to manufacture balance.
+Keep specialized contracts and invariants at the appropriate documentation layer.
+
+Review the resulting document as a whole, not just the added lines: would its
+organization and emphasis make sense to someone who knows none of the change
+history?
+
 ## Cite public sources
 
 Cite papers and articles through authoritative public URLs or DOIs. Identify
@@ -235,6 +253,8 @@ Before completing documentation, check:
 7. Could implementation details move out of public docs without making usage
    less clear? Do private docs keep local contracts beside the relevant code?
 8. Are related documentation and code still consistent?
+9. Does the complete document describe the current state with space and detail
+   proportional to each feature's importance and complexity, rather than recency?
 
 Documentation correctness is part of every change. Describe current behavior
 and clearly identified planned work, not obsolete names or designs. Update

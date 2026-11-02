@@ -6,9 +6,9 @@ checker or phay's language-level types.
 
 Types describe sets of possible values. A type `A` is a subtype of `B` when
 every value in `A` also belongs to `B`. You can describe basic values, pairs,
-functions, type variables, and parameterized recursive types, then combine them
-with union (either type), intersection (both types), and complement (values
-outside a type).
+functions, records, type variables, and parameterized recursive types. Combine
+them with union (either type), intersection (both types), and complement
+(values outside a type).
 
 ## Capabilities
 
@@ -24,6 +24,10 @@ outside a type).
   belong to the outermost type; this is rank-1 polymorphism.
 - **Simplify results:** optionally reduce type representations and remove
   irrelevant parameters from tally solutions without changing their meaning.
+- **Use record fields:** project possible values and absence separately, or
+  describe immutable update, deletion, and right-biased concatenation with
+  conservative result types. See `TypeContext::record_project` Rustdoc for
+  precision limits.
 
 ## Configuration
 
@@ -33,6 +37,8 @@ Implement [`TypeConfig`](src/types.rs) to supply:
   excluded basic types is empty (`TypeBasic::conjunction_is_empty`). Basic
   types may contain or partially overlap one another.
 - Variable and definition identities (`TypeVar` and `TypeDefId`).
+- Compile-time record labels (`TypeConfig::Label`), with cloning, equality,
+  and diagnostic formatting. Labels are field identities, not value types.
 - Sources of fresh variables and generated definition identifiers (`VarSource`
   and `DefSource`). Keep generated names distinct from consumer-chosen names.
 
@@ -75,10 +81,10 @@ other variables explicitly as arguments.
 
 Recursive checks require finitely many distinct component types after
 unfolding and argument substitution (*regularity*), and every recursive cycle
-must pass through a pair or function (*contractivity*). The crate does not
-validate these properties. Constraint solving also requires a finite reachable
-instantiated component graph. See the `is_subtype` and `Tally` Rustdoc for the
-precise input contracts.
+must pass through a pair component, function component, or record field value
+(*contractivity*). The crate does not validate these properties. Constraint
+solving also requires a finite reachable instantiated component graph. See the
+`is_subtype` and `Tally` Rustdoc for the precise input contracts.
 
 Semantic operations can be expensive. Tallying supports incremental polling,
 but its allowance is not a wall-clock timeout and does not interrupt every

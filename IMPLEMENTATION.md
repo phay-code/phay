@@ -9,12 +9,12 @@ test inventories, or historical benchmark logs.
 
 ## Planned work
 
-1. Add records according to [Typing Records, Maps, and Structs](https://doi.org/10.1145/3607838),
-   covering both struct-like and map-like uses. Defer row polymorphism.
-2. Add row polymorphism later. Consider Castagna and Peyrot's *Polymorphic
-  Records for Dynamic Languages* (2025), Laurent et al.'s *Revisiting Row
-  Polymorphism for Set-Theoretic Types* (2026), and any relevant literature
-  available then. The design is not yet selected.
+1. Add row polymorphism later. Consider Castagna and Peyrot's *Polymorphic
+   Records for Dynamic Languages* (2025), Laurent et al.'s *Revisiting Row
+   Polymorphism for Set-Theoretic Types* (2026), and any relevant literature
+   available then. The design is not yet selected.
+
+Computed keys, key-type partitions, typed defaults, and mutation remain deferred.
 
 ### Solution postprocessing
 

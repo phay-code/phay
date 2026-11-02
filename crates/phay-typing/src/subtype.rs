@@ -19,7 +19,7 @@
 //!
 //! Checks support recursive definitions as well as finite types. Recursive
 //! inputs must have finitely many distinct component types (**regularity**),
-//! and every recursive cycle must pass through a pair or function
+//! and every recursive cycle must pass through a pair, function, or record field
 //! (**contractivity**). These properties are the caller's responsibility, not
 //! validated automatically.
 //!
@@ -100,8 +100,10 @@
 use crate::bdd::{Bdd, BddPath};
 use crate::constraints::poll_subtype_of_conjunction_instance;
 use crate::poly::Substitution;
+use crate::records::RecordComponents;
 use crate::types::{
-    ArrowAtom, BasicAtom, Dnfs, ProductAtom, TypeBasic, TypeConfig, TypeContext, VarSource,
+    ArrowAtom, BasicAtom, Dnfs, FieldType, ProductAtom, Record, RecordAtom, TypeBasic, TypeConfig,
+    TypeContext, VarSource,
 };
 use std::collections::HashMap;
 use std::task::Poll;
@@ -219,7 +221,7 @@ type NegativeElimination<C, V> = (PreparedSingleNormalForm<C, V>, Vec<(V, V)>);
 /// call through constructor components; alias unfolding is not a guard. Pop the
 /// assumption on every normal return, including Pending, before visiting siblings.
 struct ClauseAssumption {
-    /// Exact original conjunction, with bottom outside its product/arrow kind.
+    /// Exact original conjunction, with bottom outside its constructor kind.
     clause: Dnfs,
     /// Ordered conjuncts intersecting to `clause`: kind restriction, positive
     /// constructors, negative constructors, positive variables, negative variables.
@@ -231,11 +233,12 @@ struct ClauseAssumption {
 }
 
 /// Selects the constructor universe and ancestor stack. Kind-local assumptions
-/// must never close clauses from the other stack, even if handles coincide.
+/// must never close clauses from other stacks, even if handles coincide.
 #[derive(Clone, Copy)]
 enum ClauseKind {
     Product,
     Arrow,
+    Record,
 }
 
 /// Selects one of the two required Step 5 arrow obligations (Lemma 3.14).
@@ -272,6 +275,9 @@ pub(crate) struct Query<T: TypeConfig> {
     /// Test instrumentation for exploration cutoffs, not semantic failures.
     #[cfg(test)]
     depth_cutoffs: usize,
+    /// Test-only count of visited partial record partitions, not all possible leaves.
+    #[cfg(test)]
+    record_partitions: usize,
     /// Optional diagnostic depth guard, separate from the Pending cutoff.
     /// After the exploration-cutoff test, depth >= limit panics; admitted calls
     /// print their unfolded trees.
@@ -281,6 +287,8 @@ pub(crate) struct Query<T: TypeConfig> {
     products: Vec<ClauseAssumption>,
     /// Active arrow ancestors, scoped across both Step 5 branches of each clause.
     arrows: Vec<ClauseAssumption>,
+    /// Active original signed record clauses, before outer-variable erasure.
+    records: Vec<ClauseAssumption>,
     /// Completed instance-containment results keyed by ordered original
     /// (current, ancestor) handles before freshening. Both true and false are
     /// independent of ancestor assumptions. Pending must never enter this map.
@@ -308,9 +316,12 @@ impl<T: TypeConfig> Query<T> {
             matching_steps: usize::MAX,
             #[cfg(test)]
             depth_cutoffs: 0,
+            #[cfg(test)]
+            record_partitions: 0,
             depth_limit: emptiness_depth_limit(),
             products: Vec::new(),
             arrows: Vec::new(),
+            records: Vec::new(),
             containment: HashMap::new(),
             #[cfg(test)]
             use_memo: true,
@@ -339,6 +350,12 @@ impl<T: TypeConfig> Query<T> {
         self.assumes_empty(context, clause, ClauseKind::Arrow)
     }
 
+    /// Matches original record clauses only after descent through a field value.
+    /// Alias unfolding, variable erasure, and partition steps are not guards.
+    fn assumes_record_empty(&mut self, context: &mut TypeContext<T>, clause: &Dnfs) -> bool {
+        self.assumes_empty(context, clause, ClauseKind::Record)
+    }
+
     /// Tests exact repetition or containment in a substitution instance of an ancestor.
     ///
     /// `clause` must be the complete original conjunction restricted to `kind`.
@@ -364,6 +381,7 @@ impl<T: TypeConfig> Query<T> {
         let ancestors = match kind {
             ClauseKind::Product => &self.products,
             ClauseKind::Arrow => &self.arrows,
+            ClauseKind::Record => &self.records,
         };
         let guarded = |entry: &&ClauseAssumption| entry.depth < self.depth;
         if ancestors
@@ -424,14 +442,16 @@ impl<T: TypeConfig> TypeContext<T> {
     ///
     /// Both operands must belong to this context. References are interpreted
     /// using their current definitions, which must not change during the call.
-    /// For types with finite unfolding, the check is sound and complete: it
-    /// returns `true` exactly when the subtype relationship holds.
+    /// For supported types with finite unfolding, the check is sound and complete:
+    /// it returns `true` exactly when the subtype relationship holds.
     ///
     /// # Recursive inputs
     ///
     /// Input types must have finitely many distinct components after unfolding
     /// references and substituting their arguments (**regularity**). Every
-    /// recursive cycle must pass through a pair or function (**contractivity**).
+    /// recursive cycle must pass through a pair component, function component,
+    /// or record field value (**contractivity**). Alias unfolding and record
+    /// presence/default processing do not satisfy this requirement.
     /// These requirements are not validated. Consumer predicates and primitive
     /// type operations must terminate.
     ///
@@ -558,14 +578,17 @@ impl<T: TypeConfig> TypeContext<T> {
     fn is_empty(&mut self, q: &mut Query<T>, t: &Dnfs) -> bool {
         let original_limit = q.exploration_limit;
         let original_steps = q.matching_steps;
-        let scope = (q.depth, q.products.len(), q.arrows.len());
+        let scope = (q.depth, q.products.len(), q.arrows.len(), q.records.len());
         let mut depth = 8usize;
         let mut steps = 1_024usize;
         loop {
             q.exploration_limit = q.depth.saturating_add(depth);
             q.matching_steps = steps;
             let result = self.empty_at_depth(q, t);
-            debug_assert_eq!((q.depth, q.products.len(), q.arrows.len()), scope);
+            debug_assert_eq!(
+                (q.depth, q.products.len(), q.arrows.len(), q.records.len()),
+                scope
+            );
             match result {
                 Decision::Proven | Decision::Refuted => {
                     q.exploration_limit = original_limit;
@@ -619,9 +642,95 @@ impl<T: TypeConfig> TypeContext<T> {
         }
         let empty = Decision::from(self.basics_are_empty(q, unfolded.basics))
             .and(|| self.products_are_empty(q, unfolded.products))
-            .and(|| self.arrows_are_empty(q, unfolded.arrows));
+            .and(|| self.arrows_are_empty(q, unfolded.arrows))
+            .and(|| self.records_are_empty(q, unfolded.records));
         q.depth -= 1;
         empty
+    }
+
+    /// Conjoins unfolded record paths, erasing only their noncontradictory outer
+    /// variable literals for universal emptiness (2026 row paper, Section 3.2).
+    /// Nested occurrences keep their shared identities. Unlike product/arrow
+    /// elimination, this needs no fresh variables or component substitutions.
+    /// Match/install the complete signed clause before erasure and keep its
+    /// assumption across every partition. Pop on every normal return, including
+    /// Pending; completed descendants must not leak proofs into siblings.
+    fn records_are_empty(&mut self, q: &mut Query<T>, root: Bdd) -> Decision {
+        let mut paths = self.records.paths(root);
+        let mut result = Decision::Proven;
+        while let Some(path) = self.records.next_path(&mut paths) {
+            let clause = Self::record_clause(path);
+            let ty = self.record_clause_type(&clause);
+            if q.assumes_record_empty(self, &ty) {
+                continue;
+            }
+            let scope = q.records.len();
+            q.records.push(ClauseAssumption {
+                clause: ty,
+                requirements: self.record_clause_requirements(&clause),
+                depth: q.depth,
+            });
+            let components = RecordComponents::new(
+                self,
+                &clause.positive_constructors,
+                clause.negative_constructors,
+            );
+            let empty = self.record_partitions_are_empty(q, &components, &components.fields, 0);
+            debug_assert_eq!(q.records.len(), scope + 1);
+            q.records.pop();
+            result = result.and(|| empty);
+            if result == Decision::Refuted {
+                return result;
+            }
+        }
+        result
+    }
+
+    /// Checks all assignments of remaining negative records to a named-field
+    /// violation or the additional-fields case (Proposition 3.6). Fields shrink
+    /// monotonically, so an empty accumulator discharges every extension.
+    /// A field permitting absence cannot be empty, even with empty values.
+    /// Compose field alternatives with pending-aware OR and assignments with
+    /// AND. Only value emptiness calls increase constructor depth; partition
+    /// recursion and additional-field processing are not guards.
+    fn record_partitions_are_empty(
+        &mut self,
+        q: &mut Query<T>,
+        components: &RecordComponents,
+        fields: &[FieldType],
+        index: usize,
+    ) -> Decision {
+        #[cfg(test)]
+        {
+            q.record_partitions += 1;
+        }
+        let mut empty_field = Decision::Refuted;
+        for field in fields.iter().filter(|field| !field.allows_absence) {
+            empty_field = empty_field.or(|| self.empty_at_depth(q, &field.value_type));
+            if empty_field == Decision::Proven {
+                return empty_field;
+            }
+        }
+        empty_field.or(|| {
+            if index == components.negative.len() {
+                return Decision::Refuted;
+            }
+            let mut result = Decision::Proven;
+            for label in 0..fields.len() {
+                result = result.and(|| {
+                    let next = components.exclude(self, fields, index, label);
+                    self.record_partitions_are_empty(q, components, &next, index + 1)
+                });
+                if result == Decision::Refuted {
+                    return result;
+                }
+            }
+            if !components.extra_is_covered(index) {
+                result = result
+                    .and(|| self.record_partitions_are_empty(q, components, fields, index + 1));
+            }
+            result
+        })
     }
 
     /// Decides every basic-kind path after top-level references have been unfolded.
@@ -780,6 +889,82 @@ impl<T: TypeConfig> TypeContext<T> {
         ty
     }
 
+    /// Splits a record path before erasing outer variables. Retain every signed
+    /// literal for guarded matching; references may remain only in field values.
+    fn record_clause(
+        path: BddPath<RecordAtom<T::Var, T::DefId>>,
+    ) -> SingleNormalForm<Record, T::Var> {
+        split_path(path, |atom| match atom {
+            RecordAtom::Record(record) => Ok(record),
+            RecordAtom::Var(var) => Err(var),
+            RecordAtom::Ref(_, _) => unreachable!("references are unfolded before path splitting"),
+        })
+    }
+
+    /// Rebuilds only this original signed conjunction in the record arena, with
+    /// bottom in the other kinds. Nested references stay opaque. Matching a
+    /// constructor-only form instead would lose the original variable literals.
+    fn record_clause_type(&mut self, clause: &SingleNormalForm<Record, T::Var>) -> Dnfs {
+        let mut root = self.records.top();
+        for record in &clause.positive_constructors {
+            let atom = self.records.atom(RecordAtom::Record(record.clone()));
+            root = self.records.intersect(root, atom);
+        }
+        for record in &clause.negative_constructors {
+            let atom = self.records.atom(RecordAtom::Record(record.clone()));
+            root = self.records.diff(root, atom);
+        }
+        for variable in &clause.positive_variables {
+            let atom = self.records.atom(RecordAtom::Var(variable.clone()));
+            root = self.records.intersect(root, atom);
+        }
+        for variable in &clause.negative_variables {
+            let atom = self.records.atom(RecordAtom::Var(variable.clone()));
+            root = self.records.diff(root, atom);
+        }
+        Dnfs {
+            records: root,
+            ..self.bottom()
+        }
+    }
+
+    /// Factors the original signed record clause for one shared independent
+    /// matching witness. Keep record-local top first, then positive/negative
+    /// constructors, then both variable polarities. Complements are full types.
+    fn record_clause_requirements(
+        &mut self,
+        clause: &SingleNormalForm<Record, T::Var>,
+    ) -> Vec<Dnfs> {
+        let universe = Dnfs {
+            records: self.records.top(),
+            ..self.bottom()
+        };
+        let mut requirements = vec![universe];
+        for record in &clause.positive_constructors {
+            let records = self.records.atom(RecordAtom::Record(record.clone()));
+            requirements.push(Dnfs {
+                records,
+                ..self.bottom()
+            });
+        }
+        for record in &clause.negative_constructors {
+            let records = self.records.atom(RecordAtom::Record(record.clone()));
+            let ty = Dnfs {
+                records,
+                ..self.bottom()
+            };
+            requirements.push(self.not(&ty));
+        }
+        for variable in &clause.positive_variables {
+            requirements.push(self.var(variable.clone()));
+        }
+        for variable in &clause.negative_variables {
+            let ty = self.var(variable.clone());
+            requirements.push(self.not(&ty));
+        }
+        requirements
+    }
+
     /// Splits an unfolded arrow path before variable transformations. Preserve
     /// every signed literal and its order for the original ancestor conjunction;
     /// top-level references are a caller error, while nested references are allowed.
@@ -820,7 +1005,9 @@ impl<T: TypeConfig> TypeContext<T> {
         ty
     }
 
-    /// Builds ordered conjuncts whose intersection is the original kind-only clause.
+    /// Builds ordered conjuncts whose intersection is the original product/arrow
+    /// clause. `kind` must match these paired components; records use
+    /// `record_clause_requirements` instead.
     ///
     /// Put the kind restriction first, then positive constructors in path order,
     /// negative constructors, and positive/negative variables. Even without a
@@ -845,6 +1032,9 @@ impl<T: TypeConfig> TypeContext<T> {
             ClauseKind::Arrow => {
                 universe.arrows = self.arrows.top();
                 Self::arrow
+            }
+            ClauseKind::Record => {
+                unreachable!("record clauses have field descriptions, not paired components")
             }
         };
         let mut requirements = vec![universe];
@@ -1303,12 +1493,608 @@ mod tests {
     use crate::types::TypeVar;
     use proptest::prelude::*;
 
-    fn node_counts(ctx: &Ctx) -> (usize, usize, usize) {
+    #[test]
+    fn record_boolean_shell_is_not_silently_dropped_by_semantic_checks() {
+        let mut ctx = Ctx::new_test();
+        let alpha = ctx.var(Var::Free(0));
+        let beta = ctx.var(Var::Free(1));
+        let alpha = Dnfs {
+            records: alpha.records,
+            ..ctx.bottom()
+        };
+        let beta = Dnfs {
+            records: beta.records,
+            ..ctx.bottom()
+        };
+        let universe = Dnfs {
+            records: ctx.records.top(),
+            ..ctx.bottom()
+        };
+        let bottom = ctx.bottom();
+        assert!(!ctx.is_subtype(&universe, &bottom));
+        assert!(!ctx.is_subtype(&alpha, &bottom));
+        assert!(!ctx.is_subtype(&alpha, &beta));
+        assert!(ctx.is_subtype(&alpha, &universe));
+        let contradiction = ctx.diff(&alpha, &alpha);
+        assert!(ctx.is_subtype(&contradiction, &bottom));
+    }
+
+    #[test]
+    fn record_subtyping_agrees_with_independent_semantic_fixtures() {
+        for case in crate::testing::records::subtyping_cases() {
+            let mut ctx = Ctx::new_test();
+            let left = case.subtype.eval(&mut ctx);
+            let right = case.supertype.eval(&mut ctx);
+            assert_eq!(
+                ctx.is_subtype(&left, &right),
+                case.expected,
+                "{}",
+                case.name
+            );
+        }
+    }
+
+    #[test]
+    fn nested_records_keep_full_value_kinds_and_shared_variable_meaning() {
+        use crate::types::{FieldType, RecordOpenness};
+        let mut ctx = Ctx::new_test();
+        let int = ctx.basic(Basic::Int);
+        let str_ = ctx.basic(Basic::Str);
+        let alpha = ctx.var(Var::Free(0));
+        let pair = ctx.product(&alpha, &int);
+        let function = ctx.arrow(&ctx.top(), &int);
+        let inner = ctx.record(
+            [
+                ("pair", FieldType::required(pair)),
+                ("function", FieldType::optional(function)),
+            ],
+            RecordOpenness::Closed,
+        );
+        let outer = ctx.record(
+            [("inner", FieldType::required(inner))],
+            RecordOpenness::Open,
+        );
+        let wide = ctx.record(
+            [("pair", FieldType::required(ctx.top()))],
+            RecordOpenness::Open,
+        );
+        let wide = ctx.record([("inner", FieldType::required(wide))], RecordOpenness::Open);
+        assert!(ctx.is_subtype(&outer, &wide));
+        let wrong = ctx.record([("inner", FieldType::required(str_))], RecordOpenness::Open);
+        assert!(!ctx.is_subtype(&outer, &wrong));
+        assert_eq!(ctx.meaningful_vars(&outer), vec![Var::Free(0)]);
+        let not_alpha = ctx.not(&alpha);
+        let negative = ctx.record(
+            [("x", FieldType::required(not_alpha))],
+            RecordOpenness::Open,
+        );
+        let constrained = ctx.intersect(&alpha, &negative);
+        // Erasing only the outer literal decides emptiness, not equivalence.
+        assert!(!ctx.is_subtype(&constrained, &ctx.bottom()));
+        assert!(!ctx.is_equivalent(&constrained, &negative));
+    }
+
+    #[test]
+    fn record_defaults_preserve_additional_field_existence() {
+        use crate::types::{FieldType, RecordOpenness};
+        let mut ctx = Ctx::new_test();
+        let empty = ctx.record([], RecordOpenness::Closed);
+        let all = ctx.record([], RecordOpenness::Open);
+        let absent = ctx.record([("x", ctx.absent_field())], RecordOpenness::Open);
+        let nonempty = ctx.diff(&all, &empty);
+        let outside_x = ctx.intersect(&nonempty, &absent);
+        assert!(!ctx.is_subtype(&outside_x, &ctx.bottom()));
+        assert!(!ctx.is_subtype(&outside_x, &empty));
+        let closed_absent = ctx.record([("x", ctx.absent_field())], RecordOpenness::Closed);
+        assert!(ctx.is_equivalent(&closed_absent, &empty));
+        // Interning more labels must not change any of these answers or bound
+        // open records to the finite registry. No new label is needed as a witness.
+        ctx.record(
+            [("already_known", FieldType::required(ctx.top()))],
+            RecordOpenness::Closed,
+        );
+        assert!(!ctx.is_subtype(&outside_x, &ctx.bottom()));
+        assert!(ctx.is_subtype(&outside_x, &absent));
+        let required = ctx.record(
+            [("x", FieldType::required(ctx.top()))],
+            RecordOpenness::Open,
+        );
+        let optional = ctx.record(
+            [("x", FieldType::optional(ctx.top()))],
+            RecordOpenness::Open,
+        );
+        let missing = ctx.diff(&optional, &required);
+        assert!(ctx.is_equivalent(&missing, &absent));
+    }
+
+    #[test]
+    fn optional_fields_need_no_value_emptiness_checks() {
+        use crate::types::{FieldType, RecordOpenness};
+        let mut ctx = Ctx::new_test();
+        let unknown = ctx.new_def_id();
+        let unknown = ctx.reference(unknown, vec![]);
+        let optional = ctx.record(
+            [("x", FieldType::optional(unknown))],
+            RecordOpenness::Closed,
+        );
+        assert!(!ctx.is_subtype(&optional, &ctx.bottom())); // The field can be absent.
+        let impossible = ctx.record(
+            [
+                ("x", FieldType::optional(unknown)),
+                ("y", FieldType::required(ctx.bottom())),
+            ],
+            RecordOpenness::Closed,
+        );
+        assert!(ctx.is_subtype(&impossible, &ctx.bottom()));
+    }
+
+    #[test]
+    fn record_partition_counterexample_stops_before_exponential_siblings() {
+        use crate::types::{FieldType, RecordOpenness};
+        for size in [8, 16, 32] {
+            let mut ctx = Ctx::new_test();
+            let excluded: Vec<_> = (0..size)
+                .map(|i| {
+                    let tag = ctx.var(Var::Bound(i as u32));
+                    ctx.record(
+                        [
+                            ("x", FieldType::optional(tag)),
+                            ("y", FieldType::optional(tag)),
+                        ],
+                        RecordOpenness::Open,
+                    )
+                })
+                .collect();
+            let union = ctx.union_all(excluded);
+            let all = ctx.record([], RecordOpenness::Open);
+            let subject = ctx.diff(&all, &union);
+            let before = crate::testing::type_node_count(&ctx);
+            let mut query = Query::new();
+            assert_eq!(ctx.empty_at_depth(&mut query, &subject), Decision::Refuted);
+            // Two explicit-field choices per negative already give 2^size
+            // assignments. Only the first path to an inhabited leaf is needed.
+            assert_eq!(query.record_partitions, size + 1);
+            assert!(crate::testing::type_node_count(&ctx) - before <= 64 * size * size + 128);
+        }
+    }
+
+    #[test]
+    fn record_field_and_partition_siblings_can_decide_after_pending() {
+        use crate::types::{FieldType, RecordOpenness};
+        let mut ctx = Ctx::new_test();
+        let int = ctx.basic(Basic::Int);
+        let str_ = ctx.basic(Basic::Str);
+        let deep = ctx.product(&int, &int);
+        let dead_sibling = ctx.record(
+            [
+                ("x", FieldType::required(deep)),
+                ("y", FieldType::required(ctx.bottom())),
+            ],
+            RecordOpenness::Open,
+        );
+        let mut query = Query::new();
+        query.exploration_limit = 2;
+        assert_eq!(
+            ctx.empty_at_depth(&mut query, &dead_sibling),
+            Decision::Proven
+        );
+        assert!(query.depth_cutoffs > 0);
+        assert_eq!(query.depth, 0);
+        let either = ctx.union(&deep, &int);
+        let positive = ctx.record(
+            [
+                ("x", FieldType::required(either)),
+                ("y", FieldType::required(int)),
+            ],
+            RecordOpenness::Closed,
+        );
+        let negative = ctx.record(
+            [
+                ("x", FieldType::required(int)),
+                ("y", FieldType::required(str_)),
+            ],
+            RecordOpenness::Open,
+        );
+        let subject = ctx.diff(&positive, &negative);
+        let mut query = Query::new();
+        query.exploration_limit = 2;
+        // Violating the negative at x leaves the deep product (Pending).
+        // Violating it at y leaves an immediate inhabited Int witness.
+        assert_eq!(ctx.empty_at_depth(&mut query, &subject), Decision::Refuted);
+        assert!(query.depth_cutoffs > 0);
+        assert_eq!(query.depth, 0);
+    }
+
+    fn record_list(ctx: &mut Ctx, element: Dnfs) -> Dnfs {
+        use crate::types::RecordOpenness;
+        let def = ctx.new_def_id();
+        let parameter = ctx.fresh_var();
+        let p = ctx.var(parameter.clone());
+        let recursive = ctx.reference(def.clone(), vec![p]);
+        let empty = ctx.record([], RecordOpenness::Closed);
+        let cons = ctx.record(
+            [
+                ("head", FieldType::required(p)),
+                ("tail", FieldType::required(recursive)),
+            ],
+            RecordOpenness::Closed,
+        );
+        let body = ctx.union(&empty, &cons);
+        ctx.define(def.clone(), vec![parameter], body);
+        ctx.reference(def, vec![element])
+    }
+
+    fn assert_record_decision(ctx: &mut Ctx, ty: Dnfs, empty: bool) {
+        let mut query = Query::new();
+        query.exploration_limit = 32;
+        query.matching_steps = 16_384;
+        assert_eq!(ctx.empty_at_depth(&mut query, &ty), Decision::from(empty));
+        assert_eq!(query.depth, 0);
+        assert!(query.records.is_empty());
+        assert!(query.products.is_empty());
+        assert!(query.arrows.is_empty());
+    }
+
+    #[test]
+    fn recursive_record_lists_have_the_expected_finite_witnesses_and_variance() {
+        use crate::types::RecordOpenness;
+        let mut ctx = Ctx::new_test();
+        let int = ctx.basic(Basic::Int);
+        let str_ = ctx.basic(Basic::Str);
+        let both = ctx.union(&int, &str_);
+        let narrow = record_list(&mut ctx, int);
+        let wide = record_list(&mut ctx, both);
+        let alpha = ctx.var(Var::Free(0));
+        let beta = ctx.var(Var::Free(1));
+        let alpha_list = record_list(&mut ctx, alpha);
+        let alpha_beta = ctx.intersect(&alpha, &beta);
+        let narrow_variables = record_list(&mut ctx, alpha_beta);
+        for (left, right, expected) in [
+            (narrow, wide, true),
+            (wide, narrow, false),
+            (narrow_variables, alpha_list, true),
+            (alpha_list, narrow_variables, false),
+        ] {
+            let difference = ctx.diff(&left, &right);
+            assert_record_decision(&mut ctx, difference, expected);
+        }
+        let empty = ctx.record([], RecordOpenness::Closed);
+        let mut witness = empty;
+        // The expected language is empty or a finite chain of Int heads.
+        // These concrete witnesses do not use the production recursion cache.
+        for _ in 0..6 {
+            let difference = ctx.diff(&witness, &narrow);
+            assert_record_decision(&mut ctx, difference, true);
+            let wrong = ctx.record(
+                [
+                    ("head", FieldType::required(str_)),
+                    ("tail", FieldType::required(witness)),
+                ],
+                RecordOpenness::Closed,
+            );
+            let difference = ctx.diff(&wrong, &narrow);
+            assert_record_decision(&mut ctx, difference, false);
+            witness = ctx.record(
+                [
+                    ("head", FieldType::required(int)),
+                    ("tail", FieldType::required(witness)),
+                ],
+                RecordOpenness::Closed,
+            );
+        }
+        let a = ctx.new_def_id();
+        let alias = ctx.reference(a.clone(), vec![]);
+        ctx.define(a, vec![], narrow);
+        let difference = ctx.diff(&narrow, &alias);
+        assert_record_decision(&mut ctx, difference, true);
+        let difference = ctx.diff(&alias, &narrow);
+        assert_record_decision(&mut ctx, difference, true);
+    }
+
+    #[test]
+    fn record_field_guards_close_required_cycles_but_not_optional_or_finite_bases() {
+        use crate::types::RecordOpenness;
+        let mut ctx = Ctx::new_test();
+        let def = ctx.new_def_id();
+        let recursive = ctx.reference(def.clone(), vec![]);
+        let required = ctx.record(
+            [("next", FieldType::required(recursive))],
+            RecordOpenness::Closed,
+        );
+        ctx.define(def.clone(), vec![], required);
+        assert_record_decision(&mut ctx, recursive, true); // No finite well-founded value.
+        let optional = ctx.record(
+            [("next", FieldType::optional(recursive))],
+            RecordOpenness::Closed,
+        );
+        ctx.define(def.clone(), vec![], optional);
+        assert_record_decision(&mut ctx, recursive, false); // Missing next is a base.
+        let empty = ctx.record([], RecordOpenness::Closed);
+        let body = ctx.union(&required, &empty);
+        ctx.define(def.clone(), vec![], body);
+        assert_record_decision(&mut ctx, recursive, false);
+        // A new public query must not retain conditional proofs from an older definition.
+        ctx.define(def, vec![], required);
+        assert_record_decision(&mut ctx, recursive, true);
+        assert!(ctx.is_subtype(&recursive, &ctx.bottom()));
+    }
+
+    #[test]
+    fn mutual_records_and_mixed_constructor_cycles_are_guarded() {
+        use crate::types::RecordOpenness;
+        let mut ctx = Ctx::new_test();
+        let first = ctx.new_def_id();
+        let second = ctx.new_def_id();
+        let a = ctx.reference(first.clone(), vec![]);
+        let b = ctx.reference(second.clone(), vec![]);
+        let int = ctx.basic(Basic::Int);
+        let pair = ctx.product(&int, &b);
+        let body = ctx.record([("pair", FieldType::required(pair))], RecordOpenness::Open);
+        ctx.define(first, vec![], body);
+        let back = ctx.record([("back", FieldType::required(a))], RecordOpenness::Closed);
+        ctx.define(second.clone(), vec![], back);
+        assert_record_decision(&mut ctx, a, true);
+        assert_record_decision(&mut ctx, b, true);
+        let empty = ctx.record([], RecordOpenness::Closed);
+        let with_base = ctx.union(&back, &empty);
+        ctx.define(second, vec![], with_base);
+        assert_record_decision(&mut ctx, a, false);
+        assert_record_decision(&mut ctx, b, false);
+        // A function-valued field can be inhabited even with an empty result
+        // type: the existing arrow semantics include diverging functions.
+        let function = ctx.arrow(&int, &ctx.bottom());
+        let record = ctx.record(
+            [("f", FieldType::required(function))],
+            RecordOpenness::Closed,
+        );
+        assert_record_decision(&mut ctx, record, false);
+    }
+
+    #[test]
+    fn alternating_record_arrow_cycles_use_separate_guarded_scopes() {
+        use crate::types::RecordOpenness;
+        let mut ctx = Ctx::new_test();
+        let left_id = ctx.new_def_id();
+        let right_id = ctx.new_def_id();
+        let left = ctx.reference(left_id.clone(), vec![]);
+        let right = ctx.reference(right_id.clone(), vec![]);
+        let int = ctx.basic(Basic::Int);
+        let str_ = ctx.basic(Basic::Str);
+        let left_arrow = ctx.arrow(&int, &left);
+        let right_arrow = ctx.arrow(&int, &right);
+        let left_body = ctx.record(
+            [("f", FieldType::required(left_arrow))],
+            RecordOpenness::Closed,
+        );
+        let right_body = ctx.record(
+            [("f", FieldType::required(right_arrow))],
+            RecordOpenness::Closed,
+        );
+        ctx.define(left_id, vec![], left_body);
+        ctx.define(right_id.clone(), vec![], right_body);
+        let difference = ctx.diff(&left, &right);
+        assert_record_decision(&mut ctx, difference, true);
+        let difference = ctx.diff(&right, &left);
+        assert_record_decision(&mut ctx, difference, true);
+        assert_record_decision(&mut ctx, left, false);
+        let changed = ctx.arrow(&str_, &right);
+        let changed = ctx.record(
+            [("f", FieldType::required(changed))],
+            RecordOpenness::Closed,
+        );
+        ctx.define(right_id, vec![], changed);
+        let difference = ctx.diff(&left, &right);
+        assert_record_decision(&mut ctx, difference, false);
+    }
+
+    #[test]
+    fn record_descendant_assumptions_do_not_escape_failed_ancestors() {
+        use crate::types::RecordOpenness;
+        let mut ctx = Ctx::new_test();
+        let first = ctx.new_def_id();
+        let second = ctx.new_def_id();
+        let a = ctx.reference(first.clone(), vec![]);
+        let b = ctx.reference(second.clone(), vec![]);
+        let wrapped_b = ctx.record([("next", FieldType::required(b))], RecordOpenness::Closed);
+        let wrapped_a = ctx.record([("next", FieldType::required(a))], RecordOpenness::Closed);
+        let int = ctx.basic(Basic::Int);
+        let with_base = ctx.union(&wrapped_b, &int);
+        ctx.define(first, vec![], with_base);
+        ctx.define(second, vec![], wrapped_a);
+        let mut query = Query::new();
+        query.exploration_limit = 16;
+        for ty in [wrapped_b, a, b, wrapped_a, wrapped_b] {
+            assert_eq!(ctx.empty_at_depth(&mut query, &ty), Decision::Refuted);
+            assert!(query.records.is_empty());
+            assert_eq!(query.depth, 0);
+        }
+    }
+
+    #[test]
+    fn record_original_literals_kind_and_guards_survive_factoring() {
+        use crate::types::RecordOpenness;
+        let mut ctx = Ctx::new_test();
+        let int = ctx.basic(Basic::Int);
+        let alpha = ctx.var(Var::Free(0));
+        let beta = ctx.var(Var::Bound(0));
+        let positive = ctx.record([("x", FieldType::required(alpha))], RecordOpenness::Open);
+        let negative = ctx.record([("x", FieldType::optional(int))], RecordOpenness::Closed);
+        let constructors = ctx.diff(&positive, &negative);
+        let signed = ctx.intersect(&constructors, &alpha);
+        let signed = ctx.diff(&signed, &beta);
+        let mut paths = ctx.records.paths(signed.records);
+        let clause = Ctx::record_clause(ctx.records.next_path(&mut paths).unwrap());
+        assert!(ctx.records.next_path(&mut paths).is_none());
+        let original = ctx.record_clause_type(&clause);
+        assert_eq!(original, signed);
+        let requirements = ctx.record_clause_requirements(&clause);
+        assert_eq!(requirements.len(), 5);
+        let combined = requirements
+            .iter()
+            .fold(ctx.top(), |ty, next| ctx.intersect(&ty, next));
+        assert_eq!(combined, original);
+        assert_eq!(requirements[0].basics, ctx.basics.bottom());
+        assert_eq!(requirements[0].records, ctx.records.top());
+        let mut query = Query::new();
+        query
+            .records
+            .push(assumption(&mut ctx, ClauseKind::Record, original, 1));
+        query.depth = 1;
+        assert!(!query.assumes_record_empty(&mut ctx, &original));
+        assert!(query.containment.is_empty());
+        query.depth = 2;
+        assert!(query.assumes_record_empty(&mut ctx, &original));
+        assert!(!query.assumes_product_empty(&mut ctx, &original));
+        query.records.pop();
+        assert!(!query.assumes_record_empty(&mut ctx, &original));
+    }
+
+    #[test]
+    fn pending_recursive_records_do_not_starve_field_partition_or_path_siblings() {
+        use crate::types::RecordOpenness;
+        let mut ctx = Ctx::new_test();
+        let def = ctx.new_def_id();
+        let recursive = ctx.reference(def.clone(), vec![]);
+        let loop_body = ctx.record(
+            [("next", FieldType::required(recursive))],
+            RecordOpenness::Closed,
+        );
+        ctx.define(def, vec![], loop_body);
+        let impossible = ctx.record(
+            [
+                ("x", FieldType::required(recursive)),
+                ("y", FieldType::required(ctx.bottom())),
+            ],
+            RecordOpenness::Open,
+        );
+        let int = ctx.basic(Basic::Int);
+        let str_ = ctx.basic(Basic::Str);
+        let either = ctx.union(&recursive, &int);
+        let positive = ctx.record(
+            [
+                ("x", FieldType::required(either)),
+                ("y", FieldType::required(int)),
+            ],
+            RecordOpenness::Closed,
+        );
+        let negative = ctx.record(
+            [
+                ("x", FieldType::required(int)),
+                ("y", FieldType::required(str_)),
+            ],
+            RecordOpenness::Open,
+        );
+        let difference = ctx.diff(&positive, &negative);
+        let empty = ctx.record([], RecordOpenness::Closed);
+        let union = ctx.union(&loop_body, &empty);
+        for (ty, expected) in [
+            (recursive, Decision::Pending),
+            (impossible, Decision::Proven),
+            (difference, Decision::Refuted),
+            (union, Decision::Refuted),
+        ] {
+            let mut query = Query::new();
+            query.use_memo = false;
+            query.exploration_limit = 4;
+            assert_eq!(ctx.empty_at_depth(&mut query, &ty), expected);
+            assert!(query.depth_cutoffs > 0);
+            assert!(query.records.is_empty());
+            assert_eq!(query.depth, 0);
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
+
+        #[test]
+        fn flat_record_subtyping_agrees_with_exhaustive_tagged_membership(
+            left in crate::testing::records::arb_flat_type(),
+            right in crate::testing::records::arb_flat_type(),
+        ) {
+            let expected = left.is_subtype_on(&right, crate::testing::records::flat_values());
+            let mut ctx = Ctx::new_test();
+            let left = left.eval(&mut ctx);
+            let right = right.eval(&mut ctx);
+            prop_assert_eq!(ctx.is_subtype(&left, &right), expected);
+            let difference = ctx.diff(&left, &right);
+            let mut independent = Query::new();
+            independent.use_memo = false;
+            prop_assert_eq!(ctx.empty_at_depth(&mut independent, &difference), Decision::from(expected));
+            prop_assert!(independent.records.is_empty());
+        }
+    }
+
+    fn node_counts(ctx: &Ctx) -> (usize, usize, usize, usize) {
         (
             ctx.basics.node_count(),
             ctx.products.node_count(),
             ctx.arrows.node_count(),
+            ctx.records.node_count(),
         )
+    }
+
+    #[test]
+    fn published_outer_variable_rule_agrees_with_existing_constructor_elimination() {
+        // The 2026 row paper, Section 3.2, drops noncontradictory outer variable
+        // literals for emptiness, keeping nested occurrences unchanged. Compare
+        // that rule with our existing 2011-style elimination on supported kinds.
+        // This is a differential regression, not an independent semantic oracle.
+        let mut ctx = Ctx::new_test();
+        let alpha = ctx.var(Var::Free(0));
+        let beta = ctx.var(Var::Bound(1));
+        let not_alpha = ctx.not(&alpha);
+        let not_beta = ctx.not(&beta);
+        let bottom = ctx.bottom();
+        let top = ctx.top();
+        let pair = ctx.product(&alpha, &not_alpha);
+        let other_pair = ctx.product(&not_alpha, &alpha);
+        let pair_difference = ctx.diff(&pair, &other_pair);
+        let arrow = ctx.arrow(&alpha, &not_alpha);
+        let other_arrow = ctx.arrow(&not_alpha, &alpha);
+        let arrow_difference = ctx.diff(&arrow, &other_arrow);
+        let impossible_pair = ctx.product(&bottom, &alpha);
+        let constructors = [
+            pair,
+            pair_difference,
+            arrow,
+            arrow_difference,
+            impossible_pair,
+        ];
+
+        for constructors in constructors {
+            let constructors_empty = ctx.is_subtype(&constructors, &bottom);
+            for positive in 0u8..4 {
+                for negative in 0u8..4 {
+                    let mut clause = constructors;
+                    for (index, (var, complement)) in [(alpha, not_alpha), (beta, not_beta)]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if positive & (1 << index) != 0 {
+                            clause = ctx.intersect(&clause, &var);
+                        }
+                        if negative & (1 << index) != 0 {
+                            clause = ctx.intersect(&clause, &complement);
+                        }
+                    }
+                    assert_eq!(
+                        ctx.is_subtype(&clause, &bottom),
+                        positive & negative != 0 || constructors_empty,
+                        "positive={positive}, negative={negative}"
+                    );
+                }
+            }
+        }
+
+        // Erasure is neither semantic equality nor a global substitution.
+        let pair = ctx.product(&not_alpha, &top);
+        let restricted = ctx.intersect(&alpha, &pair);
+        assert!(!ctx.is_equivalent(&restricted, &pair));
+        assert!(!ctx.is_subtype(&restricted, &bottom));
+        let mut substitution = Substitution::new();
+        substitution.bind(Var::Free(0), top);
+        let replaced = ctx.substitute(&substitution, &restricted);
+        assert!(ctx.is_subtype(&replaced, &bottom));
     }
 
     #[test]
@@ -1413,26 +2199,106 @@ mod tests {
         }
     }
 
+    /// Adapts two-component fixtures to closed records without changing the
+    /// production constructor representations or their individual algorithms.
+    fn record_pair(ctx: &mut Ctx, first: &Dnfs, second: &Dnfs) -> Dnfs {
+        ctx.record(
+            [
+                ("first", FieldType::required(*first)),
+                ("second", FieldType::required(*second)),
+            ],
+            crate::types::RecordOpenness::Closed,
+        )
+    }
+
+    fn constructor(kind: ClauseKind) -> fn(&mut Ctx, &Dnfs, &Dnfs) -> Dnfs {
+        match kind {
+            ClauseKind::Product => Ctx::product,
+            ClauseKind::Arrow => Ctx::arrow,
+            ClauseKind::Record => record_pair,
+        }
+    }
+
+    fn record_normal(
+        ctx: &mut Ctx,
+        normal: &SingleNormalForm<(Dnfs, Dnfs), Var>,
+    ) -> SingleNormalForm<Record, Var> {
+        let mut convert = |pairs: &[(Dnfs, Dnfs)]| {
+            pairs
+                .iter()
+                .map(|(a, b)| {
+                    let ty = record_pair(ctx, a, b);
+                    let RecordAtom::Record(record) = ctx.records.node_atom(ty.records) else {
+                        unreachable!()
+                    };
+                    record.clone()
+                })
+                .collect()
+        };
+        SingleNormalForm {
+            positive_constructors: convert(&normal.positive_constructors),
+            negative_constructors: convert(&normal.negative_constructors),
+            positive_variables: normal.positive_variables.clone(),
+            negative_variables: normal.negative_variables.clone(),
+        }
+    }
+
+    fn paired_clause_type(
+        ctx: &mut Ctx,
+        kind: ClauseKind,
+        normal: &SingleNormalForm<(Dnfs, Dnfs), Var>,
+    ) -> Dnfs {
+        match kind {
+            ClauseKind::Product => ctx.product_clause_type(normal),
+            ClauseKind::Arrow => ctx.arrow_clause_type(normal),
+            ClauseKind::Record => {
+                let normal = record_normal(ctx, normal);
+                ctx.record_clause_type(&normal)
+            }
+        }
+    }
+
+    fn paired_requirements(
+        ctx: &mut Ctx,
+        kind: ClauseKind,
+        normal: &SingleNormalForm<(Dnfs, Dnfs), Var>,
+    ) -> Vec<Dnfs> {
+        match kind {
+            ClauseKind::Record => {
+                let normal = record_normal(ctx, normal);
+                ctx.record_clause_requirements(&normal)
+            }
+            _ => ctx.clause_requirements(kind, normal),
+        }
+    }
+
     fn assumption(ctx: &mut Ctx, kind: ClauseKind, clause: Dnfs, depth: usize) -> ClauseAssumption {
-        let normal = match kind {
+        let requirements = match kind {
             ClauseKind::Product => {
                 let mut paths = ctx.products.paths(clause.products);
                 let normal = Ctx::product_clause(ctx.products.next_path(&mut paths).unwrap());
                 assert!(ctx.products.next_path(&mut paths).is_none());
                 assert_eq!(ctx.product_clause_type(&normal), clause);
-                normal
+                ctx.clause_requirements(kind, &normal)
             }
             ClauseKind::Arrow => {
                 let mut paths = ctx.arrows.paths(clause.arrows);
                 let normal = Ctx::arrow_clause(ctx.arrows.next_path(&mut paths).unwrap());
                 assert!(ctx.arrows.next_path(&mut paths).is_none());
                 assert_eq!(ctx.arrow_clause_type(&normal), clause);
-                normal
+                ctx.clause_requirements(kind, &normal)
+            }
+            ClauseKind::Record => {
+                let mut paths = ctx.records.paths(clause.records);
+                let normal = Ctx::record_clause(ctx.records.next_path(&mut paths).unwrap());
+                assert!(ctx.records.next_path(&mut paths).is_none());
+                assert_eq!(ctx.record_clause_type(&normal), clause);
+                ctx.record_clause_requirements(&normal)
             }
         };
         ClauseAssumption {
             clause,
-            requirements: ctx.clause_requirements(kind, &normal),
+            requirements,
             depth,
         }
     }
@@ -1615,40 +2481,43 @@ mod tests {
 
     #[test]
     fn pending_containment_is_not_cached_as_false_or_used_as_an_assumption() {
-        let mut ctx = Ctx::new_test();
-        let int = ctx.basic(Basic::Int);
-        let bool_ = ctx.basic(Basic::Bool);
-        let alpha = ctx.var(Var::Bound(0));
-        let ancestor = ctx.product(&int, &alpha);
-        let yes = ctx.product(&int, &int);
-        let no = ctx.product(&bool_, &int);
-        let mut query = Query::new();
-        query
-            .products
-            .push(assumption(&mut ctx, ClauseKind::Product, ancestor, 0));
-        query.depth = 1;
-        query.matching_steps = 0;
-        for current in [yes, no] {
-            assert!(!query.assumes_product_empty(&mut ctx, &current));
-            assert!(!query.containment.contains_key(&(current, ancestor)));
+        for kind in [ClauseKind::Product, ClauseKind::Arrow, ClauseKind::Record] {
+            let mut ctx = Ctx::new_test();
+            let constructor = constructor(kind);
+            let int = ctx.basic(Basic::Int);
+            let bool_ = ctx.basic(Basic::Bool);
+            let alpha = ctx.var(Var::Bound(0));
+            let ancestor = constructor(&mut ctx, &int, &alpha);
+            let yes = constructor(&mut ctx, &int, &int);
+            let no = constructor(&mut ctx, &bool_, &int);
+            let mut query = Query::new();
+            match kind {
+                ClauseKind::Product => &mut query.products,
+                ClauseKind::Arrow => &mut query.arrows,
+                ClauseKind::Record => &mut query.records,
+            }
+            .push(assumption(&mut ctx, kind, ancestor, 0));
+            query.depth = 1;
+            query.matching_steps = 0;
+            for current in [yes, no] {
+                assert!(!query.assumes_empty(&mut ctx, &current, kind));
+                assert!(!query.containment.contains_key(&(current, ancestor)));
+            }
+            query.matching_steps = 1_024;
+            assert!(query.assumes_empty(&mut ctx, &yes, kind));
+            assert!(!query.assumes_empty(&mut ctx, &no, kind));
+            assert_eq!(query.containment.get(&(yes, ancestor)), Some(&true));
+            assert_eq!(query.containment.get(&(no, ancestor)), Some(&false));
+            query.matching_steps = 0;
+            assert!(query.assumes_empty(&mut ctx, &yes, kind));
         }
-        query.matching_steps = 1_024;
-        assert!(query.assumes_product_empty(&mut ctx, &yes));
-        assert!(!query.assumes_product_empty(&mut ctx, &no));
-        assert_eq!(query.containment.get(&(yes, ancestor)), Some(&true));
-        assert_eq!(query.containment.get(&(no, ancestor)), Some(&false));
-        query.matching_steps = 0;
-        assert!(query.assumes_product_empty(&mut ctx, &yes));
     }
 
     #[test]
     fn containment_cache_reuses_both_outcomes_before_freshening() {
-        for kind in [ClauseKind::Product, ClauseKind::Arrow] {
+        for kind in [ClauseKind::Product, ClauseKind::Arrow, ClauseKind::Record] {
             let mut ctx = Ctx::new_test();
-            let constructor = match kind {
-                ClauseKind::Product => Ctx::product,
-                ClauseKind::Arrow => Ctx::arrow,
-            };
+            let constructor = constructor(kind);
             let int = ctx.basic(Basic::Int);
             let str_ = ctx.basic(Basic::Str);
             let alpha = ctx.var(Var::Bound(0));
@@ -1659,6 +2528,7 @@ mod tests {
             let ancestors = match kind {
                 ClauseKind::Product => &mut query.products,
                 ClauseKind::Arrow => &mut query.arrows,
+                ClauseKind::Record => &mut query.records,
             };
             ancestors.push(assumption(&mut ctx, kind, ancestor, 0));
             query.depth = 1;
@@ -1679,12 +2549,9 @@ mod tests {
 
     #[test]
     fn cached_containment_still_requires_an_active_guarded_same_kind_ancestor() {
-        for kind in [ClauseKind::Product, ClauseKind::Arrow] {
+        for kind in [ClauseKind::Product, ClauseKind::Arrow, ClauseKind::Record] {
             let mut ctx = Ctx::new_test();
-            let constructor = match kind {
-                ClauseKind::Product => Ctx::product,
-                ClauseKind::Arrow => Ctx::arrow,
-            };
+            let constructor = constructor(kind);
             let int = ctx.basic(Basic::Int);
             let alpha = ctx.var(Var::Free(0));
             let ancestor = constructor(&mut ctx, &int, &alpha);
@@ -1693,6 +2560,7 @@ mod tests {
             match kind {
                 ClauseKind::Product => &mut query.products,
                 ClauseKind::Arrow => &mut query.arrows,
+                ClauseKind::Record => &mut query.records,
             }
             .push(assumption(&mut ctx, kind, ancestor, 0));
             // An unguarded ancestor must not even populate the cache.
@@ -1704,6 +2572,7 @@ mod tests {
             let assumption = match kind {
                 ClauseKind::Product => query.products.pop().unwrap(),
                 ClauseKind::Arrow => query.arrows.pop().unwrap(),
+                ClauseKind::Record => query.records.pop().unwrap(),
             };
             assert!(!query.assumes_empty(&mut ctx, &current, kind));
             // Even a cached true is not an unconditional emptiness proof.
@@ -1711,10 +2580,12 @@ mod tests {
             let other_kind = match kind {
                 ClauseKind::Product => ClauseKind::Arrow,
                 ClauseKind::Arrow => ClauseKind::Product,
+                ClauseKind::Record => ClauseKind::Product,
             };
             match kind {
                 ClauseKind::Product => &mut query.products,
                 ClauseKind::Arrow => &mut query.arrows,
+                ClauseKind::Record => &mut query.records,
             }
             .push(assumption);
             assert!(!query.assumes_empty(&mut ctx, &current, other_kind));
@@ -1913,11 +2784,8 @@ mod tests {
     fn factored_requirements_reject_other_kinds_without_positive_constructors() {
         let mut ctx = Ctx::new_test();
         let int = ctx.basic(Basic::Int);
-        for kind in [ClauseKind::Product, ClauseKind::Arrow] {
-            let constructor = match kind {
-                ClauseKind::Product => Ctx::product,
-                ClauseKind::Arrow => Ctx::arrow,
-            };
+        for kind in [ClauseKind::Product, ClauseKind::Arrow, ClauseKind::Record] {
+            let constructor = constructor(kind);
             let negative = constructor(&mut ctx, &int, &int);
             let normal = SingleNormalForm {
                 positive_constructors: vec![],
@@ -1925,11 +2793,8 @@ mod tests {
                 positive_variables: vec![],
                 negative_variables: vec![],
             };
-            let ancestor = match kind {
-                ClauseKind::Product => ctx.product_clause_type(&normal),
-                ClauseKind::Arrow => ctx.arrow_clause_type(&normal),
-            };
-            let requirements = ctx.clause_requirements(kind, &normal);
+            let ancestor = paired_clause_type(&mut ctx, kind, &normal);
+            let requirements = paired_requirements(&mut ctx, kind, &normal);
             assert_eq!(requirements.len(), 2);
             // Dropping the kind restriction would incorrectly accept this basic
             // current type: a full complement contains all the other kinds.
@@ -1990,13 +2855,10 @@ mod tests {
             positive_variables: vec![],
             negative_variables: vec![],
         };
-        for kind in [ClauseKind::Product, ClauseKind::Arrow] {
-            let ancestor = match kind {
-                ClauseKind::Product => ctx.product_clause_type(&normal),
-                ClauseKind::Arrow => ctx.arrow_clause_type(&normal),
-            };
+        for kind in [ClauseKind::Product, ClauseKind::Arrow, ClauseKind::Record] {
+            let ancestor = paired_clause_type(&mut ctx, kind, &normal);
             let before = node_counts(&ctx);
-            let requirements = ctx.clause_requirements(kind, &normal);
+            let requirements = paired_requirements(&mut ctx, kind, &normal);
             assert_eq!(requirements.len(), 2);
             assert_eq!(requirements[1], ancestor);
             assert_eq!(node_counts(&ctx), before);
@@ -3307,6 +4169,7 @@ mod tests {
             ctx.basics.node_count(),
             ctx.products.node_count(),
             ctx.arrows.node_count(),
+            ctx.records.node_count(),
         );
         assert!(!ctx.is_subtype(&union, &bottom));
         assert_eq!(
@@ -3314,6 +4177,7 @@ mod tests {
                 ctx.basics.node_count(),
                 ctx.products.node_count(),
                 ctx.arrows.node_count(),
+                ctx.records.node_count(),
             ),
             before
         );
@@ -3339,6 +4203,7 @@ mod tests {
         ctx.basics.normalize(difference.basics) == ctx.basics.bottom()
             && ctx.products.normalize(difference.products) == ctx.products.bottom()
             && ctx.arrows.normalize(difference.arrows) == ctx.arrows.bottom()
+            && ctx.records.normalize(difference.records) == ctx.records.bottom()
     }
 
     proptest! {
@@ -3397,21 +4262,18 @@ mod tests {
             let excluded_first = excluded_first.eval(&mut ctx);
             let excluded_second = excluded_second.eval(&mut ctx);
             let current = current.eval(&mut ctx);
-            for kind in [ClauseKind::Product, ClauseKind::Arrow] {
+            for kind in [ClauseKind::Product, ClauseKind::Arrow, ClauseKind::Record] {
                 let normal = SingleNormalForm {
                     positive_constructors: if has_positive_constructor { vec![(first, second)] } else { vec![] },
                     negative_constructors: vec![(excluded_first, excluded_second)],
                     positive_variables: (0..2).filter(|i| positive_mask & (1 << i) != 0).map(Var::Free).collect(),
                     negative_variables: (0..2).filter(|i| negative_mask & (1 << i) != 0).map(Var::Bound).collect(),
                 };
-                let ancestor = match kind {
-                    ClauseKind::Product => ctx.product_clause_type(&normal),
-                    ClauseKind::Arrow => ctx.arrow_clause_type(&normal),
-                };
+                let ancestor = paired_clause_type(&mut ctx, kind, &normal);
                 // Generated literals can contradict each other syntactically;
                 // only actual non-bottom clauses occur in the ancestor stacks.
                 if ancestor == ctx.bottom() { continue; }
-                let requirements = ctx.clause_requirements(kind, &normal);
+                let requirements = paired_requirements(&mut ctx, kind, &normal);
                 let recombined = requirements.iter().fold(ctx.top(), |ty, requirement| ctx.intersect(&ty, requirement));
                 prop_assert_eq!(recombined, ancestor);
                 let expected = crate::constraints::is_subtype_of_instance(&mut ctx, &current, &ancestor);

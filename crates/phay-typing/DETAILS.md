@@ -12,10 +12,10 @@ For unfinished work, limitations, and performance investigations, see the
 ## Representation
 
 Types are sets of values, so union, intersection, and complement have their
-ordinary set meanings. Pairs, functions, and basic values form three disjoint
-value kinds. [`Dnfs`](src/types.rs) stores one Boolean expression for each
+ordinary set meanings. Pairs, functions, basic values, and records form four
+disjoint value kinds. [`Dnfs`](src/types.rs) stores one Boolean expression for each
 kind. Operations apply field by field; top in the product field means every
-pair, not every value. A variable or definition reference appears in all three
+pair, not every value. A variable or definition reference appears in all four
 fields because it can describe values of any kind.
 
 Those expressions are stored as binary decision diagrams (BDDs): shared graphs
@@ -71,6 +71,17 @@ this crate uses a generic BDD for all consumer-defined basic types.
 overlaps and complements. The crate does not prescribe a language's numeric
 hierarchy, string types, or tags.
 
+Record constructors use sorted, privately interned `TypeConfig::Label`
+identities. Labels name fields, not value types; consumer labels need equality
+but no hashing or ordering. Each field stores a full `value_type` and a separate
+`allows_absence` flag: required `Int` is `(Int, false)`, optional `Int` is
+`(Int, true)`, and absence is `(bottom, true)`. Required bottom makes a record
+empty, whereas optional bottom forbids only that field's presence. Unlisted
+fields default to absence in closed constructors and optional top in open ones,
+including labels not registered in the context. This follows [Implementing
+Set-Theoretic Types](#implementing-set-theoretic-types), Section 6.1, without
+encoding records as stored products.
+
 ## Subtyping and recursive search
 
 [`subtype.rs`](src/subtype.rs) follows the [foundation paper](#parametric-subtyping):
@@ -79,17 +90,33 @@ the check:
 
 1. Streams conjunctions separately for each value kind. A union is empty only
    when every conjunction is empty.
-2. Eliminates top-level variables using the paper's rules. This must preserve
-   dependencies on the same variables inside pair and function components.
+2. Eliminates top-level variables while preserving their shared meaning inside
+   constructor components.
 3. Checks basic conjunctions through the consumer's predicate, or decomposes
-   pair and function conjunctions into emptiness questions about their
-   components.
+   pair, function, and record conjunctions into emptiness questions about their
+   components or field values.
 
 Pair decomposition considers ways to exclude the negative pair types.
 Function decomposition checks domain coverage and the corresponding result
 requirements, using the primer's `Phi^0` search to avoid constructing every
 subset explicitly. These searches can branch substantially; they are not
 limited to comparing one constructor with another.
+
+Record decomposition follows [Revisiting Row Polymorphism](#row-polymorphism),
+Proposition 3.6. Each excluded constructor must fail at a mentioned label or an
+additional field. Checking streams every assignment of exclusions to these
+cases; an impossible default or empty required field discharges an assignment.
+An additional-field violation is possible only when all included records are
+open and the excluded record is closed. `records.rs` supplies field algebra
+and label alignment, not semantic decisions or partition enumeration.
+
+For record emptiness, Section 3.2 permits erasing noncontradictory outer variable
+literals while retaining nested occurrences. In the [tagged interpretation](#tagged-polymorphic-semantics),
+a value's outer variable memberships can vary independently of its children.
+This preserves emptiness, not equivalence: `A & { x: ~A, ... }` is not equivalent
+to `{ x: ~A, ... }`. Pairs and functions use the foundation paper's elimination
+rules. All three use the guarded recursive search below, not the record paper's
+cache layout.
 
 ### Instance memoization
 
@@ -102,8 +129,8 @@ such an instance after removing intersected atoms.
 
 The implementation covers these cases through an exact-handle fast path and
 a more general containment question. Before eliminating variables, it records
-the current product or arrow conjunction as a conditional emptiness assumption:
-it assumes the conjunction is empty while checking its expansion.
+the current product, arrow, or record conjunction as a conditional emptiness
+assumption: it assumes the conjunction is empty while checking its expansion.
 A later conjunction can reuse an active same-kind ancestor when:
 
 ```text
@@ -117,8 +144,9 @@ satisfies this relation, as does an instance with additional intersections.
 The code does not reproduce the paper's memo layout or explicitly enumerate
 sets of atoms to remove.
 
-Reuse is guarded: the search must have descended through a pair or function
-component since recording the ancestor. Merely unfolding an alias does not
+Reuse is guarded: the search must have descended through a pair component,
+function component, or record field value since recording the ancestor.
+Merely unfolding an alias or processing record labels/defaults does not
 count. Assumptions last only for their active expansion; a completed descendant
 may depend on an ancestor, so its result cannot be cached as an unconditional
 emptiness proof.
@@ -133,6 +161,8 @@ This matcher shares normalization and saturation with tallying. It neither
 calls the public tally cursor nor constructs a witness substitution. The core
 does not call back into public subtyping or use the outer emptiness assumptions;
 otherwise matching could justify itself circularly.
+The normalizer isolates variables before installing constructor-only assumptions;
+it does not reuse the checker's signed clauses or proofs.
 
 ### Fair exploration
 
@@ -193,6 +223,16 @@ Each returned substitution describes a family through its fresh parameters,
 not just one choice of interval endpoints. Families may overlap or repeat;
 the implementation does not automatically minimize or deduplicate them.
 
+Record normalization uses the row-free rules of [Revisiting Row
+Polymorphism](#row-polymorphism), Section 3.3.1, with the same field decomposition
+as checking but independent scheduling and assumptions. Variable isolation comes
+first: emptiness of `A & R` gives `A <= ~R`, whereas emptiness of `~A & R` gives
+`R <= A`. Upper bounds complement the full-type embedding, leaving other kinds
+available. The linked paper's displayed negative-variable lower bound appears
+to add an extra complement; this is not an author-confirmed erratum. The
+implementation follows Boolean equivalence. Merging, saturation, and equation
+solving operate on full types independently of constructor kind.
+
 ## Substitution, generics, and optional cleanup
 
 [`poly.rs`](src/poly.rs) applies substitutions simultaneously throughout
@@ -211,6 +251,13 @@ smallest representation, canonicalize semantic equality, or inline definitions.
 Keeping it explicit avoids adding semantic checks to every construction or
 solver step.
 
+Local constructor reductions include empty pairs, universal function types with
+empty domains, and record fields matching their open/closed defaults. These
+preserve exact variable membership and exclusions; operational upper bounds
+cannot substitute for equivalence. Rendering is separate and read-only: it
+shows stored formulas or trees, limits nested components and arguments by
+depth, and never unfolds definition bodies.
+
 Tally solutions similarly offer explicit `simplify_replacements` and
 `cleanup_parameters` operations. Cleanup uses [meaningful
 variables](#meaningful-variables): a parameter matters when replacing it with
@@ -218,6 +265,32 @@ bottom changes a replacement's meaning. Semantically irrelevant parameters
 are removed without changing the family; shared definition bodies remain
 unchanged. Combining relevant parameters or removing subsumed families is
 separate planned work, not part of this cleanup.
+
+## Record operations
+
+[`record_ops.rs`](src/record_ops.rs) implements known-label projection, immutable
+update/deletion, and right-biased concatenation using [Typing Records, Maps,
+and Structs](#records-maps-and-structs), Sections 4.1--4.2. These operations need
+temporary positive forms rather than signed constructor clauses: each form has
+explicit field constraints, openness, and a flag requiring an additional field
+to exist. Remark 4.3 reduces the paper's `S` set to this flag for open/closed
+defaults. A cursor streams forms, adding operated-on labels before decomposition
+and rejecting impossible forms before overwriting fields.
+
+Projection unions possible field values and absence permissions (equation 14).
+Transformations follow equations 15--16, discarding only the forms' outer
+additional-field existence requirements. Concatenation streams pairs of forms
+to retain correlations across union branches; optional right fields fall back
+to the left. Results are ordinary BDD-backed types. Negative constraints are
+decomposed first, and untouched nested constraints remain intact.
+
+Operations also forget outer variable membership while retaining variables in
+fields. These are sound upper bounds, not row-polymorphic preservation rules.
+Even projection can be wider with variables: projecting `x` from
+`{ x: Int, y: A }` yields `Int`, although `A = bottom` leaves no source record.
+For variable-free types projection is exact. Exact checking, normalization, and
+simplification never use this operational widening. For example,
+`open{} & ~closed{}` must still exclude the empty record when simplified.
 
 ## References
 
@@ -303,7 +376,44 @@ Giuseppe Castagna, *Typing Records, Maps, and Structs*. PACMPL 7, ICFP, 2023.
 [Author's PDF](https://www.irif.fr/~gc/papers/icfp23.pdf),
 [DOI](https://doi.org/10.1145/3607838).
 
-Develops semantic record and map types, decomposition rules, and operations
-such as field selection, concatenation, and deletion. This is background for
-possible extensions only: no section is currently implemented as record/map
-support, and there is no corresponding value-kind field or solver stage.
+Section 3 and the open/closed specialization of Sections 4.1--4.3 describe
+record semantics and decomposition. `record_ops.rs` uses Section 4.1's positive
+forms and Section 4.2's known-label projection and conservative merge formulas.
+General maps and computed keys are not implemented.
+
+### Implementing set-theoretic types
+
+Mickaël Laurent and Kim Nguyễn, *Implementing Set-Theoretic Types*.
+PACMPL 10, OOPSLA2, 2026. [Author's extended PDF](https://mlaurent.ovh/publications/stt_implem.pdf),
+[DOI](https://doi.org/10.1145/3839466).
+
+Section 6.1 describes open/closed records with optional fields, ordinary
+polymorphism, and tuple-like subtyping/tallying decomposition, without row
+polymorphism. Section 5.1 and Appendix A explain the tagged-variable account.
+These guide record representation and decomposition, without
+replacing the crate's BDD layout or recursive-search implementation.
+
+### Row polymorphism
+
+Mickaël Laurent, Pierre Donat-Bouillud, Filip Křikava, and Jan Vitek,
+*Revisiting Row Polymorphism for Set-Theoretic Types*. PACMPL 10, OOPSLA2,
+2026. [Author's extended PDF](https://mlaurent.ovh/publications/row_poly.pdf),
+[DOI](https://doi.org/10.1145/3839505).
+
+Section 3.2, Propositions 3.3 and 3.6, and Section 3.3.1 supply the row-free
+subtyping and normalization rules in `subtype.rs`, `records.rs`, and
+`constraints/normalize.rs`. Recursion uses guarded search rather than the
+paper's cache layout. Row variables are not implemented; the later sections'
+row-tallying completeness result does not establish the row-free input contracts.
+
+### Tagged polymorphic semantics
+
+Nils Gesbert, Pierre Genevès, and Nabil Layaïda, *A Logical Approach to
+Deciding Semantic Subtyping*. TOPLAS 38(1), 2015.
+[Author's PDF](https://tyrex.inria.fr/people/nils.gesbert/publis/2015-TOPLAS.pdf),
+[DOI](https://doi.org/10.1145/2812805).
+
+Section 5 gives a tagged interpretation and relates it to the convex-model
+subtyping of Castagna and Xu (2011). It supports the semantic correspondence
+used above; the crate does not implement this paper's tree-logic decision
+procedure.
