@@ -1,18 +1,19 @@
 # phay-syntax
 
-The phay syntax front end. The token enum and vocabulary tables are implemented;
-tokenization and parsing are not.
+The phay syntax front end. Tokens, vocabulary tables, source-span storage, and
+the `Lexed` container are implemented; tokenization and parsing are not.
 
 ## Module map
 
-The token module is public; the other modules are private placeholders.
+The token and source modules are public. `Lexed` is re-exported from the private
+lexer module; diagnostics remain a private placeholder.
 
 | Module | Responsibility |
 | --- | --- |
 | `src/token.rs` | Token definitions and static keyword/operator tables. |
-| `src/source.rs` | Source spans, CST identities, and their allocation table. |
+| `src/source.rs` | Immutable source text, UTF-8 byte spans, and append-only CST ID allocation. |
 | `src/diagnostic.rs` | Structured diagnostics, independent of rendering. |
-| `src/lexer.rs` | Hand-written scanning and lexical recovery. |
+| `src/lexer.rs` | `Lexed` storage; scanning and lexical recovery are not implemented. |
 
 ## Maintenance boundaries
 
@@ -24,6 +25,10 @@ The token module is public; the other modules are private placeholders.
   tests and update the exhaustive test category match for new variants.
 - Preserve exact source text, including trivia and malformed input, when
   implementing tokens and recovery.
+- Keep source text and allocated spans immutable. IDs are source-local indices,
+  not stable identities across reparses; foreign IDs are not detected.
+- Keep the first span-table entries aligned with the token vector. Future node
+  allocations append after token spans; do not reorder tokens while IDs are used.
 - Follow the workspace rules for inline unit tests and module directories.
 - Keep implemented capabilities distinct from planned work in documentation.
 

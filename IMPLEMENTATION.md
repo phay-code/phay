@@ -9,9 +9,12 @@ test inventories, or historical benchmark logs.
 
 ## Syntax front end
 
-`phay-syntax` defines tokens and static vocabulary tables. Next add source
-ownership, CST identities, and a source-span side table. Hand-written scanning
-and structured lexical diagnostics follow, with losslessness and recovery tests.
+`phay-syntax` defines tokens, vocabulary tables, source-span storage, and the
+`Lexed` container. Implement hand-written scanning next, followed by structured
+lexical diagnostics and recovery. The tokenizer must populate the container
+with contiguous nonempty token spans covering the source. Extend lexical and
+losslessness tests against actual scanning; current container tests assemble
+tokens and spans directly.
 Delimiter grouping and recursive descent grammar parsers follow in later work.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 
