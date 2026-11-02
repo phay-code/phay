@@ -2,6 +2,7 @@
 
 mod bdd;
 mod bounded_solving;
+mod campaigns;
 mod contracts;
 mod generics;
 mod models;

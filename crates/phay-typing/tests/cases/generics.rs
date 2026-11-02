@@ -2,12 +2,40 @@
 //! are observed at the consumer source, never extracted from private storage.
 
 use crate::support::checks::{assert_equivalent, config};
-use crate::support::config::{Basic, Label, Variable, context};
+use crate::support::config::{Basic, Definition, Label, Variable, context};
 use crate::support::strategies::{arb_operand, arb_variable, constructor_cases};
 use crate::support::syntax::{Field, Type};
 use phay_typing::poly::Substitution;
 use phay_typing::types::TypeVar;
 use proptest::prelude::*;
+
+#[test]
+fn kind_restricted_reference_arguments_remain_visible_to_generalization() {
+    let (mut ctx, _) = context::<Basic>();
+    let formal = Variable::Free(200);
+    let body = ctx.var(formal.clone());
+    let id = Definition::Named(0);
+    ctx.define(id.clone(), vec![formal], body);
+    let input = Variable::Free(0);
+    let argument = ctx.var(input.clone());
+    let reference = ctx.reference(id, vec![argument]);
+    let top = ctx.top();
+    let bottom = ctx.bottom();
+    let kinds = [
+        ctx.basic(Basic::from_bits(15)),
+        ctx.product(&top, &top),
+        ctx.arrow(&bottom, &top),
+        ctx.record([], phay_typing::types::RecordOpenness::Open),
+    ];
+    for kind in kinds {
+        let restricted = ctx.intersect(&reference, &kind);
+        assert_eq!(ctx.free_vars(&restricted), vec![input.clone()]);
+        let generic = ctx.generalize(&restricted, &[]);
+        assert_eq!(generic.quantified(), std::slice::from_ref(&input));
+        let instance = ctx.instantiate_at(&generic, &[top]);
+        assert_equivalent(&mut ctx, &instance, &kind);
+    }
+}
 
 proptest! {
     #![proptest_config(config("tests/proptest-regressions/generics.txt"))]

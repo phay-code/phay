@@ -2,6 +2,7 @@
 //! Do not import production test helpers or source files; keep the consumer
 //! boundary intact.
 
+pub mod campaigns;
 pub mod checks;
 pub mod config;
 pub mod models;

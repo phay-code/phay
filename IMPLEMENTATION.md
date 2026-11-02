@@ -43,12 +43,16 @@ substitution, and keep simplification optional.
 
 ### Public API conformance
 
-Complete the external behavioral suite using the API assignments and explicit
-coverage boundaries in [the test guide](crates/phay-typing/tests/README.md).
-Use mutation and fuzzing campaigns to identify missing assertions and tune CI
-case counts and deterministic budgets from measured failures and runtime data.
-Keep existing internal regressions and distinguish cross-checks from independent
-expectations and bounded coverage from unrestricted completeness.
+Extend the external suite beyond the explicit fragments in
+[the test guide](crates/phay-typing/tests/README.md) when new behavior requires it.
+Continue reviewing mutation survivors and retained fuzz failures for missing
+consumer assertions. Current independent models do not interpret arbitrary
+nested arrows, polymorphic replacements, or recursive semantics; public
+cross-checks can share implementation bugs. Keep internal regressions and avoid
+treating bounded coverage as unrestricted completeness.
+The [campaign review](crates/phay-typing/tests/CAMPAIGNS.md) identifies unresolved
+public coverage for nontrivial ancestor matching and erased matching variables;
+the focused CI mutation gate does not cover those gaps.
 
 ## Performance investigations
 

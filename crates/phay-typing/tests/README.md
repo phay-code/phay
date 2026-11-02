@@ -66,6 +66,8 @@ Behavioral groups:
   mutually recursive reservations, duplicate labels, and public data traits.
 - `cases/presentation.rs`: documented notation, depth limits, diagnostic name
   collisions, read-only observations, BDD counts, and terminal-inspection panics.
+- `cases/campaigns.rs`: retained fuzz seeds and deterministic byte smoke tests
+  using the same assertions as the libFuzzer targets.
 
 Extremes, generalization round trips, explicit argument replacement, and
 simplification visit every constructor root in each generated case. Substitution
@@ -96,6 +98,7 @@ Support modules:
 - `support/solving.rs`: shared cursor traversal with explicit search budgets.
 - `support/recursive.rs`: bounded recursive recipes with fixed arity, guarded
   edges, parameter permutations, and acyclic entry aliases.
+- `support/campaigns.rs`: total bounded byte decoders and reusable model/law checks.
 
 ## Input generation and workflows
 
@@ -279,3 +282,83 @@ Deep presentation checks allow 16 KiB per rendered view, without requiring an
 exact nesting cutoff or canonical spelling. BDD allocation counts are public;
 type-rendering checks observe source calls, unchanged definitions, and usable
 saved handles rather than inspecting private arenas.
+
+## Mutation, fuzzing, and CI
+
+Install the campaign tools separately from ordinary testing:
+
+```sh
+cargo install cargo-mutants --version 27.1.0 --locked
+cargo install cargo-fuzz --version 0.13.2 --locked
+rustup toolchain install nightly --profile minimal --component rust-src
+```
+
+The root `.cargo/mutants.toml` selects substitution, records, solution
+postprocessing, and constraint registry/merging code. Only `public_api` runs
+against each mutant; internal tests cannot hide missing consumer assertions.
+The tool edits temporary copies, not the working tree. From the workspace root:
+
+```sh
+PROPTEST_CASES=32 PROPTEST_RNG_SEED=6798954037298392076 cargo mutants --timeout 30 --build-timeout 120 --jobs 2
+```
+
+The 32-case setting bounds campaign cost; ordinary tests retain proptest's
+default case count. Inspect `mutants.out/` separately for caught, missed,
+unviable, and timed-out changes. A timeout is not a caught semantic defect.
+Review survivors for missing promised behavior, equivalent changes, or changes
+outside the consumer contract; do not add assertions about private behavior
+merely to improve a mutation score. Use `--no-config` and explicit `--file`
+and `--cargo-test-arg` options for a differently scoped campaign.
+The [campaign report](CAMPAIGNS.md) records measured outcomes and survivor review.
+CI uses the narrower reviewed selection:
+
+```sh
+PROPTEST_CASES=32 PROPTEST_RNG_SEED=6798954037298392076 cargo mutants --re '::(merge_records|compose|cleanup_parameters|collect_basics_vars)' --timeout 30 --build-timeout 120 --jobs 2
+```
+
+The broad audit is not a passing CI gate: its timeouts and unresolved survivors
+remain visible in the report rather than being excluded or counted as caught.
+
+`../fuzz/Cargo.toml` is a standalone workspace with a tracked lockfile. Its
+library target compiles `public_api.rs` without the integration cases, reusing
+only consumer-owned support. The three tiny libFuzzer wrappers call that
+library; the production crate gains no test hooks or source-path imports.
+Build and run a target from the workspace root:
+
+```sh
+cargo +nightly fuzz build --fuzz-dir crates/phay-typing/fuzz
+mkdir -p crates/phay-typing/fuzz/corpus/finite
+cp crates/phay-typing/fuzz/seeds/finite/* crates/phay-typing/fuzz/corpus/finite/
+cargo +nightly fuzz run --fuzz-dir crates/phay-typing/fuzz finite -- -seed=1 -max_len=256 -max_total_time=30 -timeout=10 -rss_limit_mb=2048
+```
+
+Repeat corpus initialization and `run` for `solver` and `recursive`.
+`finite` compares depth-two ground data or first-order arrows against the
+independent models, or evaluates up to 24 BDD operations over three atoms.
+`solver` decodes zero to two flat data/Boolean inequalities with two bounded
+variables and checks all 16 assignments and complete bounded family images,
+before and after the selected postprocessing. Unlike the fixed exhaustive
+constraint catalog, this decoder has no typed arrows. `recursive` constructs
+one to three guarded nodes and zero to two aliases, then checks unfolding,
+renaming, basic regions, and excluded value kinds. These are recursive laws,
+not an independent recursive model.
+
+Version-1 decoders zero-pad missing bytes and ignore input beyond 256 bytes.
+Record labels stay unique; graph arity, closure, parameter permutations, and
+guards are structural, so deleting bytes during libFuzzer minimization still
+produces valid inputs. The cursor/model budgets above still fail on exhaustion.
+libFuzzer's ten-second per-input limit and memory limit are external campaign
+guards, not semantic expectations or operation-preemption guarantees.
+Use `cargo +nightly fuzz tmin` to minimize a failure, then retain the relevant
+input under `fuzz/seeds/<target>/` and add it explicitly to the ordinary replay
+test. Prefer a readable behavioral regression for a newly understood defect.
+
+CI keeps ordinary stable checks and coverage, logs a decimal property seed
+from the workflow run ID, and runs 20 seconds per fuzz target. Weekly and manual
+runs use 120 seconds per target, a separate 1,024-case public property run,
+and the focused 32-case mutation campaign above. Extended property logs record
+generated inputs; uploaded artifacts retain logs, property regressions, fuzz
+corpora/failures, and mutation outcomes. Job deadlines and libFuzzer limits fail
+the job rather than turning incomplete search into success. Replay commands
+need the logged seed, case count, toolchain, and retained input; a fixed seed
+alone does not make time-bounded fuzz runs identical across machines.

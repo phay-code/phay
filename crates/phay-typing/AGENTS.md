@@ -29,6 +29,7 @@ does not define phay's language-level types or expression-typing rules.
 | `src/simplify.rs` | Optional semantic simplification in the existing representation. |
 | `src/testing.rs` | Shared test configurations, fixtures, and assertions. |
 | `tests/public_api.rs` | Consumer-side integration target; behavioral groups in `tests/cases/`, helpers in `tests/support/`, API coverage matrix in `tests/README.md`. |
+| `fuzz/` | Standalone libFuzzer workspace reusing the consumer harness; retained seeds replay in ordinary tests. |
 
 ## Maintenance boundaries
 

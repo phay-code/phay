@@ -1,3 +1,7 @@
 /target
 /tmp
 .obsidian/
+/mutants.out*
+/crates/phay-typing/fuzz/target/
+/crates/phay-typing/fuzz/corpus/
+/crates/phay-typing/fuzz/artifacts/

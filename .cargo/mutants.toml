@@ -1,0 +1,10 @@
+# Run only consumer tests; cargo-mutants edits temporary source copies.
+additional_cargo_test_args = ["--test", "public_api", "--locked"]
+examine_globs = [
+    "crates/phay-typing/src/poly.rs",
+    "crates/phay-typing/src/record_ops.rs",
+    "crates/phay-typing/src/records.rs",
+    "crates/phay-typing/src/tally.rs",
+    "crates/phay-typing/src/constraints/merge.rs",
+    "crates/phay-typing/src/constraints/mod.rs",
+]

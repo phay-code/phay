@@ -313,6 +313,13 @@ shrinking checks do not use successful semantic queries as proof of validity.
 Stateful definition tests complete each cursor before replacing reached bodies;
 they do not require redefinition during an active search to be supported.
 
+Fuzz targets compile the same consumer-owned harness as a separate library.
+Total byte decoders construct valid bounded inputs and feed the existing
+independent models or recursive laws; minimization does not rely on rejecting
+invalid graphs. Mutation campaigns run only the public integration target in
+temporary source copies, keeping consumer assertion gaps separate from internal
+test coverage. Neither technique establishes unrestricted completeness.
+
 ## References
 
 These links identify the public sources, not optional local research copies.

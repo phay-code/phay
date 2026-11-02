@@ -1,0 +1,43 @@
+[package]
+name = "phay-typing-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Compile the consumer harness as a library without its #[cfg(test)] cases.
+# No production source is imported by path and no production test hooks exist.
+[lib]
+name = "phay_typing_fuzz_harness"
+path = "../tests/public_api.rs"
+
+[dependencies]
+phay-typing = { path = ".." }
+proptest = "1"
+libfuzzer-sys = "0.4"
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "finite"
+path = "fuzz_targets/finite.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "solver"
+path = "fuzz_targets/solver.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recursive"
+path = "fuzz_targets/recursive.rs"
+test = false
+doc = false
+bench = false
