@@ -527,7 +527,7 @@ mod tests {
             c(second, beta),
             c(beta, second),
         ];
-        let solution = ctx.tally(&inputs, &[Var::Free(0)]).next(&mut ctx).unwrap();
+        let mut solution = ctx.tally(&inputs, &[Var::Free(0)]).next(&mut ctx).unwrap();
         assert_eq!((vars.get(), defs.get()), (2, 2));
         assert_eq!(solution.substitution().bindings().len(), 2);
         let domain = [Var::Bound(0), Var::Free(1)];
@@ -560,6 +560,23 @@ mod tests {
             protected
         );
         assert!(satisfies(&mut ctx, &inputs, solution.substitution()));
+        let definitions = [Name(1000), Name(1001)].map(|def| ctx.definition(&def));
+        let parameters = solution.parameters().to_vec();
+        let before = solution.substitution().bindings().to_vec();
+        solution.simplify_replacements(&mut ctx);
+        assert_eq!(solution.parameters(), parameters);
+        for ((variable, old), (after_variable, new)) in
+            before.iter().zip(solution.substitution().bindings())
+        {
+            assert_eq!(variable, after_variable);
+            assert!(equal(&mut ctx, *old, *new));
+        }
+        assert!(satisfies(&mut ctx, &inputs, solution.substitution()));
+        assert_eq!(
+            [Name(1000), Name(1001)].map(|def| ctx.definition(&def)),
+            definitions
+        );
+        assert_eq!(defs.get(), 2);
         for parameter_value in [ctx.bottom(), ctx.top()] {
             let mut instantiate = Substitution::new();
             for parameter in solution.parameters() {
@@ -587,6 +604,17 @@ mod tests {
         assert!(ctx.all_vars(&result).contains(&parameter));
         assert!(ctx.all_vars(&result).contains(&Var::Free(0)));
         let definition = ctx.definition(&Name(1000));
+        let parameters = solution.parameters().to_vec();
+        let before = solution.substitution().bindings().to_vec();
+        solution.simplify_replacements(&mut ctx);
+        assert_eq!(solution.parameters(), parameters);
+        for ((variable, old), (after_variable, new)) in
+            before.iter().zip(solution.substitution().bindings())
+        {
+            assert_eq!(variable, after_variable);
+            assert!(equal(&mut ctx, *old, *new));
+        }
+        assert!(satisfies(&mut ctx, &inputs, solution.substitution()));
         assert_eq!(solution.cleanup_parameters(&mut ctx), 0);
         assert_eq!(ctx.definition(&Name(1000)), definition);
         let formal = ctx.var(Var::Free(99));
@@ -1495,6 +1523,76 @@ mod tests {
             unconstrained
         );
         assert_eq!(solution.cleanup_parameters(&mut context), 1);
+        assert_eq!(defs.get(), 0);
+    }
+
+    #[test]
+    fn record_solution_postprocessing_preserves_shared_bindings_and_exact_exclusions() {
+        let (mut ctx, _, defs) = context();
+        let parameter = ctx.fresh_var();
+        let irrelevant = ctx.fresh_var();
+        let p = ctx.var(parameter.clone());
+        let q = ctx.var(irrelevant.clone());
+        let int = ctx.basic(Basic::Int);
+        let dead = ctx.product(&q, &ctx.bottom());
+        let value = ctx.union(&p, &dead);
+        let open = ctx.record([], RecordOpenness::Open);
+        let empty = ctx.record([], RecordOpenness::Closed);
+        let nonempty = ctx.diff(&open, &empty);
+        let body = ctx.record(
+            [("recursive", FieldType::optional(p))],
+            RecordOpenness::Closed,
+        );
+        ctx.define(Name(0), vec![parameter.clone()], body);
+        let reference = ctx.reference(Name(0), vec![value]);
+        let replacement = ctx.record(
+            [
+                ("value", FieldType::required(value)),
+                ("absent", FieldType::optional(dead)),
+                ("nested", FieldType::required(nonempty)),
+                ("reference", FieldType::required(reference)),
+            ],
+            RecordOpenness::Closed,
+        );
+        let mut substitution = Substitution::new();
+        substitution.bind(Var::Bound(1), replacement);
+        substitution.bind(Var::Bound(0), replacement);
+        let mut solution = TallySolution {
+            substitution,
+            parameters: vec![parameter.clone(), irrelevant.clone()],
+        };
+        solution.simplify_replacements(&mut ctx);
+        assert_eq!(solution.parameters(), &[parameter.clone(), irrelevant]);
+        let bindings = solution.substitution().bindings();
+        assert_eq!(
+            bindings
+                .iter()
+                .map(|(var, _)| var.clone())
+                .collect::<Vec<_>>(),
+            [Var::Bound(1), Var::Bound(0)]
+        );
+        assert_eq!(bindings[0].1, bindings[1].1);
+        let simplified = bindings[0].1;
+        assert!(equal(&mut ctx, replacement, simplified));
+        let bad = ctx.record(
+            [
+                ("value", FieldType::required(int)),
+                ("nested", FieldType::required(empty)),
+                ("reference", FieldType::required(reference)),
+            ],
+            RecordOpenness::Closed,
+        );
+        assert!(!ctx.is_subtype(&bad, &simplified));
+        assert_eq!(solution.cleanup_parameters(&mut ctx), 1);
+        assert_eq!(solution.parameters(), std::slice::from_ref(&parameter));
+        for choice in [ctx.bottom(), ctx.top(), int] {
+            let mut instantiate = Substitution::new();
+            instantiate.bind(parameter.clone(), choice);
+            let before = ctx.substitute(&instantiate, &replacement);
+            let after = ctx.substitute(&instantiate, &solution.substitution().bindings()[0].1);
+            assert!(equal(&mut ctx, before, after));
+        }
+        assert_eq!(ctx.definition(&Name(0)), Some((vec![parameter], body)));
         assert_eq!(defs.get(), 0);
     }
 

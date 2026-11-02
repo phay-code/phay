@@ -3,8 +3,10 @@
 //! Use [`TypeContext::simplify`] after constructing or transforming a type.
 //! For example, a pair with an empty component cannot contain any values, so
 //! it can be removed from a union. Simplification also handles redundancies
-//! inside pair components, function input/output types, and reference arguments.
-//! Record constructors and their field values are preserved without simplification.
+//! inside pair components, function input/output types, record fields, and
+//! reference arguments. Required empty fields make a record empty; optional
+//! empty fields require absence. Fields matching the open/closed default can
+//! be omitted without changing the record's meaning.
 //! It preserves the meaning of type variables rather than assigning them types.
 //!
 //! Simplification is optional: type construction and constraint solving do not
@@ -38,7 +40,9 @@
 //! ```
 
 use crate::bdd::Bdd;
-use crate::types::{ArrowAtom, BasicAtom, Dnfs, ProductAtom, RecordAtom, TypeConfig, TypeContext};
+use crate::types::{
+    ArrowAtom, BasicAtom, Dnfs, ProductAtom, RecordAtom, RecordOpenness, TypeConfig, TypeContext,
+};
 use std::collections::HashMap;
 
 /// Selects a kind-local arena and keeps equal BDD indexes in different arenas
@@ -178,10 +182,12 @@ impl<T: TypeConfig> TypeContext<T> {
     /// Returns an equivalent type with redundant parts removed where possible.
     ///
     /// For example, a pair with an empty component becomes the empty type.
-    /// Simplification also applies inside pairs, function types, and reference
-    /// arguments. Variables retain their meaning, regardless of whether they
-    /// are marked free. References may disappear when redundant, but definition
-    /// bodies are neither inlined into the result nor changed.
+    /// Simplification also applies inside pairs, function types, record fields,
+    /// and reference arguments. Required empty fields make records empty;
+    /// optional empty fields require absence. Fields matching the open/closed
+    /// default can be omitted. Variables retain their meaning, regardless of
+    /// whether they are marked free. References may disappear when redundant,
+    /// but definition bodies are neither inlined into the result nor changed.
     ///
     /// Call this explicitly when a smaller representation is useful; constructors
     /// and tallying do not call it automatically. It does not guarantee the
@@ -194,7 +200,8 @@ impl<T: TypeConfig> TypeContext<T> {
     /// internal variables for subtype checks, even when the result is small.
     /// It introduces no new variables in the result, generates no definition
     /// identifiers, and leaves registered definitions unchanged.
-    /// Record constructors are preserved without simplifying their field values.
+    /// Record-operation approximations are not used: exclusions and variable
+    /// membership retain their exact meaning under every shared assignment.
     ///
     /// # Panics
     ///
@@ -249,13 +256,6 @@ impl Simplifier {
         if field.is_terminal() {
             return field;
         }
-        // Record constructor simplification is deferred. Keep the expression
-        // intact at this constructor rather than interpreting its fields. The
-        // variable/reference shell still needs ordinary semantic reduction.
-        if kind == Kind::Record && matches!(context.records.node_atom(field), RecordAtom::Record(_))
-        {
-            return field;
-        }
         if let Some(&result) = self.fields.get(&(kind, field)) {
             return result;
         }
@@ -294,6 +294,11 @@ impl Simplifier {
     /// collapse A -> top or A -> bottom: the former retains its domain requirement,
     /// and the latter can contain diverging functions.
     ///
+    /// Required empty record fields give bottom; optional empty fields mean
+    /// absence. Omit only fields equal to the constructor's default. An empty
+    /// open constructor gives record-local top, not global top. Never derive
+    /// positive operation forms here: their widening is not equivalence.
+    ///
     /// Reference arguments are simplified, but bodies are never entered by this
     /// traversal. Semantic reduction may still unfold them through subtyping.
     fn atom<T: TypeConfig>(&mut self, context: &mut TypeContext<T>, kind: Kind, field: Bdd) -> Bdd {
@@ -310,12 +315,37 @@ impl Simplifier {
             }
             Kind::Record => {
                 let atom = context.records.node_atom(field).clone();
-                let atom = match atom {
-                    RecordAtom::Ref(id, args) => {
-                        RecordAtom::Ref(id, self.arguments(context, &args))
-                    }
-                    atom => atom,
-                };
+                let atom =
+                    match atom {
+                        RecordAtom::Record(mut record) => {
+                            // A syntactically empty required field kills the entire
+                            // constructor, even if an earlier field is undefined.
+                            if record.fields.iter().any(|(_, field)| {
+                                !field.may_be_absent && field.value_type == bottom
+                            }) {
+                                return bottom.records;
+                            }
+                            for (_, field) in &mut record.fields {
+                                field.value_type = self.simplify(context, &field.value_type);
+                                if !field.may_be_absent && field.value_type == bottom {
+                                    return bottom.records;
+                                }
+                            }
+                            let open = record.openness == RecordOpenness::Open;
+                            let default_value = if open { top } else { bottom };
+                            record.fields.retain(|(_, field)| {
+                                !field.may_be_absent || field.value_type != default_value
+                            });
+                            if open && record.fields.is_empty() {
+                                return top.records;
+                            }
+                            RecordAtom::Record(record)
+                        }
+                        RecordAtom::Ref(id, args) => {
+                            RecordAtom::Ref(id, self.arguments(context, &args))
+                        }
+                        atom => atom,
+                    };
                 context.records.atom(atom)
             }
             Kind::Product => {
@@ -493,6 +523,7 @@ impl Simplifier {
 mod tests {
     use super::*;
     use crate::testing::{Basic, Ctx, Var, arb_expr, type_node_count};
+    use crate::types::FieldType;
     use proptest::prelude::*;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -541,7 +572,8 @@ mod tests {
     }
 
     #[test]
-    fn record_constructors_are_preserved_without_interpreting_values() {
+    #[should_panic(expected = "reference to an undefined definition")]
+    fn reached_undefined_record_values_follow_the_semantic_check_contract() {
         let mut ctx = Ctx::new_test();
         let unknown = ctx.new_def_id();
         let reference = ctx.reference(unknown, vec![]);
@@ -549,7 +581,237 @@ mod tests {
             [("x", crate::types::FieldType::optional(reference))],
             crate::types::RecordOpenness::Open,
         );
-        assert_eq!(ctx.simplify(&record), record);
+        ctx.simplify(&record);
+    }
+
+    #[test]
+    #[should_panic(expected = "reference argument count differs from the definition's arity")]
+    fn reached_wrong_arity_record_values_are_rejected() {
+        let mut ctx = Ctx::new_test();
+        let id = ctx.new_def_id();
+        ctx.define(id.clone(), vec![Var::Bound(0)], ctx.top());
+        let reference = ctx.reference(id, vec![]);
+        let record = ctx.record(
+            [("x", FieldType::optional(reference))],
+            RecordOpenness::Open,
+        );
+        ctx.simplify(&record);
+    }
+
+    #[test]
+    fn record_empty_fields_and_defaults_respect_presence_and_openness() {
+        let mut ctx = Ctx::new_test();
+        let bottom = ctx.bottom();
+        let top = ctx.top();
+        let int = ctx.basic(Basic::Int);
+        let str_ = ctx.basic(Basic::Str);
+        let impossible = ctx.intersect(&int, &str_);
+        let empty = ctx.record([], RecordOpenness::Closed);
+        let universe = Dnfs {
+            records: top.records,
+            ..bottom
+        };
+        let open = ctx.record([], RecordOpenness::Open);
+        check(&mut ctx, open, universe);
+        check(&mut ctx, empty, empty);
+        for openness in [RecordOpenness::Open, RecordOpenness::Closed] {
+            for value in [bottom, impossible] {
+                let required = ctx.record([("x", FieldType::required(value))], openness);
+                check(&mut ctx, required, bottom);
+                let negative = ctx.not(&required);
+                check(&mut ctx, negative, top);
+                let optional = ctx.record([("x", FieldType::optional(value))], openness);
+                let absent = ctx.record([("x", ctx.absent_field())], openness);
+                let expected = if openness == RecordOpenness::Open {
+                    absent
+                } else {
+                    empty
+                };
+                let result = check(&mut ctx, optional, expected);
+                assert!(!ctx.is_equivalent(&result, &bottom));
+            }
+            let optional_top = ctx.record([("x", FieldType::optional(top))], openness);
+            let expected = if openness == RecordOpenness::Open {
+                universe
+            } else {
+                optional_top
+            };
+            check(&mut ctx, optional_top, expected);
+            let required_top = ctx.record([("x", FieldType::required(top))], openness);
+            check(&mut ctx, required_top, required_top);
+            assert!(!ctx.is_equivalent(&required_top, &universe));
+        }
+        let excludes_record = ctx.not(&open);
+        let not_universe = ctx.not(&universe);
+        check(&mut ctx, excludes_record, not_universe);
+        // Record-kind top is not the full default value type of an open field.
+        let nested = ctx.record([("x", FieldType::optional(open))], RecordOpenness::Open);
+        let expected = ctx.record([("x", FieldType::optional(universe))], RecordOpenness::Open);
+        check(&mut ctx, nested, expected);
+        assert!(!ctx.is_equivalent(&expected, &open));
+    }
+
+    #[test]
+    fn record_fields_simplify_all_value_kinds_and_restore_atom_order() {
+        let mut ctx = Ctx::new_test();
+        let int = ctx.basic(Basic::Int);
+        let str_ = ctx.basic(Basic::Str);
+        let impossible = ctx.intersect(&int, &str_);
+        let absorbed = ctx.union(&int, &impossible);
+        let pair = ctx.product(&absorbed, &int);
+        let arrow = ctx.arrow(&absorbed, &pair);
+        let inner = ctx.record(
+            [("x", FieldType::optional(impossible))],
+            RecordOpenness::Closed,
+        );
+        let first = ctx.union(&absorbed, &pair);
+        let second = ctx.union(&arrow, &inner);
+        let values = ctx.union(&first, &second);
+        let old = ctx.record(
+            [("value", FieldType::required(values))],
+            RecordOpenness::Open,
+        );
+        let tag = ctx.var(Var::Bound(0));
+        let guarded = ctx.intersect(&old, &tag);
+        let not_tag = ctx.not(&tag);
+        let expression = ctx.union(&guarded, &not_tag);
+        // Intern the rewritten atom after the original node and its children.
+        let pair = ctx.product(&int, &int);
+        let arrow = ctx.arrow(&int, &pair);
+        let inner = ctx.record([], RecordOpenness::Closed);
+        let first = ctx.union(&int, &pair);
+        let second = ctx.union(&arrow, &inner);
+        let values = ctx.union(&first, &second);
+        let expected = ctx.record(
+            [("value", FieldType::required(values))],
+            RecordOpenness::Open,
+        );
+        check(&mut ctx, old, expected);
+        let result = ctx.simplify(&expression);
+        assert!(ctx.is_equivalent(&expression, &result));
+    }
+
+    #[test]
+    fn record_boolean_redundancy_is_reduced_without_erasing_existence() {
+        for reverse in [false, true] {
+            let mut ctx = Ctx::new_test();
+            let int = ctx.basic(Basic::Int);
+            let (narrow, wide) = if reverse {
+                let wide = ctx.record([("x", FieldType::optional(int))], RecordOpenness::Open);
+                (
+                    ctx.record([("x", FieldType::required(int))], RecordOpenness::Closed),
+                    wide,
+                )
+            } else {
+                let narrow = ctx.record([("x", FieldType::required(int))], RecordOpenness::Closed);
+                (
+                    narrow,
+                    ctx.record([("x", FieldType::optional(int))], RecordOpenness::Open),
+                )
+            };
+            let union = ctx.union(&narrow, &wide);
+            check(&mut ctx, union, wide);
+            let intersection = ctx.intersect(&narrow, &wide);
+            check(&mut ctx, intersection, narrow);
+            let difference = ctx.diff(&narrow, &wide);
+            let bottom = ctx.bottom();
+            check(&mut ctx, difference, bottom);
+            let all = ctx.record([], RecordOpenness::Open);
+            let empty = ctx.record([], RecordOpenness::Closed);
+            let nonempty = ctx.diff(&all, &empty);
+            let result = ctx.simplify(&nonempty);
+            assert!(ctx.is_equivalent(&nonempty, &result));
+            assert!(!ctx.is_equivalent(&result, &all));
+            assert!(!ctx.is_subtype(&empty, &result));
+            let nested = ctx.record(
+                [("nested", FieldType::required(nonempty))],
+                RecordOpenness::Closed,
+            );
+            let result = ctx.simplify(&nested);
+            assert!(ctx.is_equivalent(&nested, &result));
+            let bad = ctx.record(
+                [("nested", FieldType::required(empty))],
+                RecordOpenness::Closed,
+            );
+            assert!(!ctx.is_subtype(&bad, &result));
+        }
+    }
+
+    #[test]
+    fn record_outer_and_nested_variables_keep_shared_assignments() {
+        let mut ctx = Ctx::new_test();
+        let a = ctx.var(Var::Free(0));
+        let b = ctx.var(Var::Bound(0));
+        let not_a = ctx.not(&a);
+        let int = ctx.basic(Basic::Int);
+        let record = ctx.record(
+            [
+                ("x", FieldType::required(not_a)),
+                ("y", FieldType::optional(b)),
+            ],
+            RecordOpenness::Open,
+        );
+        let positive = ctx.intersect(&a, &record);
+        let negative = ctx.intersect(&not_a, &record);
+        let expression = ctx.union(&positive, &negative);
+        let mut simplifier = Simplifier::default();
+        for original in [positive, negative, expression, record] {
+            let result = simplifier.simplify(&mut ctx, &original);
+            assert!(ctx.is_equivalent(&original, &result));
+            for replacement in [ctx.bottom(), ctx.top(), int, record] {
+                let mut sigma = crate::poly::Substitution::new();
+                sigma.bind(Var::Free(0), replacement);
+                sigma.bind(Var::Bound(0), int);
+                let before = ctx.substitute(&sigma, &original);
+                let after = ctx.substitute(&sigma, &result);
+                assert!(ctx.is_equivalent(&before, &after));
+            }
+        }
+        assert!(!ctx.is_equivalent(&positive, &record));
+    }
+
+    #[test]
+    fn recursive_record_arguments_simplify_without_changing_shared_definitions() {
+        let mut ctx = Ctx::new_test();
+        let formal = ctx.var(Var::Bound(0));
+        let id = ctx.new_def_id();
+        let tail = ctx.reference(id.clone(), vec![formal]);
+        let body = ctx.record(
+            [
+                ("value", FieldType::required(formal)),
+                ("next", FieldType::optional(tail)),
+            ],
+            RecordOpenness::Closed,
+        );
+        ctx.define(id.clone(), vec![Var::Bound(0)], body);
+        let int = ctx.basic(Basic::Int);
+        let str_ = ctx.basic(Basic::Str);
+        let either = ctx.union(&int, &str_);
+        let argument = ctx.intersect(&either, &int);
+        let reference = ctx.reference(id.clone(), vec![argument]);
+        let result = ctx.simplify(&reference);
+        assert!(ctx.is_equivalent(&reference, &result));
+        match ctx.records.node_atom(result.records) {
+            RecordAtom::Ref(actual, args) => {
+                assert_eq!(actual, &id);
+                assert_eq!(args, &[int]);
+            }
+            _ => panic!("recursive record body must not be inlined"),
+        }
+        assert_eq!(ctx.definition(&id), Some((vec![Var::Bound(0)], body)));
+        let empty_id = ctx.new_def_id();
+        let empty_ref = ctx.reference(empty_id.clone(), vec![]);
+        let empty_body = ctx.record(
+            [("next", FieldType::required(empty_ref))],
+            RecordOpenness::Open,
+        );
+        ctx.define(empty_id.clone(), vec![], empty_body);
+        assert_eq!(ctx.simplify(&empty_ref), ctx.bottom());
+        assert_eq!(ctx.definition(&empty_id), Some((vec![], empty_body)));
+        let empty = ctx.record([], RecordOpenness::Closed);
+        ctx.define(empty_id, vec![], empty);
+        let result = ctx.simplify(&empty_ref);
+        assert!(ctx.is_equivalent(&result, &empty));
     }
 
     #[test]
@@ -747,6 +1009,19 @@ mod tests {
         let mut arrow_top = bottom;
         arrow_top.arrows = top.arrows;
         assert_eq!(ctx.simplify(&arrow), arrow_top);
+        for fields in [
+            [
+                ("undefined", FieldType::required(reference)),
+                ("empty", FieldType::required(bottom)),
+            ],
+            [
+                ("empty", FieldType::required(bottom)),
+                ("undefined", FieldType::required(reference)),
+            ],
+        ] {
+            let record = ctx.record(fields, RecordOpenness::Open);
+            assert_eq!(ctx.simplify(&record), bottom);
+        }
         assert!(ctx.definition(&id).is_none());
     }
 
@@ -802,14 +1077,21 @@ mod tests {
         let int = ctx.basic(Basic::Int);
         let product = ctx.product(&a, &int);
         let arrow = ctx.arrow(&product, &product);
+        let record = ctx.record(
+            [
+                ("x", FieldType::required(arrow)),
+                ("y", FieldType::optional(arrow)),
+            ],
+            RecordOpenness::Closed,
+        );
         let mut simplifier = Simplifier::default();
-        let first = simplifier.simplify(&mut ctx, &arrow);
+        let first = simplifier.simplify(&mut ctx, &record);
         let before = (
             simplifier.fields.len(),
             simplifier.containment.len(),
             type_node_count(&ctx),
         );
-        assert_eq!(simplifier.simplify(&mut ctx, &arrow), first);
+        assert_eq!(simplifier.simplify(&mut ctx, &record), first);
         assert_eq!(
             (
                 simplifier.fields.len(),
@@ -892,6 +1174,31 @@ mod tests {
             expected.basics = atoms[size as usize].basics;
             assert_eq!(result, expected);
             assert_eq!(simplifier.fields.len(), size as usize + 1);
+            assert!(type_node_count(&ctx) - before <= 64 * size as usize);
+        }
+    }
+
+    #[test]
+    fn shared_record_dags_are_rewritten_once_per_node_without_path_expansion() {
+        for size in [8, 64, 256] {
+            let mut ctx = Ctx::new_test();
+            let int = ctx.basic(Basic::Int);
+            let atoms: Vec<_> = (0..size).map(|i| ctx.var(Var::Bound(i))).collect();
+            let record = ctx.record([("x", FieldType::required(int))], RecordOpenness::Closed);
+            let mut root = record.records;
+            for atom in atoms.iter().rev() {
+                let guarded = ctx.records.intersect(atom.records, root);
+                root = ctx.records.union(guarded, root);
+                assert_eq!(ctx.records.high(root), ctx.records.lazy(root));
+            }
+            let original = Dnfs {
+                records: root,
+                ..ctx.bottom()
+            };
+            let before = type_node_count(&ctx);
+            let mut simplifier = Simplifier::default();
+            assert_eq!(simplifier.simplify(&mut ctx, &original), record);
+            assert_eq!(simplifier.fields.len(), size as usize + 2); // guards, record, Int
             assert!(type_node_count(&ctx) - before <= 64 * size as usize);
         }
     }

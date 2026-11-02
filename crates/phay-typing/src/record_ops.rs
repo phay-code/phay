@@ -23,6 +23,11 @@
 //! Semantic checks may generate internal variables, but operations generate no
 //! definition identifiers and leave registered definitions unchanged.
 //!
+//! Call [`TypeContext::simplify`] explicitly to reduce a result before rendering
+//! it. Simplification preserves that result's meaning, including any operational
+//! overapproximation; it cannot recover discarded precision. Formatting itself
+//! neither simplifies types nor unfolds recursive definitions.
+//!
 //! # Example
 //!
 //! Insert a required field, then remove it. Absence is reported independently
@@ -474,6 +479,84 @@ mod tests {
         let projected = ctx.record_project(&updated, &"x").unwrap();
         let top = ctx.top();
         equal_field(&mut ctx, projected, FieldType::required(top));
+    }
+
+    #[test]
+    fn raw_and_simplified_operation_results_render_presence_and_defaults() {
+        let mut ctx = Ctx::new_test();
+        let int = ctx.basic(Basic::Int);
+        let str_ = ctx.basic(Basic::Str);
+        let source = ctx.record([("x", FieldType::optional(int))], RecordOpenness::Closed);
+        let updated = ctx.record_update(&source, "x", &str_).unwrap();
+        let deleted = ctx.record_delete(&source, &"x").unwrap();
+        let simplified = ctx.simplify(&deleted);
+        let open = ctx.record([], RecordOpenness::Open);
+        let open_deleted = ctx.record_delete(&open, &"x").unwrap();
+        let open_simplified = ctx.simplify(&open_deleted);
+        let optional = ctx.record([("x", FieldType::optional(str_))], RecordOpenness::Closed);
+        let merged = ctx.record_concat(&source, &optional).unwrap();
+        let merged = ctx.simplify(&merged);
+        let before = type_node_count(&ctx);
+        for (ty, text) in [
+            (source, "{ x?: Int }"),
+            (updated, "{ x: Str }"),
+            (deleted, "{ x?: ⊥ }"),
+            (simplified, "{}"),
+            (open_deleted, "{ x?: ⊥, ... }"),
+            (open_simplified, "{ x?: ⊥, ... }"),
+            (merged, "{ x?: Int | Str }"),
+        ] {
+            assert_eq!(ctx.display(&ty).to_string(), text);
+            assert!(ctx.tree(&ty).to_string().starts_with("records\n"));
+        }
+        assert_eq!(type_node_count(&ctx), before);
+    }
+
+    #[test]
+    fn simplified_operation_results_keep_nested_exclusions_and_recursive_names() {
+        let mut ctx = Ctx::new_test();
+        let all = ctx.record([], RecordOpenness::Open);
+        let empty = ctx.record([], RecordOpenness::Closed);
+        let nonempty = ctx.diff(&all, &empty);
+        let source = ctx.record(
+            [("nested", FieldType::required(nonempty))],
+            RecordOpenness::Closed,
+        );
+        let merged = ctx.record_concat(&source, &empty).unwrap();
+        let simplified = ctx.simplify(&merged);
+        assert!(ctx.is_equivalent(&merged, &simplified));
+        assert!(ctx.display(&merged).to_string().contains("~{}"));
+        assert!(ctx.display(&simplified).to_string().contains("~{}"));
+        let widened = ctx.record_concat(&nonempty, &empty).unwrap();
+        let simplified = ctx.simplify(&widened);
+        assert!(ctx.is_equivalent(&widened, &simplified));
+        // Simplification preserves the operation's upper bound; it cannot
+        // recover an existence requirement that concatenation already dropped.
+        assert!(ctx.is_equivalent(&simplified, &all));
+        assert!(!ctx.is_equivalent(&simplified, &nonempty));
+
+        let def = ctx.new_def_id();
+        let recursive = ctx.reference(def.clone(), vec![]);
+        let body = ctx.record(
+            [("next", FieldType::optional(recursive))],
+            RecordOpenness::Closed,
+        );
+        ctx.define(def.clone(), vec![], body);
+        let source = ctx.record(
+            [("nested", FieldType::required(recursive))],
+            RecordOpenness::Closed,
+        );
+        let int = ctx.basic(Basic::Int);
+        let updated = ctx.record_update(&source, "x", &int).unwrap();
+        let simplified = ctx.simplify(&updated);
+        let expected = format!("{{ nested: {def}, x: Int }}");
+        let before = type_node_count(&ctx);
+        for ty in [updated, simplified] {
+            assert_eq!(ctx.display(&ty).to_string(), expected);
+            assert!(ctx.tree(&ty).to_string().contains(&expected));
+        }
+        assert_eq!(type_node_count(&ctx), before);
+        assert_eq!(ctx.definition(&def), Some((vec![], body)));
     }
 
     #[test]
@@ -995,6 +1078,22 @@ mod tests {
         #![proptest_config(ProptestConfig { cases: 128, failure_persistence: None, ..ProptestConfig::default() })]
 
         #[test]
+        fn record_simplification_preserves_independent_tagged_membership(source in arb_flat_type()) {
+            let mut ctx = Ctx::new_test();
+            let labels = fixture_labels(&mut ctx);
+            let input = source.eval(&mut ctx);
+            let variables = ctx.all_vars(&input);
+            let result = ctx.simplify(&input);
+            prop_assert!(ctx.is_equivalent(&input, &result));
+            prop_assert!(ctx.all_vars(&result).iter().all(|var| variables.contains(var)));
+            // Pointwise tag assignments share each variable between the root
+            // and its fields. No subtype or operation decomposition is used.
+            for value in flat_values() {
+                prop_assert_eq!(member(&ctx, &result, value, &labels), source.contains(value));
+            }
+        }
+
+        #[test]
         fn projection_of_monomorphic_records_agrees_with_exhaustive_membership(
             source in arb_flat_type(), replacements in prop::array::uniform2(0u8..8),
         ) {
@@ -1031,16 +1130,27 @@ mod tests {
             let projected = ctx.record_project(&input, &label).unwrap();
             let updated = ctx.record_update(&input, label, &value_type).unwrap();
             let deleted = ctx.record_delete(&input, &label).unwrap();
+            let simplified_projection = ctx.simplify(&projected.value_type);
+            let simplified_update = ctx.simplify(&updated);
+            let simplified_delete = ctx.simplify(&deleted);
+            prop_assert!(ctx.is_equivalent(&updated, &simplified_update));
+            prop_assert!(ctx.is_equivalent(&deleted, &simplified_delete));
+            prop_assert!(ctx.is_equivalent(&projected.value_type, &simplified_projection));
             for value in flat_values().iter().step_by(31).filter(|value| source.contains(value)) {
                 let ValueKind::Record(fields) = &value.kind else { unreachable!() };
                 match fields.iter().find(|(name, _)| *name == label) {
                     None => prop_assert!(projected.may_be_absent),
-                    Some((_, child)) => prop_assert!(member(&ctx, &projected.value_type, child, &labels)),
+                    Some((_, child)) => {
+                        prop_assert!(member(&ctx, &projected.value_type, child, &labels));
+                        prop_assert!(member(&ctx, &simplified_projection, child, &labels));
+                    }
                 }
                 for tags in 0..4 {
                     let replacement = Value { tags: 1, kind: ValueKind::Basic(2) };
-                    prop_assert!(member(&ctx, &updated, &change(value, label, Some(replacement), tags), &labels));
+                    prop_assert!(member(&ctx, &updated, &change(value, label, Some(replacement.clone()), tags), &labels));
                     prop_assert!(member(&ctx, &deleted, &change(value, label, None, tags), &labels));
+                    prop_assert!(member(&ctx, &simplified_update, &change(value, label, Some(replacement), tags), &labels));
+                    prop_assert!(member(&ctx, &simplified_delete, &change(value, label, None, tags), &labels));
                 }
             }
         }
@@ -1056,12 +1166,15 @@ mod tests {
             let left_ty = left.eval(&mut ctx);
             let right_ty = right.eval(&mut ctx);
             let result = ctx.record_concat(&left_ty, &right_ty).unwrap();
+            let simplified = ctx.simplify(&result);
+            prop_assert!(ctx.is_equivalent(&result, &simplified));
             let left_values: Vec<_> = flat_values().iter().step_by(257).filter(|value| left.contains(value)).take(24).collect();
             let right_values: Vec<_> = flat_values().iter().step_by(193).filter(|value| right.contains(value)).take(24).collect();
             for left in left_values {
                 for right in &right_values {
                     for tags in 0..4 {
                         prop_assert!(member(&ctx, &result, &concatenate(left, right, tags), &labels));
+                        prop_assert!(member(&ctx, &simplified, &concatenate(left, right, tags), &labels));
                     }
                 }
             }

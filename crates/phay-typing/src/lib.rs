@@ -27,8 +27,8 @@
 //! operations, exact checking, and tallying, including recursive definitions
 //! under the input requirements below. Record transformations are conservative
 //! upper bounds; exact checking and tallying do not use their approximations.
-//! Simplification preserves record constructors without simplifying their field
-//! values.
+//! Optional simplification also reduces record fields and Boolean redundancy,
+//! preserving exact exclusions and shared variable meanings.
 //!
 //! # Using this crate
 //!

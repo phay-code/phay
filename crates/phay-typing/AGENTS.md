@@ -64,6 +64,9 @@ does not define phay's language-level types or expression-typing rules.
 - Keep simplification and parameter cleanup explicit and outside the independent
   solver and cursor pulls. Preserve solution families, binding domains, and
   shared definition bodies when postprocessing.
+- Simplify record fields with exact equivalences, not positive operation forms.
+  Omit fields only when both value type and absence match the open/closed default;
+  preserve outer variable membership and additional-field existence constraints.
 
 ## Verification
 

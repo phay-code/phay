@@ -9,33 +9,12 @@ test inventories, or historical benchmark logs.
 
 ## Planned work
 
-1. Complete record-aware simplification and review operation-result rendering.
-   Preserve exact subtyping and tallying and the conservative transformation
-   boundary described in [the design mapping](crates/phay-typing/DETAILS.md#record-extension).
-   Defer computed keys, key-type partitions, typed defaults, and mutation. No
-   cardinality changes to `TypeBasic` are needed.
-2. Add row polymorphism later. Consider Castagna and Peyrot's *Polymorphic
+1. Add row polymorphism later. Consider Castagna and Peyrot's *Polymorphic
    Records for Dynamic Languages* (2025), Laurent et al.'s *Revisiting Row
    Polymorphism for Set-Theoretic Types* (2026), and any relevant literature
    available then. The design is not yet selected.
 
-### Record integration
-
-Record checking and tallying use the published row-free rules and guarded
-recursive search mapped in `DETAILS.md`. Do not use the later row-variable
-extensions for the remaining integration. Complete record-aware simplification
-and review operation-result rendering. Simplification currently preserves
-record constructors without simplifying their field values. Projection and
-transformations use temporary positive forms; keep their operational widening
-outside semantic simplification.
-
-When adapting Section 3.3.1 of the linked 2026 row paper, retain the existing
-`Normalizer::isolate` bound directions: `A & R` empty gives `A <= ~R`, whereas
-`~A & R` empty gives `R <= A`. The displayed negative-variable lower bound in
-the author's PDF appears to add an extra complement to `R`; this is not an
-author-confirmed erratum. Use the direct Boolean equivalence and the existing
-normalizer rather than copying that display literally. A kind-local upper
-bound must complement the full-type embedding, leaving other kinds available.
+Computed keys, key-type partitions, typed defaults, and mutation remain deferred.
 
 ### Solution postprocessing
 

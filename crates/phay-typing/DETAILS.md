@@ -231,11 +231,12 @@ subtyping and independent constraint normalization handle Boolean combinations
 of constructors and ordinary variables. Recursive checking and tallying use
 the existing guarded search and generic equation solver. `record_ops.rs`
 provides known-label projection, update, deletion, and right-biased concatenation.
-Simplification preserves record constructors and their values unchanged,
-while still reducing variable/reference expressions when supported.
+Optional simplification reduces record field values and Boolean redundancy
+without using the operations' conservative approximations.
 The extension does not add computed keys, typed defaults, row variables, or
 mutation.
-The remaining work is tracked in the [implementation notes](../../IMPLEMENTATION.md).
+Possible further extensions are tracked in the
+[implementation notes](../../IMPLEMENTATION.md).
 
 ### Representation and field semantics
 
@@ -324,6 +325,12 @@ finds no substitutable outer variable may the protected literals be removed
 and constructors decomposed. `TypeVar::is_free` remains unrelated to solver
 protection. Reuse the existing query-local variable order.
 
+These bound directions follow Boolean equivalence. Section 3.3.1's displayed
+negative-variable lower bound in the linked author's PDF appears to add an
+extra complement to `R`; this is not an author-confirmed erratum. The
+implementation retains `R <= A`, not `~R <= A`. Upper bounds complement the
+full-type embedding of a kind-local clause, leaving other value kinds available.
+
 Reference unfolding keeps the existing context and definition contracts.
 Field emptiness enters the checker's bounded search like other component
 emptiness; field alternatives use pending-aware OR, while paths and partition
@@ -399,6 +406,34 @@ or transformation results. Missing-label policy belongs to the consumer:
 projection exposes present values and absence separately, without introducing a
 nil basic type. Computed-key formulas, typed defaults, and mutation remain out of
 scope.
+
+### Simplification and presentation
+
+Record simplification uses the same bottom-up BDD rewriting and exact subtype
+checks as the other value kinds. Required empty fields make a constructor empty;
+optional empty fields become absence. After simplifying value types, it omits
+optional `top` fields in open constructors and absent fields in closed ones,
+because they match the respective defaults. Required fields are never omitted
+for matching a default's value type alone. An empty open constructor becomes
+record-kind top, not the universe of all values.
+
+Boolean reduction preserves both outer variable membership and additional-field
+existence. For example, `open{} & ~closed{}` still excludes the empty record.
+The simplifier never derives the temporary positive operation forms. Doing so
+would lose precisely the constraints that distinguish semantic equivalence from
+an operation's upper bound. Reference arguments are simplified; registered
+definition bodies and formal parameters stay unchanged. Tally postprocessing
+shares this rewriting across replacements without changing binding domains or
+parameter metadata; parameter cleanup remains a separate explicit operation.
+
+Formula and tree rendering use the stored representation without semantic
+queries, simplification, or definition unfolding. Required fields use `x: T`,
+optional fields use `x?: T`, absence uses `x?: ⊥`, and `...` marks an open
+default. Simplifying deletion results can turn a closed `{ x?: ⊥ }` into
+`{}`, but the corresponding open exclusion must remain explicit. Simplifying
+an operation result preserves its existing upper bound, not a more precise
+image that the operation discarded. Nested values and reference arguments are
+depth-limited; recursive references show their names rather than their bodies.
 
 ## References
 

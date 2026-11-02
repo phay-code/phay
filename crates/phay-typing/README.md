@@ -87,8 +87,11 @@ One substitution spans all fields and value kinds; selected variables can stay
 protected. Construction, formatting, generic instantiation, substitution, and
 variable collection also support records. The recursive-input requirements
 below apply to records too.
-Simplification preserves record constructors without simplifying their fields.
-Handle equality remains a representation comparison.
+Explicit `simplify` calls also reduce record field values and redundant Boolean
+parts. A required empty field makes the record empty; an optional empty field
+requires absence. Fields matching the open/closed default can disappear, but
+exclusions and shared variable meanings stay exact. Handle equality remains a
+representation comparison.
 
 For a known label, `record_project` returns a `FieldType`: its `value_type`
 describes possible present values and `may_be_absent` reports possible absence.
@@ -109,6 +112,11 @@ fields; without row polymorphism, they cannot preserve an unknown record's full
 polymorphic shape. Projection is exact for variable-free inputs, but can be
 wider for polymorphic inputs. These approximations do not affect checking or
 tallying. See `record_ops` Rustdoc for contracts and an example.
+
+You can simplify operation results before displaying them. Simplification
+preserves the computed upper bound; it does not recover precision already lost
+by the operation. Formatting itself is read-only and does not simplify types
+or unfold recursive definitions.
 
 ## Recursive inputs and limits
 
