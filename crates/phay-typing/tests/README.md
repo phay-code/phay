@@ -18,10 +18,10 @@ Normal `cargo test` and the workspace CI commands include this target.
 
 The target exercises public subtyping, solving, substitution, generics, variable
 queries, and simplification, as well as its own configurations and generators.
-Generated inputs are finite; hand-built equations also exercise recursive solver
-outputs. Independent models cover the ground fragments specified below.
-Recursive input generators and broader stateful workflows remain planned.
-Constructor-dispatch checks still test only the adapter, not semantic correctness.
+Inputs include finite syntax, guarded recursive graph recipes, and stateful
+definition workflows. Independent models cover the ground fragments specified
+below; recursive checks use laws and public API cross-checks. Constructor-dispatch
+checks still test only the adapter, not semantic correctness.
 
 Behavioral groups:
 
@@ -53,6 +53,19 @@ Behavioral groups:
 - `cases/bdd.rs`: exhaustive three-atom truth tables and Boolean operations.
 - `cases/bounded_solving.rs`: exhaustive bounded input assignments and solution
   family images, before and after solution postprocessing.
+- `cases/recursive.rs`: generated recursive inputs, unfolding and renaming,
+  argument substitution/composition, generics, relevance, simplification, and
+  usable solver results. Recipe invariants are checked separately from queries.
+- `cases/workflows.rs`: live references and aliases across completed queries,
+  redefinition, saved value handles, simplification, solving, rendering, and
+  unrelated definitions, checked against a ground definition model.
+- `cases/records.rs`: exact bounded projection, transformation witnesses,
+  right-biased concatenation, defaults, variable precision limits, recursive
+  fields, and operation errors. General transformations are upper bounds.
+- `cases/contracts.rs`: dependency/arity errors, fresh-ID reservation/collisions,
+  mutually recursive reservations, duplicate labels, and public data traits.
+- `cases/presentation.rs`: documented notation, depth limits, diagnostic name
+  collisions, read-only observations, BDD counts, and terminal-inspection panics.
 
 Extremes, generalization round trips, explicit argument replacement, and
 simplification visit every constructor root in each generated case. Substitution
@@ -81,6 +94,10 @@ Support modules:
 - `support/models/`: independent membership models using owned syntax, with no
   library normalization, subtyping, or solving calls.
 - `support/solving.rs`: shared cursor traversal with explicit search budgets.
+- `support/recursive.rs`: bounded recursive recipes with fixed arity, guarded
+  edges, parameter permutations, and acyclic entry aliases.
+
+## Input generation and workflows
 
 The mixed strategy has maximum edge depth three and at most four children per
 node (four explicit record labels), hence at most 85 type occurrences. The
@@ -101,10 +118,26 @@ shrinking preserves the witness construction. Shared-interval and fully protecte
 queries use depth-two operands. These general solving properties sample bottom,
 top, and heterogeneous parameter choices, not every member of a family.
 
-Reference/recursive input generators and broader stateful workflows are planned.
-Hand-built reference and recursive-output cases do not replace those features.
-Bounded labels and basic families do not establish coverage of arbitrary
-configurations.
+Recursive recipes have one to three guarded definitions and zero to two entry
+aliases. Each definition declares two parameters, including a non-free one.
+Every cyclic edge is beneath a pair component, either function component, or a
+required/optional record field value. Recursive arguments only preserve or swap
+the two parameters, so a fixed argument pair reaches at most two instantiations
+per definition; finite payloads cannot create growing argument types. Aliases
+form a chain into the guarded graph. Targets are rebuilt after shrinking so
+they stay in range. Structural checks and shrink/backtrack tests validate the
+recipe's closure, arity, regularity, and contractivity independently of semantic
+queries. This does not cover arbitrary recursive graphs or provide an independent
+recursive semantic oracle.
+
+Stateful traces use three initially defined ground slots and one alias pointing
+to a slot. Every trace retains a four-action query/redefinition prefix and has
+up to 12 additional actions. Ground bodies cannot introduce alias cycles or
+undeclared dependencies, and every cursor completes before a used definition
+changes. The model checks both live references and saved non-reference values.
+Shrinking preserves the prefix, defined slots, and valid ground bodies. Bounded
+labels, graph shapes, and basic families do not cover arbitrary configurations
+or operation histories.
 
 ## Independent models and exhaustive domains
 
@@ -153,13 +186,20 @@ ground models. Replacement handles are opaque, so decoding their basic subsets
 still uses public comparisons; that observation step is not an independent
 replacement interpreter. No result establishes unrestricted solver completeness.
 
+Record-operation properties restrict each generated ground source to closed
+records with two optional basic-valued fields. The independent data model
+classifies all 25 missing/value combinations. Projection must match these
+observations exactly. Updates, deletions, and all pairs of input records for
+concatenation produce concrete expected output witnesses; the operation's result
+must include them. This tests soundness, not exactness of general transformations.
+Separate cases cover open defaults, variable-induced widening, and recursive
+field values outside this finite witness domain.
+
 ## Public API coverage matrix
 
-This matrix assigns all public API groups a test responsibility. **Harness**
-means only setup/adapter checks exist. **Behavioral** identifies implemented
-contract/property checks, not complete coverage of the row. **Planned** means
-the behavior has no tests in this integration target yet; existing internal
-tests are not counted here. Remaining groups will live under `cases/`.
+This matrix assigns all public API groups a test responsibility. Statuses identify
+implemented checks, not complete coverage of every behavior or input in the row.
+Existing inline unit tests are not counted here.
 
 Expectation kinds:
 
@@ -177,42 +217,42 @@ Expectation kinds:
 | `TypeBasic::conjunction_is_empty` | Configuration/subtyping: exact consumer semantics, including overlaps and empty basics | Model, exhaustive | Harness predicate checked against direct membership |
 | `TypeBasic::{is_subtype_of, overlaps}` | Configuration/subtyping: default pairwise queries agree with the consumer model | Model, exhaustive | Independent exhaustive checks for all pairs in both configurations |
 | `TypeBasic::containment_conjunction_is_empty` | Configuration/subtyping: hierarchical configuration, without applying the helper to partial overlaps or finite covers | Model, exhaustive | Harness hierarchy checked over every positive/negative subset |
-| `TypeContext::{new, fresh_var, fresh_def_id}` | Configuration/definitions: construction, source calls, identifier reservation and collisions | Contract | Harness construction/source smoke checks; full contracts planned |
+| `TypeContext::{new, fresh_var, fresh_def_id}` | Configuration/definitions: construction, source calls, identifier reservation and collisions | Contract | Construction/source observations, reserved/registered/forward-reference collisions, and recovery after rejected IDs |
 | `TypeContext::{top, bottom, basic, var}` | Subtyping/construction: all value kinds, basics, variables, extremes, kind disjointness | Contract/law, model | Behavioral finite laws and counterexamples; bit-set and hierarchy cases |
 | `TypeContext::{product, arrow, record}` | Subtyping/construction: variance, mixed nesting, fields/defaults, empty components, function divergence and domain requirements | Contract/law, model for supported fragments | Behavioral laws; independent ground data and first-order arrow models; nested arrows/variables outside model scope |
-| `RecordOpenness`, `FieldType::{required, optional}`, `FieldType` fields, `TypeContext::absent_field` | Records/construction: required/optional/absent/impossible combinations, open/closed defaults, duplicate labels | Contract/law, model | Behavioral presence/default checks and independent ground record model; duplicate-label errors planned |
+| `RecordOpenness`, `FieldType::{required, optional}`, `FieldType` fields, `TypeContext::absent_field` | Records/construction: required/optional/absent/impossible combinations, open/closed defaults, duplicate labels | Contract/law, model | Presence/default checks, independent ground record model, duplicate-label rejection, and record-operation outcomes |
 | `TypeContext::{union, intersect, not, diff}` | Subtyping: Boolean laws, full-type complements, cross-kind combinations | Contract/law, model | Behavioral laws and independent ground-fragment model checks |
-| `TypeContext::{is_subtype, is_equivalent}` | Subtyping: positive and negative cases, shared variables, recursive definitions, independent construction orders | Contract/law, cross-check, model, exhaustive | Behavioral finite comparisons and independent ground models/catalogs; recursive input generation planned |
-| `TypeContext::{free_vars, meaningful_vars, is_meaningful}` | Variables/generics: classification versus semantic relevance, negative and recursive occurrences | Contract/law, cross-check, model | Behavioral finite queries, order/filtering and bottom-replacement cross-checks; recursive cases/models planned |
-| `Substitution::{new, default, bind, bindings}`, `TypeContext::{substitute, compose}` | Substitution: simultaneous replacement, rebinding, unmapped variables, composition, every constructor and reference argument | Contract/law, model | Behavioral syntax-backed substitution, composition, shared-variable and finite-argument checks; recursive references planned |
-| `Polytype::{quantified, clone}`, `TypeContext::{generalize, instantiate, instantiate_at}` | Generics: keep-free selection, argument order, fresh instances, round trips, incorrect arity | Contract/law, cross-check | Behavioral finite properties and arity error; recursive/reference workflows planned |
-| `TypeContext::{define, definition, reference}` | Definitions: declared dependencies, arguments, aliases, guarded recursion, redefinition between completed queries, reached invalid references | Contract/law, cross-check | Behavioral finite argument/body-preservation cases; broader definition/error/recursive workflows planned |
-| `Constraint` fields, `TypeContext::tally` | Solving: shared constraints, protection, empty/contradictory/known-satisfiable inputs, lazy construction | Contract/law, cross-check, model | Behavioral bounded random inputs, syntax witnesses, intervals, constructor conflicts, free/bound/generated protection, lazy source observations |
+| `TypeContext::{is_subtype, is_equivalent}` | Subtyping: positive and negative cases, shared variables, recursive definitions, independent construction orders | Contract/law, cross-check, model, exhaustive | Finite and generated recursive comparisons; independent ground models/catalogs; live definition workflows |
+| `TypeContext::{free_vars, meaningful_vars, is_meaningful}` | Variables/generics: classification versus semantic relevance, negative and recursive occurrences | Contract/law, cross-check, model | Finite/recursive collection, filtering, and relevance cross-checks, including forwarded but irrelevant parameters; no independent polymorphic oracle |
+| `Substitution::{new, default, bind, bindings}`, `TypeContext::{substitute, compose}` | Substitution: simultaneous replacement, rebinding, unmapped variables, composition, every constructor and reference argument | Contract/law, model | Syntax-backed replacement/composition for finite and recursive reference arguments, with unchanged definition bodies |
+| `Polytype::{quantified, clone}`, `TypeContext::{generalize, instantiate, instantiate_at}` | Generics: keep-free selection, argument order, fresh instances, round trips, incorrect arity | Contract/law, cross-check | Finite and recursive argument/instantiation workflows, observed fresh names, irrelevant parameters, and arity errors |
+| `TypeContext::{define, definition, reference}` | Definitions: declared dependencies, arguments, aliases, guarded recursion, redefinition between completed queries, reached invalid references | Contract/law, cross-check | Closure/arity errors, unused/positional parameters, returned metadata, guarded graphs, aliases, and modeled redefinition workflows |
+| `Constraint` fields, `TypeContext::tally` | Solving: shared constraints, protection, empty/contradictory/known-satisfiable inputs, lazy construction | Contract/law, cross-check, model | Finite and recursive witnesses, shared bounds/conflicts, protection, lazy source observations, modeled definition workflows, and reached-reference errors |
 | `Tally::{next, poll_next}` | Solving: sound results, bounded-domain coverage, suspension, exhaustion, independent cursors, early drop | Contract/law, cross-check, model, exhaustive | Behavioral workflows; exhaustive two-region family images against independent expectations for the stated constraint grammar |
 | `TallySolution::{substitution, parameters, into_parts}` | Solving: usable family parameters, binding domains, generated definitions and lifetime after cursor drop | Contract/law, cross-check | Behavioral sampled instantiation, metadata, solved-substitution stability, pair/record recursive outputs and lifetime after result/cursor drop |
 | `TallySolution::{simplify_replacements, cleanup_parameters}` | Solving/simplification: unchanged families and definitions, retained binding domains, irrelevant parameters | Contract/law, cross-check, exhaustive for specified fragments | Behavioral preservation plus exhaustive bounded family images in four processing modes |
-| `TypeContext::simplify` | Simplification: equivalent output, retained dependencies, unchanged definitions, no canonical-handle requirement | Contract/law, cross-check, model | Behavioral finite preservation and ground-model query answers; recursive input cases planned |
-| `TypeContext::{record_project, record_update, record_delete, record_concat}` | Records: concrete field behavior, error cases, exact projection where promised, conservative transformation results | Contract/law, model | Planned |
-| `RecordOperationError::{NotRecord, fmt, source}` | Records/presentation: public error matching and standard error/display behavior | Contract | Planned |
-| `TypeContext::{display, tree}`, `RenderedDnfs`, `RenderedDnfTrees`, public `Debug` implementations | Presentation: documented formatting, nested-depth limits, named references, read-only behavior; do not require canonical output | Contract | Rendering smoke check only; full contracts planned |
-| Public handle/data traits (`Dnfs`, `FieldType`, `RecordOpenness`, `Constraint`, `RecordOperationError`) | Construction/presentation: copy/clone and representation equality/hash where available, without inferring semantic equality | Contract; derived mechanics need no separate algorithm oracle | Lowering copies and compares handles; other smoke checks planned |
+| `TypeContext::simplify` | Simplification: equivalent output, retained dependencies, unchanged definitions, no canonical-handle requirement | Contract/law, cross-check, model | Finite/recursive preservation, ground-model query answers, and repeated calls across definition changes |
+| `TypeContext::{record_project, record_update, record_delete, record_concat}` | Records: concrete field behavior, error cases, exact projection where promised, conservative transformation results | Contract/law, model | Independent bounded projection/images; defaults, right priority, bottom/error cases, variable precision limits, and recursive fields |
+| `RecordOperationError::{NotRecord, fmt, source}` | Records/presentation: public error matching and standard error/display behavior | Contract | Error matching, display/source, and both concat operands validated even when the other is bottom |
+| `TypeContext::{display, tree}`, `RenderedDnfs`, `RenderedDnfTrees`, public `Debug` implementations | Presentation: documented formatting, nested-depth limits, named references, read-only behavior; do not require canonical output | Contract | Notation and exported views, depth limits, unresolved/unfolded-reference boundaries, diagnostic collisions, source/definition observations |
+| Public handle/data traits (`Dnfs`, `FieldType`, `RecordOpenness`, `Constraint`, `RecordOperationError`) | Construction/presentation: copy/clone and representation equality/hash where available, without inferring semantic equality | Contract; derived mechanics need no separate algorithm oracle | Public copy/clone/equality/hash/debug smoke checks and saved-handle workflows |
 | `BddContext::{new, default, top, bottom, atom}` | BDD: terminals, equality-based atom identities, context-local handles | Contract, model | Equality-only atoms and terminals exercised by exhaustive truth-table checks |
 | `BddContext::{union, intersect, not, diff, normalize}` | BDD: truth-table semantics and Boolean normalization | Model, exhaustive | Exhaustive three-atom truth functions and operand pairs; not all stored graph shapes |
-| `BddContext::{node_atom, high, lazy, low, node_count}` | BDD: public inspection contracts and documented terminal panics | Contract, model | Public branches independently evaluated against truth tables; count/panic contracts planned |
-| `BddContext::{display, tree}`, `Rendered`, `RenderedTree`, `Bdd` handle traits | BDD/presentation: formula/tree behavior, no hidden type-atom semantics or semantic-equality claims | Contract | Planned |
+| `BddContext::{node_atom, high, lazy, low, node_count}` | BDD: public inspection contracts and documented terminal panics | Contract, model | Truth-table branch evaluation, terminal panics, empty/count/retention observations, and read-only inspection |
+| `BddContext::{display, tree}`, `Rendered`, `RenderedTree`, `Bdd` handle traits | BDD/presentation: formula/tree behavior, no hidden type-atom semantics or semantic-equality claims | Contract | Public notation/views, read-only node counts, saved atoms, and handle-trait smoke checks |
 
-Across the planned semantic groups, exercise basics, variables, top/bottom,
-products, arrows, records, Boolean operators, and mixed nesting. Definitions and
-recursion need separately validated generators. A model must state the fragment
+When extending these groups, exercise basics, variables, top/bottom, products,
+arrows, records, Boolean operators, and mixed nesting. Preserve separate validity
+checks for definition/recursive generators. A model must state the fragment
 for which its representatives are exhaustive; depth-limited sampling alone
 cannot prove containment or absence of solutions. Full arrow modeling is not a
 prerequisite for arrow contract/law coverage.
 
 ## Failure handling and boundaries
 
-Use proptest's failure persistence, not just successful random runs. Each group
-saves to its own `tests/proptest-regressions/<group>.txt`; Cargo runs the target
-with the package as its working directory. `PROPTEST_CASES` and
+Use proptest's failure persistence, not just successful random runs. Each property
+group saves to its own `tests/proptest-regressions/<group>.txt`; Cargo runs the
+target with the package as its working directory. `PROPTEST_CASES` and
 `PROPTEST_RNG_SEED` can adjust/replay these tests using normal proptest settings.
 Keep important minimized failures as readable regression tests as well.
 
@@ -234,3 +274,8 @@ solution. Data-model queries allow 100,000 candidate values; bounded
 solver checks allow 65,536 family instances per query/processing mode. Exhaustion
 fails the test rather than weakening an expected answer. These limits do not
 change the exhaustive domains described above.
+
+Deep presentation checks allow 16 KiB per rendered view, without requiring an
+exact nesting cutoff or canonical spelling. BDD allocation counts are public;
+type-rendering checks observe source calls, unchanged definitions, and usable
+saved handles rather than inspecting private arenas.

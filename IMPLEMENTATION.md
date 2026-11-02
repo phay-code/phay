@@ -44,9 +44,9 @@ substitution, and keep simplification optional.
 ### Public API conformance
 
 Complete the external behavioral suite using the API assignments and explicit
-coverage gaps in [the test guide](crates/phay-typing/tests/README.md). Add
-recursive input generators, broader stateful workflows, and mutation/fuzzing
-campaigns. The guide states the finite models' scope and untested API contracts.
+coverage boundaries in [the test guide](crates/phay-typing/tests/README.md).
+Use mutation and fuzzing campaigns to identify missing assertions and tune CI
+case counts and deterministic budgets from measured failures and runtime data.
 Keep existing internal regressions and distinguish cross-checks from independent
 expectations and bounded coverage from unrestricted completeness.
 
@@ -111,6 +111,18 @@ environment or defaulting to an empty one could silently inspect an unsubstitute
 component. Consider a private wrapper pairing the type handle with its environment
 at every recursive entry point. Do not implement this without a measured need
 and an API that enforces propagation.
+
+### Public solver-witness latency
+
+An unseeded debug `cargo test --quiet` run exceeded its external 120-second
+allowance with only
+`cases::solving::syntax_witnesses_require_solutions_for_every_constructor`
+unfinished. No seed or input was captured, so this is not a replayable regression
+or a semantic failure. Capture the generated syntax, constructor, and operation
+stage before diagnosing it; witness checking, search, and family checking can
+have different costs. `PROPTEST_VERBOSE=2` with `--nocapture` records generated
+inputs. A successful seeded run does not bound other random cases, and polling
+fuel does not interrupt individual type operations.
 
 ### Captured property-test seeds
 

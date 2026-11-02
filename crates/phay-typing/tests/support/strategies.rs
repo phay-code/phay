@@ -1,7 +1,7 @@
 //! Bounded finite-type generation. Record fields occupy fixed distinct label
 //! slots, so ordinary proptest shrinking cannot introduce duplicate labels.
 //! Ground-data and first-order arrow strategies also preserve the independent
-//! models' fragments. Reference/recursive input generators remain planned work.
+//! models' fragments. Guarded recursive graph recipes live in `recursive.rs`.
 
 use super::config::{Basic, Label, Variable};
 use super::syntax::{Field, Type};

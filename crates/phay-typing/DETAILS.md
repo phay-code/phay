@@ -307,6 +307,12 @@ states each model and exhaustive domain, including the public comparison step
 needed to observe opaque solver replacements. Constructor lowering alone is not
 a semantic oracle.
 
+Recursive input recipes preserve fixed arity and guarded cycles while restricting
+recursive arguments to a finite set of permutations. Their structural and
+shrinking checks do not use successful semantic queries as proof of validity.
+Stateful definition tests complete each cursor before replacing reached bodies;
+they do not require redefinition during an active search to be supported.
+
 ## References
 
 These links identify the public sources, not optional local research copies.
