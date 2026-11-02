@@ -1,7 +1,7 @@
 //! Bounded finite-type generation. Record fields occupy fixed distinct label
 //! slots, so ordinary proptest shrinking cannot introduce duplicate labels.
-//! Reference/recursive generators and composite semantic oracles remain separate
-//! planned work.
+//! Ground-data and first-order arrow strategies also preserve the independent
+//! models' fragments. Reference/recursive input generators remain planned work.
 
 use super::config::{Basic, Label, Variable};
 use super::syntax::{Field, Type};
@@ -74,6 +74,66 @@ pub fn arb_solver_operand() -> BoxedStrategy<Type> {
 /// Zero to three jointly interpreted inequalities, not prefiltered for success.
 pub fn arb_constraints() -> impl Strategy<Value = Vec<(Type, Type)>> {
     prop::collection::vec((arb_solver_operand(), arb_solver_operand()), 0..=3)
+}
+
+/// Ground data syntax for the independent model: no variables or typed arrows,
+/// depth two, and two fixed record labels. Functions remain observable through
+/// top/complement even though this fragment cannot constrain their behavior.
+pub fn arb_ground_data() -> BoxedStrategy<Type> {
+    let leaf = prop_oneof![
+        Just(Type::Top),
+        Just(Type::Bottom),
+        arb_basic().prop_map(Type::Basic)
+    ];
+    leaf.prop_recursive(2, 16, 2, |inner| {
+        let field = prop::option::of((inner.clone(), any::<bool>()));
+        prop_oneof![
+            (inner.clone(), inner.clone())
+                .prop_map(|(a, b)| Type::Product(Box::new(a), Box::new(b))),
+            (prop::array::uniform2(field), any::<bool>()).prop_map(|(slots, open)| Type::Record {
+                fields: slots
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, field)| field.map(|(value, allows_absence)| Field {
+                        label: Label(i as u8),
+                        value,
+                        allows_absence
+                    }))
+                    .collect(),
+                open,
+            }),
+            compound(inner.clone(), Constructor::Union),
+            compound(inner.clone(), Constructor::Intersection),
+            compound(inner.clone(), Constructor::Difference),
+            compound(inner, Constructor::Complement),
+        ]
+    })
+    .boxed()
+}
+
+/// First-order arrows with basic two-region domains, Boolean basic codomains,
+/// and outer Boolean nesting. No constructor component can shrink into a type
+/// outside the arrow model's declared fragment.
+pub fn arb_flat_arrow_formula() -> BoxedStrategy<Type> {
+    let codomain = prop_oneof![
+        Just(Type::Top),
+        Just(Type::Bottom),
+        (0u8..4).prop_map(|bits| Type::Basic(Basic::from_bits(bits))),
+        (0u8..4).prop_map(|bits| Type::Complement(Box::new(Type::Basic(Basic::from_bits(bits))))),
+    ];
+    let arrow = (0u8..4, codomain).prop_map(|(domain, codomain)| {
+        Type::Arrow(
+            Box::new(Type::Basic(Basic::from_bits(domain))),
+            Box::new(codomain),
+        )
+    });
+    prop_oneof![4 => arrow, 1 => Just(Type::Top), 1 => Just(Type::Bottom), 1 => arb_basic().prop_map(Type::Basic)]
+        .prop_recursive(2,16,2,|inner| prop_oneof![
+            compound(inner.clone(),Constructor::Union),
+            compound(inner.clone(),Constructor::Intersection),
+            compound(inner.clone(),Constructor::Difference),
+            compound(inner,Constructor::Complement),
+        ]).boxed()
 }
 
 /// Every root is visited in each property case, rather than hoping a randomly
@@ -282,6 +342,37 @@ mod tests {
                 if step % 3 == 0 {
                     tree.complicate();
                     check(tree.current());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn independent_model_strategies_preserve_their_fragments_during_shrinking() {
+        use crate::support::models::{arrows, data};
+        let mut runner = TestRunner::deterministic();
+        for (strategy, arrow) in [(arb_ground_data(), false), (arb_flat_arrow_formula(), true)] {
+            for _ in 0..32 {
+                let mut tree = strategy.new_tree(&mut runner).unwrap();
+                let check = |ty: Type| {
+                    if arrow {
+                        assert!(ty.depth() <= 4 && ty.node_count() <= 19);
+                        arrows::compare(&ty, &Type::Top);
+                    } else {
+                        assert!(ty.depth() <= 2 && ty.node_count() <= 7);
+                        data::compare(&ty, &Type::Top);
+                    }
+                };
+                for step in 0..128 {
+                    check(tree.current());
+                    if !tree.simplify() {
+                        break;
+                    }
+                    check(tree.current());
+                    if step % 3 == 0 {
+                        tree.complicate();
+                        check(tree.current());
+                    }
                 }
             }
         }

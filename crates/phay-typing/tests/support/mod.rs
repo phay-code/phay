@@ -4,5 +4,7 @@
 
 pub mod checks;
 pub mod config;
+pub mod models;
+pub mod solving;
 pub mod strategies;
 pub mod syntax;

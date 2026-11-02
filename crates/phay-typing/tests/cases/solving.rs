@@ -7,70 +7,22 @@ use crate::support::checks::{assert_equivalent, config};
 use crate::support::config::{
     Basic, Config, Context, Definition, Label, SourceCounts, Variable, context,
 };
+use crate::support::solving::{Budget, drain};
 use crate::support::strategies::{
     arb_basic, arb_constraints, arb_operand, arb_solver_operand, constructor_cases,
 };
 use crate::support::syntax::Type;
 use phay_typing::poly::Substitution;
-use phay_typing::tally::{Constraint, Tally, TallySolution};
+use phay_typing::tally::{Constraint, TallySolution};
 use phay_typing::types::{Dnfs, FieldType, RecordOpenness, TypeVar};
 use proptest::prelude::*;
 use std::task::Poll;
 
 type Sigma = Substitution<Config<Basic>>;
 type Solution = TallySolution<Config<Basic>>;
-type Cursor = Tally<Config<Basic>>;
 
 fn c(subtype: Dnfs, supertype: Dnfs) -> Constraint {
     Constraint { subtype, supertype }
-}
-
-/// Per-cursor continuation and result limits, not semantic bounds. Reaching a
-/// limit panics rather than returning None. Count even zero-cost ready results.
-struct Budget {
-    steps: usize,
-    families: usize,
-}
-
-impl Budget {
-    fn new() -> Self {
-        Self {
-            steps: 65_536,
-            families: 256,
-        }
-    }
-
-    fn pull(&mut self, ctx: &mut Context, cursor: &mut Cursor) -> Option<Solution> {
-        loop {
-            assert!(self.steps > 0, "solver continuation budget exhausted");
-            let allowance = self.steps.min(64);
-            let mut fuel = allowance;
-            let result = cursor.poll_next(ctx, &mut fuel);
-            assert!(fuel <= allowance, "polling increased fuel");
-            self.steps -= allowance - fuel;
-            match result {
-                Poll::Pending => assert!(fuel < allowance, "pending search made no progress"),
-                Poll::Ready(solution) => {
-                    if solution.is_some() {
-                        assert!(self.families > 0, "solver family budget exhausted");
-                        self.families -= 1;
-                    }
-                    return solution;
-                }
-            }
-        }
-    }
-}
-
-fn drain(ctx: &mut Context, cursor: &mut Cursor) -> Vec<Solution> {
-    let mut budget = Budget::new();
-    let mut solutions = Vec::new();
-    while let Some(solution) = budget.pull(ctx, cursor) {
-        solutions.push(solution);
-    }
-    assert!(cursor.next(ctx).is_none());
-    assert!(matches!(cursor.poll_next(ctx, &mut 0), Poll::Ready(None)));
-    solutions
 }
 
 fn first(ctx: &mut Context, inputs: &[Constraint], protected: &[Variable]) -> Solution {
