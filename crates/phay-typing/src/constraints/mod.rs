@@ -131,6 +131,41 @@ pub(crate) fn poll_subtype_of_conjunction_instance<T: TypeConfig>(
         .map(|result| result.is_some())
 }
 
+/// Checks containment with every variable in both operands protected.
+///
+/// This is an independent fixed-substitution check, not a search for another
+/// instance. No public subtype call, outer assumption, or witness extraction
+/// enters normalization/saturation. `Pending` is unknown, never noncontainment.
+/// Context, definitions, freshness, and allowance limitations are those of
+/// [`poll_subtype_of_conjunction_instance`]. Equal handles succeed immediately.
+pub(crate) fn poll_subtype<T: TypeConfig>(
+    context: &mut TypeContext<T>,
+    current: &Dnfs,
+    expected: &Dnfs,
+    mut fuel: usize,
+) -> Poll<bool> {
+    if current == expected {
+        return Poll::Ready(true);
+    }
+    if fuel == 0 {
+        return Poll::Pending;
+    }
+    let mut protected = context.all_vars(current);
+    for variable in context.all_vars(expected) {
+        if !protected.contains(&variable) {
+            protected.push(variable);
+        }
+    }
+    let constraints = [Constraint {
+        subtype: *current,
+        supertype: *expected,
+    }];
+    let registry = VariableRegistry::from_constraints(context, &constraints, &protected);
+    saturate::Saturator::with_registry(&constraints, Rc::new(registry))
+        .poll_next(context, &mut fuel)
+        .map(|result| result.is_some())
+}
+
 /// Builds the matching query without unfolding definitions or normalizing BDDs.
 ///
 /// Freshen every ancestor variable once and protect every current variable.
@@ -445,6 +480,54 @@ mod tests {
             context.arrows.node_count(),
             context.records.node_count(),
         )
+    }
+
+    #[test]
+    fn fixed_subtype_checks_protect_both_variable_classes_and_reference_arguments() {
+        let mut ctx = Ctx::new_test();
+        let int = ctx.basic(Basic::Int);
+        for variable in [Var::Free(0), Var::Bound(0)] {
+            let alpha = ctx.var(variable.clone());
+            let smaller = ctx.intersect(&alpha, &int);
+            assert_eq!(
+                poll_subtype(&mut ctx, &smaller, &alpha, 256),
+                Poll::Ready(true)
+            );
+            assert_eq!(
+                poll_subtype(&mut ctx, &alpha, &int, 256),
+                Poll::Ready(false)
+            );
+            assert_eq!(
+                poll_subtype(&mut ctx, &int, &alpha, 256),
+                Poll::Ready(false)
+            );
+            let def = ctx.new_def_id();
+            ctx.define(def.clone(), vec![variable], alpha);
+            let reference = ctx.reference(def, vec![alpha]);
+            assert_eq!(
+                poll_subtype(&mut ctx, &reference, &int, 256),
+                Poll::Ready(false)
+            );
+            assert_eq!(
+                poll_subtype(&mut ctx, &int, &reference, 256),
+                Poll::Ready(false)
+            );
+            assert_eq!(
+                poll_subtype(&mut ctx, &reference, &alpha, 256),
+                Poll::Ready(true)
+            );
+        }
+    }
+
+    #[test]
+    fn fixed_subtype_zero_fuel_is_unknown_except_for_identical_handles() {
+        let mut ctx = Ctx::new_test();
+        let int = ctx.basic(Basic::Int);
+        let alpha = ctx.var(Var::Bound(0));
+        let before = node_counts(&ctx);
+        assert_eq!(poll_subtype(&mut ctx, &alpha, &alpha, 0), Poll::Ready(true));
+        assert_eq!(poll_subtype(&mut ctx, &alpha, &int, 0), Poll::Pending);
+        assert_eq!(node_counts(&ctx), before);
     }
 
     #[test]

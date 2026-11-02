@@ -157,6 +157,22 @@ ancestor into known conjuncts, trying its kind restriction and positive
 constructors first. All requirements share one renaming and solver state, so
 different conjuncts cannot use incompatible substitutions.
 
+Variable elimination already constructs some useful substitutions: negative
+variables become complements of fresh variables, and positive variables gain
+fresh constructor alternatives. Each active ancestor retains its instance under
+these branch-local substitutions. Before searching for an unknown substitution,
+the independent constraint core checks containment in this known instance with
+every variable protected. This avoids rediscovering a mapping already available
+to the checker, including when unfolding gives Boolean-equivalent components
+different stored handles. It is not Boolean normalization or semantic caching by
+canonical type handles.
+
+Known instances retain the original ancestor's scope and guard depth. They are
+restored between variable-elimination branches and when a clause finishes, even
+when the result is pending or refuted. Only a successful fixed containment check
+can close the current guarded obligation. Its failure says nothing about other
+possible instances and does not enter the general containment cache.
+
 This matcher shares normalization and saturation with tallying. It neither
 calls the public tally cursor nor constructs a witness substitution. The core
 does not call back into public subtyping or use the outer emptiness assumptions;
@@ -291,6 +307,34 @@ Even projection can be wider with variables: projecting `x` from
 For variable-free types projection is exact. Exact checking, normalization, and
 simplification never use this operational widening. For example,
 `open{} & ~closed{}` must still exclude the empty record when simplified.
+
+## Testing boundary
+
+Inline unit tests can inspect implementation invariants. The separate
+`tests/public_api.rs` integration target instead compiles against the public
+library, enforcing the same access restrictions as a consumer. Its owned syntax
+and configurations do not reuse production test helpers or expose private
+storage. Independent membership models determine expected containment for
+explicit ground fragments. The data model partitions values by query-visible
+membership rather than treating shallow samples as exhaustive; the separate
+arrow model has a narrower first-order scope. Other behavioral laws and public
+workflow checks can share implementation bugs. The [test guide](tests/README.md)
+states each model and exhaustive domain, including the public comparison step
+needed to observe opaque solver replacements. Constructor lowering alone is not
+a semantic oracle.
+
+Recursive input recipes preserve fixed arity and guarded cycles while restricting
+recursive arguments to a finite set of permutations. Their structural and
+shrinking checks do not use successful semantic queries as proof of validity.
+Stateful definition tests complete each cursor before replacing reached bodies;
+they do not require redefinition during an active search to be supported.
+
+Fuzz targets compile the same consumer-owned harness as a separate library.
+Total byte decoders construct valid bounded inputs and feed the existing
+independent models or recursive laws; minimization does not rely on rejecting
+invalid graphs. Mutation campaigns run only the public integration target in
+temporary source copies, keeping consumer assertion gaps separate from internal
+test coverage. Neither technique establishes unrestricted completeness.
 
 ## References
 

@@ -4,6 +4,8 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * 1'
 
 permissions:
   contents: read
@@ -14,6 +16,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Decimal, logged, and replayable; do not silently replace proptest defaults
+  # for case counts in the ordinary checks or coverage jobs.
+  PROPTEST_RNG_SEED: ${{ github.run_id }}
 
 jobs:
   checks:
@@ -40,8 +45,21 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Run unit tests and doctests
-        run: cargo test --workspace --locked
+      - name: Run tests and doctests
+        run: |
+          echo "PROPTEST_RNG_SEED=$PROPTEST_RNG_SEED"
+          cargo test --workspace --locked
+
+      - name: Check internal documentation
+        run: RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --document-private-items --locked
+
+      - name: Save property regressions
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: check-regressions
+          path: crates/phay-typing/tests/proptest-regressions/
+          if-no-files-found: ignore
 
   coverage:
     name: Coverage
@@ -71,7 +89,9 @@ jobs:
 
       # Doctest coverage requires nightly; the checks job still runs doctests.
       - name: Generate line coverage report
-        run: cargo llvm-cov --workspace --locked --lcov --output-path target/lcov.info
+        run: |
+          echo "PROPTEST_RNG_SEED=$PROPTEST_RNG_SEED"
+          cargo llvm-cov --workspace --locked --lcov --output-path target/lcov.info
 
       # Fork and Dependabot PRs generate coverage without requesting upload credentials.
       - name: Upload coverage to Codecov
@@ -85,3 +105,89 @@ jobs:
           files: target/lcov.info
           disable_search: true
           fail_ci_if_error: true
+
+  fuzz:
+    name: Public API fuzz smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install nightly Rust and cargo-fuzz
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup toolchain install nightly --profile minimal --component rust-src
+          cargo +stable install cargo-fuzz --version 0.13.2 --locked
+          rustc +nightly --version --verbose
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: crates/phay-typing/fuzz -> target
+      - name: Check fuzz formatting and build all targets
+        run: |
+          cargo +stable fmt --manifest-path crates/phay-typing/fuzz/Cargo.toml --check
+          cargo +nightly fuzz build --fuzz-dir crates/phay-typing/fuzz
+      - name: Run bounded campaigns
+        shell: bash
+        env:
+          CAMPAIGN_SECONDS: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '120' || '20' }}
+        run: |
+          mkdir -p campaign-logs
+          for target in finite solver recursive; do
+            mkdir -p "crates/phay-typing/fuzz/corpus/$target"
+            cp crates/phay-typing/fuzz/seeds/"$target"/* "crates/phay-typing/fuzz/corpus/$target/"
+            cargo +nightly fuzz run --fuzz-dir crates/phay-typing/fuzz "$target" -- \
+              -seed=1 -max_len=256 -max_total_time="$CAMPAIGN_SECONDS" \
+              -timeout=10 -rss_limit_mb=2048 2>&1 | tee "campaign-logs/$target.log"
+          done
+      - name: Save fuzz logs, corpora, and failures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-campaign
+          path: |
+            campaign-logs/
+            crates/phay-typing/fuzz/corpus/
+            crates/phay-typing/fuzz/artifacts/
+          if-no-files-found: ignore
+
+  campaigns:
+    name: Extended public API campaigns
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install stable Rust and cargo-mutants
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo install cargo-mutants --version 27.1.0 --locked
+          rustc --version --verbose
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Run larger property campaign
+        env:
+          PROPTEST_CASES: '1024'
+          PROPTEST_VERBOSE: '2'
+        run: |
+          mkdir -p campaign-logs
+          echo "PROPTEST_RNG_SEED=$PROPTEST_RNG_SEED PROPTEST_CASES=$PROPTEST_CASES"
+          cargo test -p phay-typing --test public_api --locked -- --nocapture > campaign-logs/properties.log 2>&1 || { tail -n 100 campaign-logs/properties.log; exit 1; }
+      - name: Run public-only mutation campaign
+        env:
+          PROPTEST_CASES: '32'
+        run: |
+          echo "PROPTEST_RNG_SEED=$PROPTEST_RNG_SEED PROPTEST_CASES=$PROPTEST_CASES"
+          cargo mutants --re '::(merge_records|compose|cleanup_parameters|collect_basics_vars)' --timeout 30 --build-timeout 120 --jobs 2
+      - name: Save campaign evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extended-campaign
+          path: |
+            campaign-logs/
+            mutants.out/
+            crates/phay-typing/tests/proptest-regressions/
+          if-no-files-found: ignore

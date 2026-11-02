@@ -41,6 +41,19 @@ Inspect actual results before selecting further rules. Preserve equivalence
 under shared variable assignments, not merely the existence of some satisfying
 substitution, and keep simplification optional.
 
+### Public API conformance
+
+Extend the external suite beyond the explicit fragments in
+[the test guide](crates/phay-typing/tests/README.md) when new behavior requires it.
+Continue reviewing mutation survivors and retained fuzz failures for missing
+consumer assertions. Current independent models do not interpret arbitrary
+nested arrows, polymorphic replacements, or recursive semantics; public
+cross-checks can share implementation bugs. Keep internal regressions and avoid
+treating bounded coverage as unrestricted completeness.
+Public coverage for general existential ancestor matching and erased matching
+variables remains incomplete; the focused CI mutation gate does not cover those
+gaps.
+
 ## Performance investigations
 
 ### Boolean expansion and atom ordering

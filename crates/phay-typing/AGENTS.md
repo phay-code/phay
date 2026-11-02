@@ -28,6 +28,8 @@ does not define phay's language-level types or expression-typing rules.
 | `src/tally.rs` | Public solution enumeration and explicit solution postprocessing. |
 | `src/simplify.rs` | Optional semantic simplification in the existing representation. |
 | `src/testing.rs` | Shared test configurations, fixtures, and assertions. |
+| `tests/public_api.rs` | Consumer-side integration target; behavioral groups in `tests/cases/`, helpers in `tests/support/`, API coverage matrix in `tests/README.md`. |
+| `fuzz/` | Standalone libFuzzer workspace reusing the consumer harness; retained seeds replay in ordinary tests. |
 
 ## Maintenance boundaries
 
@@ -41,6 +43,9 @@ does not define phay's language-level types or expression-typing rules.
   independent containment answers, not completed emptiness proofs that may
   depend on active ancestors. Never treat `Pending` as false or exhausted, and
   preserve decisive sibling exploration and scopes on suspension.
+- Restore known ancestor instances after every variable-elimination branch and
+  clause. Their fixed containment checks protect all variables and retain the
+  original constructor guard; failed checks are not failed general matches.
 - For record recursion, retain original signed clauses for outer matching;
   isolate variables before installing normalizer constructor assumptions.
 - Keep query variable IDs/order immutable. Collect all syntactic variables for
@@ -61,6 +66,10 @@ does not define phay's language-level types or expression-typing rules.
 - Keep simplification and parameter cleanup explicit and outside the independent
   solver and cursor pulls. Preserve solution families, binding domains, and
   shared definition bodies when postprocessing.
+- Keep integration tests public-only: no source-path imports, internal test
+  helpers, or test-only public hooks. Their configurations and syntax belong in
+  `tests/support/`; retain inline unit tests for implementation invariants. See
+  `tests/README.md` for current versus planned conformance coverage.
 
 ## Verification
 
