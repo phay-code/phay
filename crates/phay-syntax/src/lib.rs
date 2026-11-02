@@ -1,16 +1,17 @@
-//! Syntax front end for the phay language.
+//! Lossless tokenization for the phay language.
 //!
-//! The [`token`] module defines tokens and static keyword and operator tables.
-//! [`source`] owns source text and stores locations separately from tokens and
-//! future tree nodes. [`Lexed`] provides the tokenizer's output container.
-//! Tokenization and parsing are not implemented yet.
+//! [`lex`] recognizes symbols, keywords, identifiers, strings, numbers, and trivia
+//! while preserving every source byte. [`Lexed`] exposes tokens and source spans;
+//! [`source`] stores locations separately from tokens and future tree nodes.
+//! [`token`] defines the vocabulary tables outside the scanning implementation.
 //!
-//! Planned syntax processing preserves source text and reports malformed input
-//! without performing name resolution, type checking, or semantic validation.
+//! Malformed input is preserved, but lexical diagnostics are not implemented yet.
+//! Delimiter grouping and grammar parsing are also unimplemented. This crate does
+//! not perform name resolution, type checking, or semantic validation.
 
 mod diagnostic;
 mod lexer;
 pub mod source;
 pub mod token;
 
-pub use lexer::Lexed;
+pub use lexer::{Lexed, lex};

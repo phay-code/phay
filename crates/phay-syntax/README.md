@@ -1,8 +1,11 @@
 # phay-syntax
 
-The syntax front end for phay. The crate defines tokens, vocabulary tables,
-source-location storage, and a tokenizer output container. Tokenization and
-parsing are not implemented yet.
+Lossless tokenization for phay. The hand-written tokenizer recognizes symbols,
+keywords, ASCII identifiers, string and numeric literals, whitespace, and
+comments. Every source byte is preserved, including malformed input.
+
+Lexical diagnostics, delimiter grouping, and grammar parsing are not implemented
+yet. Tokenization alone does not establish that input is valid.
 
 Tokens distinguish fixed symbols and keywords from identifiers, literals,
 trivia, and invalid input. String payloads retain exact source spelling rather
@@ -12,14 +15,32 @@ enforcing those conventions.
 
 `phay_syntax::source::Source` owns immutable source text and an append-only table
 of UTF-8 byte spans. Each allocation returns a `CstId` local to that source.
-The `Lexed` container exposes source-ordered tokens and their locations without
-allowing token reordering. It has no public constructor yet; the planned
-tokenizer will populate it.
+The `Lexed` container returned by `lex` exposes source-ordered tokens and their
+locations without allowing token reordering.
 
-The planned front end uses a hand-written tokenizer and recursive descent
-parsers. It will preserve all source text, including whitespace, comments, and
-malformed input, in a concrete syntax tree (CST). A later compiler stage will
-perform name resolution, type inference, and semantic validation.
+## Example
+
+Locate a type name in the original source without resolving it:
+
+```rust
+use phay_syntax::{lex, token::Token};
+
+let lexed = lex("type Count = Int // values\n");
+assert_eq!(lexed.tokens()[0], Token::Type);
+let name = lexed.token_id(2).unwrap();
+assert_eq!(lexed.source().slice(name), Some("Count"));
+```
+
+Strings and comments accept UTF-8 text, and block comments nest. Literal values
+are not decoded. Strings stop before physical CR/LF line endings, including
+after a backslash; line-continuation syntax is unsupported. Unsupported escape
+spellings are retained but not yet diagnosed. Integers contain ASCII digits;
+decimals require digits on both sides of the dot. Other numeric forms are not
+recognized as single literals.
+
+Planned recursive descent parsers will organize tokens in a concrete syntax
+tree (CST), preserving source details during error recovery. A later compiler
+stage will perform name resolution, type inference, and semantic validation.
 
 This crate does not depend on `phay-typing` or a lexer/parser library.
 
