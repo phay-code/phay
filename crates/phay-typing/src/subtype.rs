@@ -98,7 +98,7 @@
 //! ```
 
 use crate::bdd::{Bdd, BddPath};
-use crate::constraints::poll_subtype_of_conjunction_instance;
+use crate::constraints::{poll_subtype, poll_subtype_of_conjunction_instance};
 use crate::poly::Substitution;
 use crate::records::RecordComponents;
 use crate::types::{
@@ -223,6 +223,10 @@ type NegativeElimination<C, V> = (PreparedSingleNormalForm<C, V>, Vec<(V, V)>);
 struct ClauseAssumption {
     /// Exact original conjunction, with bottom outside its constructor kind.
     clause: Dnfs,
+    /// The original clause under the current branch's Step 4/5 substitutions.
+    /// This is a known instance, not a completed unconditional emptiness proof.
+    /// Restore it before leaving a transformed branch or clause expansion.
+    instance: Dnfs,
     /// Ordered conjuncts intersecting to `clause`: kind restriction, positive
     /// constructors, negative constructors, positive variables, negative variables.
     /// Preserve full complements and the restriction even without constructors.
@@ -258,6 +262,11 @@ enum ArrowBranch {
 /// descendants may depend on them, so never cache descendant emptiness across
 /// sibling branches. Independent containment answers can survive siblings and
 /// iterative-deepening passes, but not public calls or definition changes.
+///
+/// Each active assumption also retains its instance under branch-local Step 4/5
+/// substitutions. Fixed containment checks protect every variable; they do not
+/// infer new substitutions or enter the general containment cache. Restore these
+/// instances before leaving a branch, including Pending/Refuted returns.
 ///
 /// Only nested emptiness calls increase guard depth. Alias unfolding, variable
 /// elimination, and partition recursion do not themselves establish a guard.
@@ -338,6 +347,48 @@ impl<T: TypeConfig> Query<T> {
         vars.fresh()
     }
 
+    /// Saves one known instance per active assumption, in stable stack order.
+    /// Nested expansions must restore their scopes before this snapshot is used.
+    fn instance_snapshot(&self) -> Vec<Dnfs> {
+        self.products
+            .iter()
+            .chain(&self.arrows)
+            .chain(&self.records)
+            .map(|entry| entry.instance)
+            .collect()
+    }
+
+    /// Restores instances after a Step 4/5 branch, without changing original
+    /// clauses, guard depths, or independent containment facts.
+    fn restore_instances(&mut self, saved: &[Dnfs]) {
+        let entries = self
+            .products
+            .iter_mut()
+            .chain(&mut self.arrows)
+            .chain(&mut self.records);
+        assert_eq!(entries.size_hint().0, saved.len());
+        for (entry, instance) in entries.zip(saved) {
+            entry.instance = *instance;
+        }
+    }
+
+    /// Composes the branch's simultaneous substitution into known instances.
+    /// The original assumption remains available for general matching. All
+    /// instances retain its guard depth; rewriting is not constructor descent.
+    fn instantiate_assumptions(&mut self, context: &mut TypeContext<T>, sigma: &Substitution<T>) {
+        if sigma.bindings().is_empty() {
+            return;
+        }
+        for entry in self
+            .products
+            .iter_mut()
+            .chain(&mut self.arrows)
+            .chain(&mut self.records)
+        {
+            entry.instance = context.substitute(sigma, &entry.instance);
+        }
+    }
+
     /// Attempts to close a product-only original clause against active product
     /// ancestors. All literals and the kind restriction must still be present.
     fn assumes_product_empty(&mut self, context: &mut TypeContext<T>, clause: &Dnfs) -> bool {
@@ -361,8 +412,9 @@ impl<T: TypeConfig> Query<T> {
     /// `clause` must be the complete original conjunction restricted to `kind`.
     /// Filter to strictly shallower active ancestors before exact or cached
     /// lookup. A true containment fact does not prove emptiness without that
-    /// scoped, guarded ancestor. Try exact handles first, then general matches
-    /// newest ancestor first using its factored requirements.
+    /// scoped, guarded ancestor. Try exact handles first, then known branch
+    /// instances with all variables protected, then general matches newest first
+    /// using the original ancestor's factored requirements.
     ///
     /// Independent matching protects all current variables and receives no outer
     /// assumptions. Cache only completed answers under original handles; freshened
@@ -390,6 +442,23 @@ impl<T: TypeConfig> Query<T> {
             .any(|entry| entry.clause == *clause)
         {
             return true;
+        }
+        // Step 4/5 already supplies these substitutions. Do not ask existential
+        // matching to rediscover them after unfolding changes component handles.
+        // All variables stay protected in the fixed-instance check; a negative
+        // or pending result says nothing about other instances of the ancestor.
+        for entry in ancestors.iter().rev().filter(guarded) {
+            match self.containment.get(&(*clause, entry.clause)) {
+                Some(true) => return true,
+                Some(false) => continue,
+                None => {}
+            }
+            if entry.instance != entry.clause
+                && poll_subtype(context, clause, &entry.instance, self.matching_steps)
+                    == Poll::Ready(true)
+            {
+                return true;
+            }
         }
         for entry in ancestors.iter().rev().filter(guarded) {
             let key = (*clause, entry.clause);
@@ -560,9 +629,9 @@ impl<T: TypeConfig> TypeContext<T> {
     ///
     /// Save the caller's allowances, start at eight additional emptiness levels
     /// and 1,024 solver steps per ancestor match, and double both after Pending.
-    /// Every pass must restore depth and ancestor stack lengths; only completed
-    /// independent containment answers survive. Restore the original allowances
-    /// on a decided return. Shallow work and suspended match attempts are redone
+    /// Every pass restores depth, ancestor stack lengths, and known instances.
+    /// Only completed independent containment answers survive. Restore the original
+    /// allowances on a decided return. Shallow work and suspended match attempts are redone
     /// instead of retaining a frontier with conditional proofs.
     ///
     /// On supported inputs, depth and per-match bounds make each pass finite:
@@ -579,6 +648,7 @@ impl<T: TypeConfig> TypeContext<T> {
         let original_limit = q.exploration_limit;
         let original_steps = q.matching_steps;
         let scope = (q.depth, q.products.len(), q.arrows.len(), q.records.len());
+        let instances = q.instance_snapshot();
         let mut depth = 8usize;
         let mut steps = 1_024usize;
         loop {
@@ -589,6 +659,7 @@ impl<T: TypeConfig> TypeContext<T> {
                 (q.depth, q.products.len(), q.arrows.len(), q.records.len()),
                 scope
             );
+            debug_assert_eq!(q.instance_snapshot(), instances);
             match result {
                 Decision::Proven | Decision::Refuted => {
                     q.exploration_limit = original_limit;
@@ -667,6 +738,7 @@ impl<T: TypeConfig> TypeContext<T> {
             let scope = q.records.len();
             q.records.push(ClauseAssumption {
                 clause: ty,
+                instance: ty,
                 requirements: self.record_clause_requirements(&clause),
                 depth: q.depth,
             });
@@ -772,9 +844,11 @@ impl<T: TypeConfig> TypeContext<T> {
             let scope = q.products.len();
             q.products.push(ClauseAssumption {
                 clause: ty,
+                instance: ty,
                 requirements: self.clause_requirements(ClauseKind::Product, &clause),
                 depth: q.depth,
             });
+            let instances = q.instance_snapshot();
             let prepared = self.prepare_structured_path(q, clause);
             let form = self.eliminate_positive_product_variables(q, prepared);
             let empty = self.solve_product_constructors(
@@ -783,6 +857,7 @@ impl<T: TypeConfig> TypeContext<T> {
                 form.negative_constructors,
             );
             debug_assert_eq!(q.products.len(), scope + 1);
+            q.restore_instances(&instances);
             q.products.pop();
             result = result.and(|| empty);
             if result == Decision::Refuted {
@@ -811,9 +886,11 @@ impl<T: TypeConfig> TypeContext<T> {
             let scope = q.arrows.len();
             q.arrows.push(ClauseAssumption {
                 clause: ty,
+                instance: ty,
                 requirements: self.clause_requirements(ClauseKind::Arrow, &clause),
                 depth: q.depth,
             });
+            let instances = q.instance_snapshot();
             let prepared = self.prepare_structured_path(q, clause);
             let empty = self.arrow_normal_form_is_empty(
                 q,
@@ -822,6 +899,7 @@ impl<T: TypeConfig> TypeContext<T> {
                 prepared.positive_variables,
             );
             debug_assert_eq!(q.arrows.len(), scope + 1);
+            q.restore_instances(&instances);
             q.arrows.pop();
             result = result.and(|| empty);
             if result == Decision::Refuted {
@@ -1076,6 +1154,7 @@ impl<T: TypeConfig> TypeContext<T> {
             let complement = self.not(&target);
             substitution.bind(source, complement);
         }
+        q.instantiate_assumptions(self, &substitution);
         prepared.positive_constructors =
             self.substitute_components(&substitution, prepared.positive_constructors);
         prepared.negative_constructors =
@@ -1168,6 +1247,7 @@ impl<T: TypeConfig> TypeContext<T> {
             substitution.bind(alpha, replacement);
             fresh_products.push((first, second));
         }
+        q.instantiate_assumptions(self, &substitution);
         let mut positive = self.substitute_components(&substitution, positive_constructors);
         positive.extend(fresh_products);
         let negative = self.substitute_components(&substitution, negative_constructors);
@@ -1216,6 +1296,7 @@ impl<T: TypeConfig> TypeContext<T> {
 
         let mut substitution = Substitution::new();
         substitution.bind(alpha.clone(), replacement);
+        q.instantiate_assumptions(self, &substitution);
 
         let mut new_positive = self.substitute_components(&substitution, positive.to_vec());
         new_positive.push((first, second));
@@ -1248,6 +1329,7 @@ impl<T: TypeConfig> TypeContext<T> {
         let Some(alpha) = variables.pop() else {
             return self.solve_arrow_constructors(q, positive, negative);
         };
+        let instances = q.instance_snapshot();
         let plain = self.eliminate_positive_arrow_variable(
             q,
             &positive,
@@ -1261,7 +1343,8 @@ impl<T: TypeConfig> TypeContext<T> {
             plain.negative_constructors,
             variables.clone(),
         );
-        first.and(|| {
+        q.restore_instances(&instances);
+        let result = first.and(|| {
             let subtracted = self.eliminate_positive_arrow_variable(
                 q,
                 &positive,
@@ -1275,7 +1358,9 @@ impl<T: TypeConfig> TypeContext<T> {
                 subtracted.negative_constructors,
                 variables,
             )
-        })
+        });
+        q.restore_instances(&instances);
+        result
     }
 
     /// Starts product constructor decomposition after top-level variable elimination.
@@ -1492,6 +1577,239 @@ mod tests {
     };
     use crate::types::TypeVar;
     use proptest::prelude::*;
+
+    fn captured_arrow_agreement(ctx: &mut Ctx, parameter: Var) -> (Dnfs, Dnfs) {
+        let p = ctx.var(parameter.clone());
+        let u = ctx.not(&p);
+        let id = ctx.new_def_id();
+        let r = ctx.reference(id.clone(), vec![p]);
+        let a = ctx.basic(Basic::Int);
+        let f = ctx.arrow(&a, &u);
+        let g = ctx.arrow(&a, &r);
+        let both = ctx.intersect(&f, &g);
+        let not_f = ctx.not(&f);
+        let not_g = ctx.not(&g);
+        let neither = ctx.intersect(&not_f, &not_g);
+        let agreement = ctx.union(&both, &neither);
+        let body = ctx.intersect(&u, &agreement);
+        ctx.define(id, vec![parameter], body);
+        (ctx.intersect(&u, &f), ctx.intersect(&r, &g))
+    }
+
+    #[test]
+    fn recursive_arrow_agreement_reuses_known_instances_with_bounded_work() {
+        for parameter in [Var::Free(129), Var::Bound(129)] {
+            let mut ctx = Ctx::new_test();
+            let (left, right) = captured_arrow_agreement(&mut ctx, parameter);
+            let difference = ctx.diff(&left, &right);
+            let mut query = Query::new();
+            query.exploration_limit = 2;
+            query.matching_steps = 64;
+            let before = node_counts(&ctx);
+            assert_eq!(
+                ctx.empty_at_depth(&mut query, &difference),
+                Decision::Proven
+            );
+            assert_eq!(query.depth_cutoffs, 0);
+            assert_eq!(query.depth, 0);
+            assert!(
+                query.products.is_empty() && query.arrows.is_empty() && query.records.is_empty()
+            );
+            let after = node_counts(&ctx);
+            assert!(
+                after.0 + after.1 + after.2 + after.3 - before.0 - before.1 - before.2 - before.3
+                    <= 512
+            );
+        }
+    }
+
+    #[test]
+    fn captured_existential_instance_match_finishes_with_sufficient_work() {
+        let mut ctx = Ctx::new_test();
+        let (left, right) = captured_arrow_agreement(&mut ctx, Var::Bound(129));
+        let difference = ctx.diff(&left, &right);
+        let unfolded = ctx.unfold_references(&difference);
+        let mut paths = ctx.arrows.paths(unfolded.arrows);
+        let normal = Ctx::arrow_clause(ctx.arrows.next_path(&mut paths).unwrap());
+        let ancestor = ctx.arrow_clause_type(&normal);
+        let requirements = ctx.clause_requirements(ClauseKind::Arrow, &normal);
+        let mut query = Query::new();
+        let prepared = ctx.prepare_structured_path(&mut query, normal);
+        let form = ctx.eliminate_positive_arrow_variable(
+            &mut query,
+            &prepared.positive_constructors,
+            &prepared.negative_constructors,
+            &prepared.positive_variables[0],
+            ArrowBranch::Plain,
+        );
+        let component = ctx.diff(
+            &form.positive_constructors[0].1,
+            &form.negative_constructors[0].1,
+        );
+        let unfolded = ctx.unfold_references(&component);
+        let mut paths = ctx.arrows.paths(unfolded.arrows);
+        let current = loop {
+            let path = ctx
+                .arrows
+                .next_path(&mut paths)
+                .expect("captured constructor-only clause");
+            let normal = Ctx::arrow_clause(path);
+            if !normal.positive_variables.is_empty() || !normal.negative_variables.is_empty() {
+                continue;
+            }
+            break ctx.arrow_clause_type(&normal);
+        };
+        assert_eq!(
+            poll_subtype_of_conjunction_instance(
+                &mut ctx,
+                &current,
+                &ancestor,
+                &requirements,
+                4096
+            ),
+            Poll::Ready(true)
+        );
+    }
+
+    #[test]
+    fn known_instances_compose_simultaneously_and_restore_all_kind_stacks() {
+        let mut ctx = Ctx::new_test();
+        let alpha = ctx.var(Var::Free(0));
+        let beta = ctx.var(Var::Bound(0));
+        let int = ctx.basic(Basic::Int);
+        let product = ctx.product(&alpha, &int);
+        let arrow = ctx.arrow(&int, &alpha);
+        let record = ctx.record(
+            [("x", FieldType::required(alpha))],
+            crate::types::RecordOpenness::Closed,
+        );
+        let mut query = Query::new();
+        query
+            .products
+            .push(assumption(&mut ctx, ClauseKind::Product, product, 0));
+        query
+            .arrows
+            .push(assumption(&mut ctx, ClauseKind::Arrow, arrow, 0));
+        query
+            .records
+            .push(assumption(&mut ctx, ClauseKind::Record, record, 0));
+        let original = query.instance_snapshot();
+        let mut first = Substitution::new();
+        first.bind(Var::Free(0), beta);
+        first.bind(Var::Bound(0), alpha);
+        query.instantiate_assumptions(&mut ctx, &first);
+        let renamed = query.instance_snapshot();
+        assert_eq!(
+            renamed,
+            original
+                .iter()
+                .map(|ty| ctx.substitute(&first, ty))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(query.products[0].clause, product);
+        assert_eq!(query.arrows[0].clause, arrow);
+        assert_eq!(query.records[0].clause, record);
+        // Rewriting alone cannot establish a constructor guard.
+        assert!(!query.assumes_product_empty(&mut ctx, &renamed[0]));
+        query.depth = 1;
+        query.matching_steps = 64;
+        assert!(query.assumes_product_empty(&mut ctx, &renamed[0]));
+        let mut second = Substitution::new();
+        second.bind(Var::Bound(0), int);
+        query.instantiate_assumptions(&mut ctx, &second);
+        assert_eq!(
+            query.instance_snapshot(),
+            renamed
+                .iter()
+                .map(|ty| ctx.substitute(&second, ty))
+                .collect::<Vec<_>>()
+        );
+        query.restore_instances(&renamed);
+        assert_eq!(query.instance_snapshot(), renamed);
+        query.restore_instances(&original);
+        assert_eq!(query.instance_snapshot(), original);
+    }
+
+    #[test]
+    fn pending_variable_branches_restore_outer_known_instances() {
+        for limit in [0, 1] {
+            let mut ctx = Ctx::new_test();
+            let (left, right) = captured_arrow_agreement(&mut ctx, Var::Bound(129));
+            let difference = ctx.diff(&left, &right);
+            let alpha = ctx.var(Var::Bound(129));
+            let outer = ctx.record(
+                [("x", FieldType::required(alpha))],
+                crate::types::RecordOpenness::Closed,
+            );
+            let mut query = Query::new();
+            query.exploration_limit = limit;
+            query.matching_steps = 0;
+            query
+                .records
+                .push(assumption(&mut ctx, ClauseKind::Record, outer, 0));
+            let before = query.instance_snapshot();
+            assert_eq!(
+                ctx.empty_at_depth(&mut query, &difference),
+                Decision::Pending
+            );
+            assert_eq!(query.instance_snapshot(), before);
+            assert_eq!(query.depth, 0);
+            assert!(query.arrows.is_empty() && query.products.is_empty());
+            assert_eq!(query.records.len(), 1);
+        }
+    }
+
+    #[test]
+    fn failed_known_instance_does_not_reject_other_instances_or_cache_pending() {
+        let mut ctx = Ctx::new_test();
+        let alpha = ctx.var(Var::Free(0));
+        let int = ctx.basic(Basic::Int);
+        let str_ = ctx.basic(Basic::Str);
+        let ancestor = ctx.product(&alpha, &int);
+        let current = ctx.product(&int, &int);
+        let mut entry = assumption(&mut ctx, ClauseKind::Product, ancestor, 0);
+        entry.instance = ctx.product(&str_, &int);
+        let mut query = Query::new();
+        query.depth = 1;
+        query.matching_steps = 0;
+        query.products.push(entry);
+        assert!(!query.assumes_product_empty(&mut ctx, &current));
+        assert!(query.containment.is_empty());
+        query.matching_steps = 64;
+        // The known Str instance fails, but the original ancestor still has an
+        // Int instance. Only the general answer belongs in this cache.
+        assert!(query.assumes_product_empty(&mut ctx, &current));
+        assert_eq!(query.containment.get(&(current, ancestor)), Some(&true));
+    }
+
+    #[test]
+    fn decided_arrow_variable_branches_restore_outer_known_instances() {
+        for empty in [false, true] {
+            let mut ctx = Ctx::new_test();
+            let alpha = ctx.var(Var::Free(0));
+            let outer = ctx.record(
+                [("x", FieldType::required(alpha))],
+                crate::types::RecordOpenness::Closed,
+            );
+            let mut query = Query::new();
+            query
+                .records
+                .push(assumption(&mut ctx, ClauseKind::Record, outer, 0));
+            let before = query.instance_snapshot();
+            let negative = if empty {
+                vec![(ctx.bottom(), ctx.top())]
+            } else {
+                vec![]
+            };
+            assert_eq!(
+                ctx.arrow_normal_form_is_empty(&mut query, vec![], negative, vec![Var::Free(0)]),
+                Decision::from(empty)
+            );
+            assert_eq!(query.instance_snapshot(), before);
+            assert_eq!(query.depth, 0);
+            assert!(query.arrows.is_empty() && query.products.is_empty());
+        }
+    }
 
     #[test]
     fn record_boolean_shell_is_not_silently_dropped_by_semantic_checks() {
@@ -2298,6 +2616,7 @@ mod tests {
         };
         ClauseAssumption {
             clause,
+            instance: clause,
             requirements,
             depth,
         }
@@ -2885,6 +3204,7 @@ mod tests {
             query.depth = 1;
             query.arrows.push(ClauseAssumption {
                 clause: ty,
+                instance: ty,
                 requirements: ctx.clause_requirements(ClauseKind::Arrow, &clause),
                 depth: 1,
             });

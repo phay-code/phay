@@ -237,6 +237,35 @@ fn assert_product_witnesses_covered(
     }
 }
 
+/// A returned recursive solution must satisfy both constraints without optional
+/// simplification or cleanup.
+#[test]
+fn recursive_arrow_solution_satisfies_both_constraints() {
+    let variable = Variable::Free(3);
+    let x = Type::Variable(variable.clone());
+    let syntax = Type::Difference(
+        Box::new(Type::Arrow(
+            Box::new(Type::Basic(Basic::from_bits(11))),
+            Box::new(x.clone()),
+        )),
+        Box::new(Type::Complement(Box::new(x))),
+    );
+    let replacement = Type::Complement(Box::new(Type::Variable(Variable::Bound(129))));
+    let expected = syntax.substitute(&[(variable.clone(), replacement.clone())]);
+    let protected = expected.variables();
+    let (mut ctx, counts) = context::<Basic>();
+    let original = syntax.lower(&mut ctx);
+    let target = expected.lower(&mut ctx);
+    let inputs = [c(original, target), c(target, original)];
+    let mut witness = Sigma::new();
+    witness.bind(variable, replacement.lower(&mut ctx));
+    assert_satisfies(&mut ctx, &inputs, &witness);
+    let solution = first(&mut ctx, &inputs, &protected);
+    let variables = input_variables(&[(syntax, expected)]);
+    assert_metadata(&mut ctx, &counts, &solution, &variables, &protected);
+    assert_satisfies(&mut ctx, &inputs, solution.substitution());
+}
+
 proptest! {
     #![proptest_config(config("tests/proptest-regressions/solving.txt"))]
 

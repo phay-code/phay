@@ -157,6 +157,22 @@ ancestor into known conjuncts, trying its kind restriction and positive
 constructors first. All requirements share one renaming and solver state, so
 different conjuncts cannot use incompatible substitutions.
 
+Variable elimination already constructs some useful substitutions: negative
+variables become complements of fresh variables, and positive variables gain
+fresh constructor alternatives. Each active ancestor retains its instance under
+these branch-local substitutions. Before searching for an unknown substitution,
+the independent constraint core checks containment in this known instance with
+every variable protected. This avoids rediscovering a mapping already available
+to the checker, including when unfolding gives Boolean-equivalent components
+different stored handles. It is not Boolean normalization or semantic caching by
+canonical type handles.
+
+Known instances retain the original ancestor's scope and guard depth. They are
+restored between variable-elimination branches and when a clause finishes, even
+when the result is pending or refuted. Only a successful fixed containment check
+can close the current guarded obligation. Its failure says nothing about other
+possible instances and does not enter the general containment cache.
+
 This matcher shares normalization and saturation with tallying. It neither
 calls the public tally cursor nor constructs a witness substitution. The core
 does not call back into public subtyping or use the outer emptiness assumptions;

@@ -50,9 +50,9 @@ consumer assertions. Current independent models do not interpret arbitrary
 nested arrows, polymorphic replacements, or recursive semantics; public
 cross-checks can share implementation bugs. Keep internal regressions and avoid
 treating bounded coverage as unrestricted completeness.
-The [campaign review](crates/phay-typing/tests/CAMPAIGNS.md) identifies unresolved
-public coverage for nontrivial ancestor matching and erased matching variables;
-the focused CI mutation gate does not cover those gaps.
+Public coverage for general existential ancestor matching and erased matching
+variables remains incomplete; the focused CI mutation gate does not cover those
+gaps.
 
 ## Performance investigations
 
@@ -115,18 +115,6 @@ environment or defaulting to an empty one could silently inspect an unsubstitute
 component. Consider a private wrapper pairing the type handle with its environment
 at every recursive entry point. Do not implement this without a measured need
 and an API that enforces propagation.
-
-### Public solver-witness latency
-
-An unseeded debug `cargo test --quiet` run exceeded its external 120-second
-allowance with only
-`cases::solving::syntax_witnesses_require_solutions_for_every_constructor`
-unfinished. No seed or input was captured, so this is not a replayable regression
-or a semantic failure. Capture the generated syntax, constructor, and operation
-stage before diagnosing it; witness checking, search, and family checking can
-have different costs. `PROPTEST_VERBOSE=2` with `--nocapture` records generated
-inputs. A successful seeded run does not bound other random cases, and polling
-fuel does not interrupt individual type operations.
 
 ### Captured property-test seeds
 

@@ -43,6 +43,9 @@ does not define phay's language-level types or expression-typing rules.
   independent containment answers, not completed emptiness proofs that may
   depend on active ancestors. Never treat `Pending` as false or exhausted, and
   preserve decisive sibling exploration and scopes on suspension.
+- Restore known ancestor instances after every variable-elimination branch and
+  clause. Their fixed containment checks protect all variables and retain the
+  original constructor guard; failed checks are not failed general matches.
 - For record recursion, retain original signed clauses for outer matching;
   isolate variables before installing normalizer constructor assumptions.
 - Keep query variable IDs/order immutable. Collect all syntactic variables for

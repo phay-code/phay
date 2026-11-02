@@ -1,8 +1,8 @@
-//! Laws for generated regular, contractive input graphs, not an independent
-//! recursive semantic model. Definitions stay fixed during every query/cursor.
+//! Laws for regular, contractive graphs and subtype regressions, not an
+//! independent recursive model. Definitions stay fixed during every query/cursor.
 
 use crate::support::checks::{assert_equivalent, config};
-use crate::support::config::{Basic, Config, Variable, context};
+use crate::support::config::{Basic, Config, Definition, Variable, context};
 use crate::support::recursive::{Graph, Guard, Node, arb_graph};
 use crate::support::solving::Budget;
 use crate::support::strategies::arb_solver_operand;
@@ -11,6 +11,32 @@ use phay_typing::poly::Substitution;
 use phay_typing::tally::Constraint;
 use phay_typing::types::RecordOpenness;
 use proptest::prelude::*;
+
+/// Checks recursive arrow-membership agreement in a fresh context, without
+/// relying on tallying or prior subtype queries.
+#[test]
+fn recursive_arrow_membership_agreement_preserves_subtyping() {
+    let (mut ctx, _) = context::<Basic>();
+    let parameter = Variable::Bound(129);
+    let p = ctx.var(parameter.clone());
+    let u = ctx.not(&p);
+    let id = Definition::Named(0);
+    let r = ctx.reference(id.clone(), vec![p]);
+    let a = ctx.basic(Basic::from_bits(0b1011));
+    let f = ctx.arrow(&a, &u);
+    let g = ctx.arrow(&a, &r);
+    let both = ctx.intersect(&f, &g);
+    let not_f = ctx.not(&f);
+    let not_g = ctx.not(&g);
+    let neither = ctx.intersect(&not_f, &not_g);
+    let agreement = ctx.union(&both, &neither);
+    // R(p) = ~p & ((F & G) | (~F & ~G)), where F = A -> ~p and G = A -> R(p).
+    let body = ctx.intersect(&u, &agreement);
+    ctx.define(id, vec![parameter], body);
+    let left = ctx.intersect(&u, &f);
+    let right = ctx.intersect(&r, &g);
+    assert!(ctx.is_subtype(&left, &right));
+}
 
 proptest! {
     #![proptest_config(config("tests/proptest-regressions/recursive.txt"))]

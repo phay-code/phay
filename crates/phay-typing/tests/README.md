@@ -259,6 +259,13 @@ target with the package as its working directory. `PROPTEST_CASES` and
 `PROPTEST_RNG_SEED` can adjust/replay these tests using normal proptest settings.
 Keep important minimized failures as readable regression tests as well.
 
+An external timeout can kill a test before proptest persists a failure. When
+investigating hangs, set and record `PROPTEST_RNG_SEED` before running, and use
+`PROPTEST_VERBOSE=2` with `-- --nocapture` to retain generated inputs. Seed replay
+also depends on the source, lockfile, regression files, case count, and property
+environment. Keep performance regressions in inline unit tests with deterministic
+work budgets rather than wall-time assertions or private consumer-test hooks.
+
 Compare semantic results through the appropriate contracts, not private BDD
 storage, exact generated names, or unpromised family counts/order. A public API
 cross-check is not an independent model. Budget exhaustion must be a test
@@ -309,15 +316,15 @@ Review survivors for missing promised behavior, equivalent changes, or changes
 outside the consumer contract; do not add assertions about private behavior
 merely to improve a mutation score. Use `--no-config` and explicit `--file`
 and `--cargo-test-arg` options for a differently scoped campaign.
-The [campaign report](CAMPAIGNS.md) records measured outcomes and survivor review.
-CI uses the narrower reviewed selection:
+CI uses the narrower selection:
 
 ```sh
 PROPTEST_CASES=32 PROPTEST_RNG_SEED=6798954037298392076 cargo mutants --re '::(merge_records|compose|cleanup_parameters|collect_basics_vars)' --timeout 30 --build-timeout 120 --jobs 2
 ```
 
-The broad audit is not a passing CI gate: its timeouts and unresolved survivors
-remain visible in the report rather than being excluded or counted as caught.
+The focused CI gate does not establish coverage of the broader audit. Review
+broader campaign outcomes separately; do not exclude unresolved survivors or
+count timeouts as caught assertions.
 
 `../fuzz/Cargo.toml` is a standalone workspace with a tracked lockfile. Its
 library target compiles `public_api.rs` without the integration cases, reusing
