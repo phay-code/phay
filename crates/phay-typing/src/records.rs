@@ -15,7 +15,7 @@ fn intersect<T: TypeConfig>(
 ) -> FieldType {
     FieldType {
         value_type: context.intersect(&left.value_type, &right.value_type),
-        may_be_absent: left.may_be_absent && right.may_be_absent,
+        allows_absence: left.allows_absence && right.allows_absence,
     }
 }
 
@@ -27,7 +27,7 @@ fn difference<T: TypeConfig>(
 ) -> FieldType {
     FieldType {
         value_type: context.diff(&left.value_type, &right.value_type),
-        may_be_absent: left.may_be_absent && !right.may_be_absent,
+        allows_absence: left.allows_absence && !right.allows_absence,
     }
 }
 
@@ -172,26 +172,26 @@ mod tests {
             for right_absent in [false, true] {
                 let left = FieldType {
                     value_type: int,
-                    may_be_absent: left_absent,
+                    allows_absence: left_absent,
                 };
                 let right = FieldType {
                     value_type: str_,
-                    may_be_absent: right_absent,
+                    allows_absence: right_absent,
                 };
                 let both = intersect(&mut ctx, left, right);
                 assert!(ctx.is_equivalent(&both.value_type, &ctx.bottom()));
-                assert_eq!(both.may_be_absent, left_absent && right_absent);
+                assert_eq!(both.allows_absence, left_absent && right_absent);
                 let rest = difference(&mut ctx, left, right);
                 assert!(ctx.is_equivalent(&rest.value_type, &int));
-                assert_eq!(rest.may_be_absent, left_absent && !right_absent);
+                assert_eq!(rest.allows_absence, left_absent && !right_absent);
             }
         }
         let absent = ctx.absent_field();
         let required = difference(&mut ctx, FieldType::optional(int), absent);
-        assert!(!required.may_be_absent);
+        assert!(!required.allows_absence);
         assert!(ctx.is_equivalent(&required.value_type, &int));
         let absent = difference(&mut ctx, FieldType::optional(int), FieldType::required(int));
-        assert!(absent.may_be_absent);
+        assert!(absent.allows_absence);
         assert!(ctx.is_equivalent(&absent.value_type, &ctx.bottom()));
     }
 }

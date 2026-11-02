@@ -454,7 +454,7 @@ impl<V: Clone + Eq> Normalizer<V> {
                 // extension is empty without imposing more variable bounds.
                 if fields
                     .iter()
-                    .any(|field| !field.may_be_absent && field.value_type == context.bottom())
+                    .any(|field| !field.allows_absence && field.value_type == context.bottom())
                 {
                     return true;
                 }
@@ -484,7 +484,7 @@ impl<V: Clone + Eq> Normalizer<V> {
                 }
             }
             Task::RecordFields { fields, index } => {
-                let Some(next) = (index..fields.len()).find(|&i| !fields[i].may_be_absent) else {
+                let Some(next) = (index..fields.len()).find(|&i| !fields[i].allows_absence) else {
                     return false;
                 };
                 self.choose(

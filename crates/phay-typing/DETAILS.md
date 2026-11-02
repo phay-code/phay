@@ -73,8 +73,8 @@ hierarchy, string types, or tags.
 
 Record constructors use sorted, privately interned `TypeConfig::Label`
 identities. Labels name fields, not value types; consumer labels need equality
-but no hashing or ordering. Each field stores a full value type and a separate
-permission for absence: required `Int` is `(Int, false)`, optional `Int` is
+but no hashing or ordering. Each field stores a full `value_type` and a separate
+`allows_absence` flag: required `Int` is `(Int, false)`, optional `Int` is
 `(Int, true)`, and absence is `(bottom, true)`. Required bottom makes a record
 empty, whereas optional bottom forbids only that field's presence. Unlisted
 fields default to absence in closed constructors and optional top in open ones,

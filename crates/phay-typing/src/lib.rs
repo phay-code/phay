@@ -22,7 +22,7 @@
 //!   values it describes ([`simplify`]).
 //! - **Use record fields.** Project values and absence separately, or describe
 //!   immutable update, deletion, and right-biased concatenation with conservative
-//!   result types ([`record_ops`]).
+//!   result types ([`types::TypeContext::record_project`]).
 //!
 //! # Using this crate
 //!
@@ -44,7 +44,7 @@
 pub mod bdd;
 mod constraints;
 pub mod poly;
-pub mod record_ops;
+mod record_ops;
 mod records;
 pub mod simplify;
 pub mod subtype;

@@ -26,7 +26,8 @@ them with union (either type), intersection (both types), and complement
   irrelevant parameters from tally solutions without changing their meaning.
 - **Use record fields:** project possible values and absence separately, or
   describe immutable update, deletion, and right-biased concatenation with
-  conservative result types. See `record_ops` Rustdoc for precision limits.
+  conservative result types. See `TypeContext::record_project` Rustdoc for
+  precision limits.
 
 ## Configuration
 

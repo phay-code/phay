@@ -327,7 +327,7 @@ fn records_equal(ctx: &mut Ctx, f: Bdd, g: Bdd) -> bool {
                 && a.fields.len() == b.fields.len()
                 && a.fields.iter().zip(&b.fields).all(|((al, a), (bl, b))| {
                     al == bl
-                        && a.may_be_absent == b.may_be_absent
+                        && a.allows_absence == b.allows_absence
                         && structurally_equal(ctx, &a.value_type, &b.value_type)
                 })
         }
@@ -524,7 +524,7 @@ pub(crate) mod records {
                                 *label,
                                 FieldType {
                                     value_type: field.value.eval(ctx),
-                                    may_be_absent: field.optional,
+                                    allows_absence: field.optional,
                                 },
                             )
                         })

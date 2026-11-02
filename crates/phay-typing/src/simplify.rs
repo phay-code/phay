@@ -315,20 +315,20 @@ impl Simplifier {
                             // A syntactically empty required field kills the entire
                             // constructor, even if an earlier field is undefined.
                             if record.fields.iter().any(|(_, field)| {
-                                !field.may_be_absent && field.value_type == bottom
+                                !field.allows_absence && field.value_type == bottom
                             }) {
                                 return bottom.records;
                             }
                             for (_, field) in &mut record.fields {
                                 field.value_type = self.simplify(context, &field.value_type);
-                                if !field.may_be_absent && field.value_type == bottom {
+                                if !field.allows_absence && field.value_type == bottom {
                                     return bottom.records;
                                 }
                             }
                             let open = record.openness == RecordOpenness::Open;
                             let default_value = if open { top } else { bottom };
                             record.fields.retain(|(_, field)| {
-                                !field.may_be_absent || field.value_type != default_value
+                                !field.allows_absence || field.value_type != default_value
                             });
                             if open && record.fields.is_empty() {
                                 return top.records;

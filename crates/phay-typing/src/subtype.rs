@@ -705,7 +705,7 @@ impl<T: TypeConfig> TypeContext<T> {
             q.record_partitions += 1;
         }
         let mut empty_field = Decision::Refuted;
-        for field in fields.iter().filter(|field| !field.may_be_absent) {
+        for field in fields.iter().filter(|field| !field.allows_absence) {
             empty_field = empty_field.or(|| self.empty_at_depth(q, &field.value_type));
             if empty_field == Decision::Proven {
                 return empty_field;

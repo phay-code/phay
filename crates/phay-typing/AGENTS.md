@@ -22,7 +22,7 @@ does not define phay's language-level types or expression-typing rules.
 | `src/types.rs` | Consumer configuration, context-local types, and named definitions. |
 | `src/poly.rs` | Simultaneous substitution, reference unfolding, and rank-1 polytypes. |
 | `src/records.rs` | Shared symbolic field algebra and finite label views; no semantic queries or partition enumeration. |
-| `src/record_ops.rs` | Known-label record operations and conservative result types. |
+| `src/record_ops.rs` | Private implementation of known-label `TypeContext` operations and conservative result types. |
 | `src/subtype.rs` | Semantic subtyping/equivalence, guarded ancestor matching, and meaningful variables. |
 | `src/constraints/mod.rs` | Independent normalization, merging, saturation, and equation solving. |
 | `src/tally.rs` | Public solution enumeration and explicit solution postprocessing. |

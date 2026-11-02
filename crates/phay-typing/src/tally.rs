@@ -791,7 +791,7 @@ mod tests {
             let types = [ctx.bottom(), int, str_, union];
             let field = |value_type| FieldType {
                 value_type,
-                may_be_absent: optional,
+                allows_absence: optional,
             };
             let subject = ctx.record(
                 [("x", field(alpha)), ("y", field(beta))],

@@ -1,71 +1,16 @@
-//! Project and transform immutable records at compile-time known labels.
+//! Known-label record operations via streamed temporary positive forms.
 //!
-//! [`TypeContext::record_project`] returns possible values and absence separately
-//! as [`FieldType`]; consumers decide how missing fields affect their language.
-//! [`TypeContext::record_update`], [`TypeContext::record_delete`], and
-//! [`TypeContext::record_concat`] describe results without changing input types
-//! or shared definitions. Concatenation gives the right operand priority.
-//!
-//! Operands must contain only records (bottom is allowed). Possible non-record
-//! values produce [`RecordOperationError::NotRecord`], not silent filtering.
-//! Input types and recursive definitions must meet [`TypeContext::is_subtype`]'s
-//! context, regularity, contractivity, and termination requirements.
-//! All handles, including update values, must belong to the same context.
-//!
-//! Results are sound upper bounds: they can include values beyond the actual
-//! operation's results. Transformations can lose requirements that an additional
-//! field exists. All operations forget variable membership of the original
-//! record while retaining variables in fields. Projection is exact for
-//! variable-free types, but can be wider with variables. These approximations
-//! are not used by subtype checking, tallying, or simplification.
-//! Operations can allocate substantial storage and have no work or time limit.
-//! Semantic checks may generate internal variables, but operations generate no
-//! definition identifiers and leave registered definitions unchanged.
-//!
-//! # Example
-//!
-//! Insert a required field, then remove it. Absence is reported independently
-//! of the consumer's choice of missing-field policy:
-//!
-//! ```
-//! use phay_typing::record_ops::RecordOperationError;
-//! use phay_typing::types::{RecordOpenness, TypeConfig, TypeContext};
-//!
-//! fn set_and_remove<T: TypeConfig>(
-//!     ctx: &mut TypeContext<T>, label: T::Label,
-//! ) -> Result<(), RecordOperationError> {
-//!     let empty = ctx.record([], RecordOpenness::Closed);
-//!     let updated = ctx.record_update(&empty, label.clone(), &ctx.top())?;
-//!     assert!(!ctx.record_project(&updated, &label)?.may_be_absent);
-//!     let deleted = ctx.record_delete(&updated, &label)?;
-//!     assert!(ctx.record_project(&deleted, &label)?.may_be_absent);
-//!     Ok(())
-//! }
-//! ```
+//! Operational widening stays separate from exact checking, normalization, and
+//! simplification. [`crate::records`] supplies field algebra and label alignment;
+//! this module schedules decomposition and applies the transformations.
 
 use crate::bdd::{BddPath, BddPaths};
 use crate::records::{RecordComponents, field};
 use crate::types::{
-    Dnfs, FieldType, LabelId, Record, RecordAtom, RecordOpenness, TypeConfig, TypeContext,
+    Dnfs, FieldType, LabelId, Record, RecordAtom, RecordOpenness, RecordOperationError, TypeConfig,
+    TypeContext,
 };
-use std::fmt;
 use std::rc::Rc;
-
-/// An operand is outside the domain of the record operation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RecordOperationError {
-    /// At least one operand can contain a non-record value under a shared
-    /// variable assignment. Restrict it to records before applying the operation.
-    NotRecord,
-}
-
-impl fmt::Display for RecordOperationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("record operation requires record-only operands")
-    }
-}
-
-impl std::error::Error for RecordOperationError {}
 
 /// One positive temporary operation form (2023 record paper, Section 4.1).
 /// Fields and openness constrain the constructor; `extra` additionally requires
@@ -159,7 +104,8 @@ impl PositiveRecords {
             {
                 let components = self.components.as_ref().unwrap();
                 if fields.iter().any(|field| {
-                    !field.may_be_absent && context.is_subtype(&field.value_type, &context.bottom())
+                    !field.allows_absence
+                        && context.is_subtype(&field.value_type, &context.bottom())
                 }) {
                     continue;
                 }
@@ -210,15 +156,25 @@ impl PositiveRecords {
 }
 
 impl<T: TypeConfig> TypeContext<T> {
-    /// Returns possible values and absence at `label` in `record`.
+    /// Looks up field `label` in a record type.
     ///
-    /// A required field has `may_be_absent == false`; an absent field has bottom
-    /// values and `may_be_absent == true`. Bottom input returns bottom values and
-    /// `false`: no observation, not an absent field. No nil value is introduced.
-    /// Outer variable literals are forgotten; nested variables retain their
-    /// shared meaning. For variable-free types this is the exact projection;
-    /// with variables it is a sound upper bound under every shared assignment.
-    /// See [`crate::record_ops`] for operand and recursive-input requirements.
+    /// Returns a [`FieldType`] with the field's possible values in `value_type`.
+    /// `allows_absence` says whether a missing field is allowed. For a field
+    /// that must be missing, these are bottom and `true`. For bottom input, they are
+    /// bottom and `false`: there are no input records to read from.
+    /// Missing fields do not produce a nil value or an error; your language
+    /// decides how to handle them.
+    ///
+    /// Without type variables, the result is exact. With variables, it can
+    /// include extra values or allow absence, even when a choice of variable
+    /// types leaves no input records. Variables inside field types are kept;
+    /// restrictions expressed with variables on the whole input record are
+    /// not carried over.
+    ///
+    /// Input types must belong to this context. Recursive definitions must meet
+    /// [`Self::is_subtype`]'s input requirements and stay fixed during the call.
+    /// This method does not create or change definitions. It can allocate
+    /// substantial storage and internal variables, with no work or time limit.
     ///
     /// # Errors
     ///
@@ -241,20 +197,42 @@ impl<T: TypeConfig> TypeContext<T> {
             debug_assert!(!form.extra || form.record.openness == RecordOpenness::Open);
             let next = field(self, &form.record, label);
             result.value_type = self.union(&result.value_type, &next.value_type);
-            result.may_be_absent |= next.may_be_absent;
+            result.allows_absence |= next.allows_absence;
         }
         Ok(result)
     }
 
-    /// Describes records obtained by inserting or replacing `label` with `value`.
+    /// Inserts or replaces field `label` in a record type.
     ///
-    /// The output field is required; `value` is a full value type, not a presence
-    /// description. Other fields keep their constraints. Bottom input or bottom
-    /// values yield an empty result. Inputs and definitions are unchanged.
-    /// Outer extra-field existence requirements and variable membership are
-    /// forgotten, so the result may be wider than the exact image. Negative
-    /// constraints are decomposed first; nested constraints remain unchanged.
-    /// Operand, recursion, error, and panic contracts match [`Self::record_project`].
+    /// Returns a new type with `label` required and its values restricted to
+    /// `value`. The input type is unchanged. If `record` or `value` is bottom,
+    /// the result is bottom: no updated record can be produced.
+    ///
+    /// The result includes every possible updated record, but can also include
+    /// extra records. For example, a requirement that at least one unspecified
+    /// field must exist can be lost. Variables and constraints inside unchanged
+    /// field types are preserved, but restrictions expressed with variables on
+    /// the whole input record are not carried over.
+    ///
+    /// Context and recursive-input requirements, errors, and panics are the
+    /// same as for [`Self::record_project`].
+    ///
+    /// Insert a required field, then remove it:
+    ///
+    /// ```
+    /// use phay_typing::types::{RecordOperationError, RecordOpenness, TypeConfig, TypeContext};
+    ///
+    /// fn set_and_remove<T: TypeConfig>(
+    ///     ctx: &mut TypeContext<T>, label: T::Label,
+    /// ) -> Result<(), RecordOperationError> {
+    ///     let empty = ctx.record([], RecordOpenness::Closed);
+    ///     let updated = ctx.record_update(&empty, label.clone(), &ctx.top())?;
+    ///     assert!(!ctx.record_project(&updated, &label)?.allows_absence);
+    ///     let deleted = ctx.record_delete(&updated, &label)?;
+    ///     assert!(ctx.record_project(&deleted, &label)?.allows_absence);
+    ///     Ok(())
+    /// }
+    /// ```
     pub fn record_update(
         &mut self,
         record: &Dnfs,
@@ -282,13 +260,16 @@ impl<T: TypeConfig> TypeContext<T> {
         Ok(result)
     }
 
-    /// Describes records obtained by removing `label`, whether present or absent.
+    /// Removes field `label` from a record type.
     ///
-    /// The result requires this label to be absent, even for open inputs. It
-    /// preserves other explicit field constraints and openness, while forgetting
-    /// only outer extra-field existence requirements and variable membership.
-    /// This is immutable deletion, not mutation or a missing-field error policy.
-    /// Operand, recursion, error, and panic contracts match [`Self::record_project`].
+    /// Returns a new type that forbids `label`, even if the input allows
+    /// additional fields. The input type is unchanged. Removing a field that
+    /// is already missing is allowed. Bottom input returns bottom.
+    ///
+    /// The result includes every possible record after deletion, but can also
+    /// include extra records, with the same precision limits as
+    /// [`Self::record_update`]. Context and recursive-input requirements, errors,
+    /// and panics are the same as for [`Self::record_project`].
     pub fn record_delete(
         &mut self,
         record: &Dnfs,
@@ -311,16 +292,19 @@ impl<T: TypeConfig> TypeContext<T> {
         Ok(result)
     }
 
-    /// Describes right-biased concatenation of records in `left` and `right`.
+    /// Combines two record types, giving fields from `right` priority.
     ///
-    /// Present right fields replace left fields. An optional right field permits
-    /// either its own value or the left value; it does not delete the left field.
-    /// The result allows extra fields when either operand does. Bottom on either
-    /// side yields bottom. Both operands are checked for non-record values first.
-    /// Outer extra-field existence requirements and variable membership are
-    /// forgotten, but negative constraints are decomposed before merging and
-    /// nested constraints remain unchanged. Operand, recursion, error, and panic
-    /// contracts otherwise match [`Self::record_project`].
+    /// Returns a new type; neither input is changed. A field present on the
+    /// right replaces the same field on the left. If a right-hand field is
+    /// optional and missing, the left-hand field is kept, not deleted. For
+    /// example, combining `{ x: Int }` with `{ x: Str }` gives `{ x: Str }`.
+    /// The result allows additional fields when either input does.
+    ///
+    /// The result includes every possible combined record, but can also include
+    /// extra records, with the same precision limits as [`Self::record_update`].
+    /// Bottom on either side returns bottom, but both inputs must still contain
+    /// only records. Context and recursive-input requirements, errors, and panics
+    /// are the same as for [`Self::record_project`].
     pub fn record_concat(
         &mut self,
         left: &Dnfs,
@@ -381,7 +365,7 @@ impl<T: TypeConfig> TypeContext<T> {
             .map(|label| {
                 let first = field(self, left, label);
                 let second = field(self, right, label);
-                let value_type = if second.may_be_absent {
+                let value_type = if second.allows_absence {
                     self.union(&first.value_type, &second.value_type)
                 } else {
                     second.value_type
@@ -390,7 +374,7 @@ impl<T: TypeConfig> TypeContext<T> {
                     label,
                     FieldType {
                         value_type,
-                        may_be_absent: first.may_be_absent && second.may_be_absent,
+                        allows_absence: first.allows_absence && second.allows_absence,
                     },
                 )
             })
@@ -419,7 +403,7 @@ mod tests {
     }
 
     fn equal_field(ctx: &mut Ctx, actual: FieldType, expected: FieldType) {
-        assert_eq!(actual.may_be_absent, expected.may_be_absent);
+        assert_eq!(actual.allows_absence, expected.allows_absence);
         assert_semantically_equal(ctx, &actual.value_type, &expected.value_type);
     }
 
@@ -655,7 +639,7 @@ mod tests {
                     "x",
                     FieldType {
                         value_type: int,
-                        may_be_absent: left_absent,
+                        allows_absence: left_absent,
                     },
                 )],
                 RecordOpenness::Closed,
@@ -667,7 +651,7 @@ mod tests {
             ] {
                 let right_ty = ctx.record([("x", right)], RecordOpenness::Closed);
                 let actual = ctx.record_concat(&left, &right_ty).unwrap();
-                let values = if right.may_be_absent {
+                let values = if right.allows_absence {
                     ctx.union(&int, &right.value_type)
                 } else {
                     right.value_type
@@ -677,7 +661,7 @@ mod tests {
                         "x",
                         FieldType {
                             value_type: values,
-                            may_be_absent: left_absent && right.may_be_absent,
+                            allows_absence: left_absent && right.allows_absence,
                         },
                     )],
                     RecordOpenness::Closed,
@@ -1005,7 +989,7 @@ mod tests {
                                 .find(|(name, _)| *name == label_name(*label))
                             {
                                 Some((_, child)) => member(ctx, &field.value_type, child, labels),
-                                None => field.may_be_absent,
+                                None => field.allows_absence,
                             }
                         }) && (record.openness == RecordOpenness::Open
                             || bindings.iter().all(|(name, _)| {
@@ -1105,7 +1089,7 @@ mod tests {
                     Some((_, child)) => observed[match child.kind { ValueKind::Basic(id) => id as usize, _ => 3 }] = true,
                 }
             }
-            prop_assert_eq!(result.may_be_absent, absence);
+            prop_assert_eq!(result.allows_absence, absence);
             for (index, kind) in [ValueKind::Basic(0), ValueKind::Basic(1), ValueKind::Basic(2), ValueKind::Record(vec![])].into_iter().enumerate() {
                 let value = Value { tags: 0, kind };
                 prop_assert_eq!(member(&ctx, &result.value_type, &value, &labels), observed[index]);
@@ -1133,7 +1117,7 @@ mod tests {
             for value in flat_values().iter().step_by(31).filter(|value| source.contains(value)) {
                 let ValueKind::Record(fields) = &value.kind else { unreachable!() };
                 match fields.iter().find(|(name, _)| *name == label) {
-                    None => prop_assert!(projected.may_be_absent),
+                    None => prop_assert!(projected.allows_absence),
                     Some((_, child)) => {
                         prop_assert!(member(&ctx, &projected.value_type, child, &labels));
                         prop_assert!(member(&ctx, &simplified_projection, child, &labels));

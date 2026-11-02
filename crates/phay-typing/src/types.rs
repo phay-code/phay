@@ -350,15 +350,28 @@ pub enum RecordOpenness {
 
 /// Possible field values and an independent permission for absence.
 ///
-/// Required bottom is impossible; optional bottom requires absence. Absence is
-/// not an ordinary value and does not add a consumer-defined nil type. All
-/// value handles must belong to the context constructing the record.
+/// The two fields describe the allowed outcomes together:
+///
+/// | `value_type` | `allows_absence` | Meaning |
+/// | --- | --- | --- |
+/// | Nonempty `T` | `false` | Present, with a value of type `T` |
+/// | Nonempty `T` | `true` | Either present with `T`, or missing |
+/// | Bottom | `true` | Missing only: must be absent |
+/// | Bottom | `false` | No possible outcome |
+///
+/// Bottom means no values. Setting `allows_absence` to `false` excludes the
+/// missing outcome; it does not guarantee that a present value is possible.
+/// Projecting from a bottom record type gives no possible outcome because
+/// there are no records to read from, not because a field is missing.
+///
+/// Absence is not an ordinary value and does not add a consumer-defined nil
+/// type. All value handles must belong to the context constructing the record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FieldType {
     /// Allowed values when the field is present, as a full type.
     pub value_type: Dnfs,
-    /// Whether the field may be absent.
-    pub may_be_absent: bool,
+    /// Whether a missing field is allowed.
+    pub allows_absence: bool,
 }
 
 impl FieldType {
@@ -366,7 +379,7 @@ impl FieldType {
     pub fn required(value_type: Dnfs) -> Self {
         Self {
             value_type,
-            may_be_absent: false,
+            allows_absence: false,
         }
     }
 
@@ -375,10 +388,26 @@ impl FieldType {
     pub fn optional(value_type: Dnfs) -> Self {
         Self {
             value_type,
-            may_be_absent: true,
+            allows_absence: true,
         }
     }
 }
+
+/// An operand is outside the domain of a [`TypeContext`] record operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordOperationError {
+    /// At least one operand can contain a non-record value under a shared
+    /// variable assignment. Restrict it to records before applying the operation.
+    NotRecord,
+}
+
+impl fmt::Display for RecordOperationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("record operation requires record-only operands")
+    }
+}
+
+impl std::error::Error for RecordOperationError {}
 
 /// A type constructed by a [`TypeContext`], describing basic values, pairs,
 /// functions, records, or a combination of them.
@@ -1165,7 +1194,7 @@ fn record_atom_label<T: TypeConfig>(
                     format!(
                         "{}{}: {}",
                         ctx.labels[label.0],
-                        if field.may_be_absent { "?" } else { "" },
+                        if field.allows_absence { "?" } else { "" },
                         render_dnfs(ctx, &field.value_type, depth - 1)
                     )
                 })
