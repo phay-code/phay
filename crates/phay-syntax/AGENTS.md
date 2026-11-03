@@ -40,6 +40,11 @@ re-exported from the private lexer module.
   unterminated nested block comment once with its outermost opening delimiter.
 - Keep structured error data and short messages separate from terminal/editor
   rendering. Escape control characters when displaying malformed input.
+- Keep losslessness checks separate from token-classification assertions. Build
+  generated expected streams from spelling recipes, not scanner output; bound
+  input lengths and nesting, and retain truncation and deep-comment fixtures.
+- Add longest-match lexer regressions when introducing overlapping operator
+  spellings; the current operators are all single-byte symbols.
 - Follow the workspace rules for inline unit tests and module directories.
 - Keep implemented capabilities distinct from planned work in documentation.
 

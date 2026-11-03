@@ -9,9 +9,8 @@ test inventories, or historical benchmark logs.
 
 ## Syntax front end
 
-Extend generated-input losslessness checks in `phay-syntax`. Diagnostics provide
-structured lexical errors and short messages, but no source excerpts, line/column
-conversion, or terminal/editor rendering.
+Diagnostics in `phay-syntax` provide structured lexical errors and short messages,
+but no source excerpts, line/column conversion, or terminal/editor rendering.
 Delimiter grouping and recursive descent grammar parsers follow in later work.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 

@@ -373,6 +373,8 @@ fn is_whitespace(ch: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::{Lexed, lex};
     use crate::diagnostic::{Diagnostic, DiagnosticKind};
     use crate::source::{Source, Span};
@@ -382,8 +384,15 @@ mod tests {
     fn assert_tokens(text: &str, expected: &[Token]) {
         let lexed = lex(text);
         assert_eq!(lexed.tokens(), expected, "wrong tokens for {text:?}");
+        assert_lossless(text, &lexed);
+    }
+
+    /// Checks storage and diagnostic invariants, not whether token categories are
+    /// correct. The token-spelling reconstruction is independent of source slices.
+    fn assert_lossless(text: &str, lexed: &Lexed) {
         assert_eq!(lexed.source().text(), text);
-        assert_eq!(lexed.source().span_count(), expected.len());
+        assert_eq!(lexed.source().span_count(), lexed.tokens().len());
+        assert!(lexed.tokens().len() <= text.chars().count());
 
         let mut reconstructed = String::new();
         let mut end = 0;
@@ -391,8 +400,12 @@ mod tests {
             let id = lexed.token_id(index).unwrap();
             let span = lexed.source().span(id).unwrap();
             assert_eq!(id.index(), index);
+            assert_eq!(lexed.source().id(index), Some(id));
+            assert_eq!(lexed.token(id), Some(token));
             assert_eq!(span.start, end);
             assert!(span.end > span.start);
+            assert!(text.is_char_boundary(span.start));
+            assert!(text.is_char_boundary(span.end));
             let spelling = match token {
                 Token::Identifier(text)
                 | Token::StringLiteral(text)
@@ -415,22 +428,37 @@ mod tests {
         }
         assert_eq!(end, text.len());
         assert_eq!(reconstructed, text);
-        assert_diagnostic_spans(&lexed);
+        assert_eq!(lexed.token_id(lexed.tokens().len()), None);
+        assert_eq!(lexed.source().id(lexed.tokens().len()), None);
+        assert_diagnostic_spans(lexed);
     }
 
     /// Checks diagnostic locations without allocating IDs or assuming token-sized
     /// ranges: escapes can be inside a token and missing terminators are empty.
     fn assert_diagnostic_spans(lexed: &Lexed) {
         let text = lexed.source().text();
+        assert!(lexed.diagnostics().len() <= text.chars().count());
+        for pair in lexed.diagnostics().windows(2) {
+            assert!(pair[0].span.end <= pair[1].span.start);
+            assert_ne!(pair[0], pair[1]);
+        }
         for diagnostic in lexed.diagnostics() {
             assert!(text.get(diagnostic.span.range()).is_some());
+            assert!(diagnostic.to_string().chars().all(|ch| !ch.is_control()));
             match diagnostic.kind {
                 DiagnosticKind::UnterminatedString { opening } => {
                     assert_eq!(text.get(opening.range()), Some("\""));
+                    assert!(opening.start < diagnostic.span.start);
+                    assert!(opening.end <= diagnostic.span.start);
                     assert_eq!(diagnostic.span.start, diagnostic.span.end);
+                    assert!(matches!(
+                        text[diagnostic.span.start..].chars().next(),
+                        None | Some('\r' | '\n')
+                    ));
                 }
                 DiagnosticKind::UnterminatedBlockComment { opening } => {
                     assert_eq!(text.get(opening.range()), Some("/*"));
+                    assert!(opening.end <= diagnostic.span.start);
                     assert_eq!(diagnostic.span.start, text.len());
                     assert_eq!(diagnostic.span.end, text.len());
                 }
@@ -439,6 +467,10 @@ mod tests {
                 }
                 DiagnosticKind::UnsupportedEscape { character } => {
                     assert_eq!(&text[diagnostic.span.range()], format!("\\{character}"));
+                    assert!(!matches!(
+                        character,
+                        '"' | '\\' | 'n' | 'r' | 't' | '0' | '\r' | '\n'
+                    ));
                 }
             }
         }
@@ -451,6 +483,237 @@ mod tests {
         assert_eq!(lexed.source().span_count(), lexed.tokens().len());
         assert_diagnostic_spans(&lexed);
         lexed
+    }
+
+    /// Bounds Unicode input by scalar count, including non-ASCII and control text.
+    fn arbitrary_utf8() -> impl Strategy<Value = String> {
+        prop::collection::vec(any::<char>(), 0..=256)
+            .prop_map(|characters| characters.into_iter().collect())
+    }
+
+    /// Biases input toward lexical transitions that uniform Unicode rarely hits.
+    /// Fragments can merge into malformed tokens; they are not an expected stream.
+    fn fragmented_source() -> impl Strategy<Value = String> {
+        let fragment = prop_oneof![
+            4 => prop::sample::select(vec![
+                "type", "name", "0", "001.25", ".", "/", "//", "/*", "*/",
+                "!", "&", "|", ",", "(", ")", "{", "}", "[", "]", "=", "<", ">",
+                "\"", "\\", "\\q", "\\\"", "\\\\", "\"café\"", "é", "🦀", "@",
+                " ", "\t", "\r", "\n", "\r\n", "\0",
+            ]).prop_map(str::to_owned),
+            1 => any::<char>().prop_map(|character| character.to_string()),
+        ];
+        prop::collection::vec(fragment, 0..=64).prop_map(|fragments| fragments.concat())
+    }
+
+    /// Builds valid spellings and expected categories without invoking the scanner.
+    /// Newline separators in the stream property prevent adjacent tokens merging.
+    fn valid_token() -> impl Strategy<Value = (String, Token)> {
+        let fixed = prop::sample::select(
+            OPERATORS
+                .iter()
+                .chain(KEYWORDS)
+                .map(|(spelling, token)| (spelling.to_string(), token.clone()))
+                .collect::<Vec<_>>(),
+        );
+        let identifier = "[A-Za-z_][A-Za-z0-9_]{0,15}"
+            .prop_filter("identifier must not be a keyword", |name| {
+                !KEYWORDS.iter().any(|(keyword, _)| *keyword == name)
+            })
+            .prop_map(|text| (text.clone(), Token::Identifier(text)));
+        let integer = "[0-9]{1,40}".prop_map(|text| (text.clone(), Token::IntegerLiteral(text)));
+        let decimal = ("[0-9]{1,40}", "[0-9]{1,40}").prop_map(|(whole, fraction)| {
+            let text = format!("{whole}.{fraction}");
+            (text.clone(), Token::DecimalLiteral(text))
+        });
+        let string = prop::collection::vec(any::<char>(), 0..=32).prop_map(|characters| {
+            let mut text = String::from("\"");
+            for character in characters {
+                match character {
+                    '"' => text.push_str("\\\""),
+                    '\\' => text.push_str("\\\\"),
+                    '\n' => text.push_str("\\n"),
+                    '\r' => text.push_str("\\r"),
+                    '\t' => text.push_str("\\t"),
+                    '\0' => text.push_str("\\0"),
+                    other => text.push(other),
+                }
+            }
+            text.push('"');
+            (text.clone(), Token::StringLiteral(text))
+        });
+        let line_comment = prop::collection::vec(
+            any::<char>().prop_filter("no physical line endings", |ch| !matches!(ch, '\r' | '\n')),
+            0..=32,
+        )
+        .prop_map(|characters| {
+            let mut text = String::from("//");
+            text.extend(characters);
+            (text.clone(), Token::Trivia(text))
+        });
+        let block_comment = (
+            1usize..=8,
+            prop::collection::vec(
+                any::<char>().prop_filter("no accidental comment markers", |ch| {
+                    !matches!(ch, '/' | '*')
+                }),
+                0..=32,
+            ),
+        )
+            .prop_map(|(depth, characters)| {
+                let body: String = characters.into_iter().collect();
+                let text = format!("{}{body}{}", "/*".repeat(depth), "*/".repeat(depth));
+                (text.clone(), Token::Trivia(text))
+            });
+        prop_oneof![
+            fixed,
+            identifier,
+            integer,
+            decimal,
+            string,
+            line_comment,
+            block_comment
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn arbitrary_utf8_preserves_text_spans_and_diagnostics(text in arbitrary_utf8()) {
+            let lexed = lex(text.clone());
+            assert_lossless(&text, &lexed);
+        }
+
+        #[test]
+        fn lexical_fragment_combinations_preserve_malformed_input(text in fragmented_source()) {
+            let lexed = lex(text.clone());
+            assert_lossless(&text, &lexed);
+        }
+
+        #[test]
+        fn generated_valid_streams_have_exact_tokens_and_no_errors(
+            entries in prop::collection::vec(valid_token(), 0..=32),
+        ) {
+            let mut text = String::new();
+            let mut expected = Vec::new();
+            for (spelling, token) in entries {
+                if !text.is_empty() {
+                    text.push('\n');
+                    expected.push(Token::Trivia("\n".into()));
+                }
+                text.push_str(&spelling);
+                expected.push(token);
+            }
+            assert_tokens(&text, &expected);
+            assert_diagnostics(&text, &[]);
+        }
+
+        #[test]
+        fn generated_unsupported_escapes_have_exact_byte_spans(
+            character in any::<char>().prop_filter("unsupported escape character", |ch| {
+                !matches!(ch, '"' | '\\' | 'n' | 'r' | 't' | '0' | '\r' | '\n')
+            }),
+        ) {
+            let prefix = "\"pré";
+            let string = format!("{prefix}\\{character}\"");
+            let text = format!("{string}type");
+            assert_tokens(&text, &[Token::StringLiteral(string), Token::Type]);
+            assert_diagnostics(&text, &[Diagnostic {
+                kind: DiagnosticKind::UnsupportedEscape { character },
+                span: Span {
+                    start: prefix.len(),
+                    end: prefix.len() + 1 + character.len_utf8(),
+                },
+            }]);
+        }
+
+        #[test]
+        fn repeated_scans_are_deterministic_and_keep_ids_local(text in fragmented_source()) {
+            let first = lex(text.clone());
+            let second = lex(text.clone());
+            prop_assert_eq!(first.tokens(), second.tokens());
+            prop_assert_eq!(first.diagnostics(), second.diagnostics());
+            for index in 0..first.tokens().len() {
+                let first_id = first.token_id(index).unwrap();
+                let second_id = second.token_id(index).unwrap();
+                prop_assert_eq!(first_id, second_id);
+                prop_assert_eq!(first.source().span(first_id), second.source().span(second_id));
+            }
+        }
+    }
+
+    #[test]
+    fn every_ascii_character_has_the_expected_standalone_classification() {
+        for byte in 0u8..=127 {
+            let character = char::from(byte);
+            let text = character.to_string();
+            let span = Span { start: 0, end: 1 };
+            let mut errors = Vec::new();
+            let token = match byte {
+                b'a'..=b'z' | b'A'..=b'Z' | b'_' => Token::Identifier(text.clone()),
+                b'0'..=b'9' => Token::IntegerLiteral(text.clone()),
+                b' ' | b'\t' | b'\r' | b'\n' | 0x0b | 0x0c => Token::Trivia(text.clone()),
+                b'"' => {
+                    errors.push(Diagnostic {
+                        kind: DiagnosticKind::UnterminatedString { opening: span },
+                        span: Span { start: 1, end: 1 },
+                    });
+                    Token::StringLiteral(text.clone())
+                }
+                _ => match OPERATORS.iter().find(|(spelling, _)| *spelling == text) {
+                    Some((_, token)) => token.clone(),
+                    None => {
+                        errors.push(Diagnostic {
+                            kind: DiagnosticKind::UnrecognizedCharacter { character },
+                            span,
+                        });
+                        Token::Invalid(text.clone())
+                    }
+                },
+            };
+            assert_tokens(&text, &[token]);
+            assert_diagnostics(&text, &errors);
+        }
+    }
+
+    #[test]
+    fn every_utf8_boundary_prefix_of_lexical_fixtures_is_lossless() {
+        for text in [
+            "type Name = (Int | [123, 001.050]) // café\r\n",
+            r#""café 🦀 \" \\ \n \r \t \0 \q"type"#,
+            "/* outer\n /* nested 🦀 */ é */type",
+            "@é\"bad\\q\\\r\ntype Next = Int /* unclosed",
+        ] {
+            for end in text
+                .char_indices()
+                .map(|(index, _)| index)
+                .chain(std::iter::once(text.len()))
+            {
+                let prefix = &text[..end];
+                assert_lossless(prefix, &lex(prefix));
+            }
+        }
+    }
+
+    #[test]
+    fn deeply_nested_comments_remain_one_token_without_recursive_scanning() {
+        let depth = 4096;
+        let comment = format!("{}café{}", "/*".repeat(depth), "*/".repeat(depth));
+        let text = format!("{comment}type");
+        assert_tokens(&text, &[Token::Trivia(comment), Token::Type]);
+        assert_diagnostics(&text, &[]);
+
+        let comment = format!("{}café{}", "/*".repeat(depth), "*/".repeat(depth - 1));
+        let end = comment.len();
+        assert_tokens(&comment, &[Token::Trivia(comment.clone())]);
+        assert_diagnostics(
+            &comment,
+            &[Diagnostic {
+                kind: DiagnosticKind::UnterminatedBlockComment {
+                    opening: Span { start: 0, end: 2 },
+                },
+                span: Span { start: end, end },
+            }],
+        );
     }
 
     #[test]
