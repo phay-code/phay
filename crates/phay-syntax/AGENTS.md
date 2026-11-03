@@ -76,6 +76,9 @@ module.
 - Keep losslessness checks separate from token-classification assertions. Build
   generated expected streams from spelling recipes, not scanner output; bound
   input lengths and nesting, and retain truncation and deep-comment fixtures.
+- Keep the bounded recursive grouping reference independent of the production
+  frame stack and opener indices. Check generated balanced groups against source
+  recipes, not groups inferred by the implementation being tested.
 - Add longest-match lexer regressions when introducing overlapping operator
   spellings; the current operators are all single-byte symbols.
 - Follow the workspace rules for inline unit tests and module directories.

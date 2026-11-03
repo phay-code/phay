@@ -316,6 +316,8 @@ fn append_node(
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::group;
     use crate::cst::{Cst, CstKind};
     use crate::diagnostic::{Diagnostic, DiagnosticKind};
@@ -325,7 +327,7 @@ mod tests {
 
     /// Walks the real root independently of the retained flat token vector.
     /// Also checks unique ownership, node extents, delimiter metadata, and
-    /// diagnostic source order and byte boundaries.
+    /// diagnostic source order and byte boundaries; cross-checks public traversal.
     fn assert_tree(tree: &Cst, text: &str) {
         assert_eq!(tree.source().text(), text);
         assert_eq!(
@@ -384,6 +386,12 @@ mod tests {
         assert!(seen.into_iter().all(|visited| visited));
         assert_eq!(leaves, (0..tree.tokens().len()).collect::<Vec<_>>());
         assert_eq!(reconstructed, text);
+        let walked: Vec<_> = tree
+            .leaves(tree.root())
+            .unwrap()
+            .map(|id| id.index())
+            .collect();
+        assert_eq!(walked, leaves);
         for pair in tree.diagnostics().windows(2) {
             assert!(pair[0].span.start <= pair[1].span.start);
         }
@@ -422,6 +430,369 @@ mod tests {
             DiagnosticKind::MissingClosingDelimiter { .. }
                 | DiagnosticKind::UnexpectedClosingDelimiter { .. }
         )
+    }
+
+    /// Checks grouping against the lexical data it consumes. Expected grouping
+    /// errors are reconstructed from incomplete nodes and unclaimed closer leaves;
+    /// stable sorting here is independent of the production diagnostic merge.
+    fn assert_preserved(text: &str) -> Cst {
+        let lexed = lex(text);
+        let tokens = lexed.tokens().to_vec();
+        let mut expected_diagnostics = lexed.diagnostics().to_vec();
+        let spans: Vec<_> = (0..tokens.len())
+            .map(|index| {
+                let id = lexed.token_id(index).unwrap();
+                (id, lexed.source().span(id).unwrap())
+            })
+            .collect();
+        let text_pointer = lexed.source().text().as_ptr();
+        let token_pointer = lexed.tokens().as_ptr();
+        let tree = group(lexed);
+        assert_eq!(tree.source().text().as_ptr(), text_pointer);
+        assert_eq!(tree.tokens().as_ptr(), token_pointer);
+        assert_eq!(tree.tokens(), tokens);
+        for (id, span) in spans {
+            assert_eq!(tree.token_id(id.index()), Some(id));
+            assert_eq!(tree.source().span(id), Some(span));
+        }
+        assert_tree(&tree, text);
+
+        let mut real_closers = vec![false; tokens.len()];
+        let mut grouping_errors = Vec::new();
+        for (index, node) in tree.nodes.iter().enumerate() {
+            let id = tree.source().id(tokens.len() + index).unwrap();
+            let span = tree.source().span(id).unwrap();
+            let expected_leaves: Vec<_> = (0..tokens.len())
+                .filter(|index| {
+                    let token_span = tree.source().span(tree.token_id(*index).unwrap()).unwrap();
+                    span.start <= token_span.start && token_span.end <= span.end
+                })
+                .collect();
+            let actual_leaves: Vec<_> = tree.leaves(id).unwrap().map(|id| id.index()).collect();
+            assert_eq!(actual_leaves, expected_leaves);
+            let CstKind::Group(delimiter) = node.kind() else {
+                continue;
+            };
+            if let Some(closing) = node.closing_delimiter() {
+                assert!(!real_closers[closing.index()]);
+                real_closers[closing.index()] = true;
+            } else {
+                let opening = tree
+                    .source()
+                    .span(node.opening_delimiter().unwrap())
+                    .unwrap();
+                grouping_errors.push(Diagnostic {
+                    kind: DiagnosticKind::MissingClosingDelimiter { delimiter, opening },
+                    span: Span {
+                        start: span.end,
+                        end: span.end,
+                    },
+                });
+            }
+        }
+        for (index, token) in tokens.iter().enumerate() {
+            if let Some(delimiter) = Delimiter::from_closing(token)
+                && !real_closers[index]
+            {
+                grouping_errors.push(Diagnostic {
+                    kind: DiagnosticKind::UnexpectedClosingDelimiter { delimiter },
+                    span: tree.source().span(tree.token_id(index).unwrap()).unwrap(),
+                });
+            }
+        }
+        // At a shared boundary, incomplete groups finish innermost first. Use
+        // opener positions rather than relying on arena or traversal order.
+        grouping_errors.sort_by_key(|diagnostic| {
+            let opening = match diagnostic.kind {
+                DiagnosticKind::MissingClosingDelimiter { opening, .. } => opening.start,
+                _ => 0,
+            };
+            (diagnostic.span.start, std::cmp::Reverse(opening))
+        });
+        expected_diagnostics.extend(grouping_errors);
+        expected_diagnostics.sort_by_key(|diagnostic| diagnostic.span.start);
+        assert_eq!(tree.diagnostics(), expected_diagnostics);
+        tree
+    }
+
+    /// Literal test vocabulary, independent of production delimiter classifiers.
+    const REFERENCE_PAIRS: [(u8, u8, Delimiter); 3] = [
+        (b'(', b')', Delimiter::Parenthesis),
+        (b'[', b']', Delimiter::Bracket),
+        (b'{', b'}', Delimiter::Brace),
+    ];
+
+    /// Expected group extents and completion, in bottom-up allocation order.
+    #[derive(Debug, PartialEq, Eq)]
+    struct ExpectedGroup {
+        delimiter: Delimiter,
+        span: Span,
+        closing: Option<Span>,
+    }
+
+    /// Projects only observable group metadata, without inferring expected groups
+    /// from token classification or the production recovery stack.
+    fn observed_groups(tree: &Cst) -> Vec<ExpectedGroup> {
+        tree.nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, node)| {
+                let CstKind::Group(delimiter) = node.kind() else {
+                    return None;
+                };
+                let id = tree.source().id(tree.tokens().len() + index).unwrap();
+                Some(ExpectedGroup {
+                    delimiter,
+                    span: tree.source().span(id).unwrap(),
+                    closing: node
+                        .closing_delimiter()
+                        .map(|id| tree.source().span(id).unwrap()),
+                })
+            })
+            .collect()
+    }
+
+    /// Recursive reference for delimiter-only input. A level returns before any
+    /// ancestor's closer; the caller consumes its own closer or reports it missing.
+    /// Unlike production, it has no frame arena or per-kind opener index. Use only
+    /// on short bounded input, since recursion and ancestor searches are deliberate.
+    fn reference_sequence(
+        input: &[u8],
+        cursor: &mut usize,
+        ancestors: &[u8],
+        groups: &mut Vec<ExpectedGroup>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        while let Some(&byte) = input.get(*cursor) {
+            if let Some(&(_, closing, delimiter)) = REFERENCE_PAIRS
+                .iter()
+                .find(|(opening, _, _)| *opening == byte)
+            {
+                let start = *cursor;
+                *cursor += 1;
+                let mut nested = ancestors.to_vec();
+                nested.push(closing);
+                reference_sequence(input, cursor, &nested, groups, diagnostics);
+                let closing_span = if input.get(*cursor) == Some(&closing) {
+                    let span = Span {
+                        start: *cursor,
+                        end: *cursor + 1,
+                    };
+                    *cursor += 1;
+                    Some(span)
+                } else {
+                    diagnostics.push(missing(delimiter, start, *cursor));
+                    None
+                };
+                groups.push(ExpectedGroup {
+                    delimiter,
+                    span: Span {
+                        start,
+                        end: *cursor,
+                    },
+                    closing: closing_span,
+                });
+            } else if ancestors.contains(&byte) {
+                return;
+            } else {
+                let &(_, _, delimiter) = REFERENCE_PAIRS
+                    .iter()
+                    .find(|(_, closing, _)| *closing == byte)
+                    .unwrap();
+                diagnostics.push(unexpected(delimiter, *cursor));
+                *cursor += 1;
+            }
+        }
+    }
+
+    /// Bounded spelling recipe. Delimiters in leaf strings/comments must not
+    /// become groups; real groups are described independently of scanner output.
+    #[derive(Clone, Debug)]
+    enum BalancedInput {
+        Leaf(&'static str),
+        Group {
+            pair: usize,
+            children: Vec<BalancedInput>,
+        },
+    }
+
+    impl BalancedInput {
+        /// Emits source and expected group spans together. Newline separators
+        /// prevent lexical merging, including after line-comment leaves.
+        fn render(&self, text: &mut String, groups: &mut Vec<ExpectedGroup>) {
+            match self {
+                Self::Leaf(spelling) => text.push_str(spelling),
+                Self::Group { pair, children } => {
+                    let (opening, closing, delimiter) = REFERENCE_PAIRS[*pair];
+                    let start = text.len();
+                    text.push(char::from(opening));
+                    for child in children {
+                        child.render(text, groups);
+                        text.push('\n');
+                    }
+                    let closing_start = text.len();
+                    text.push(char::from(closing));
+                    groups.push(ExpectedGroup {
+                        delimiter,
+                        span: Span {
+                            start,
+                            end: text.len(),
+                        },
+                        closing: Some(Span {
+                            start: closing_start,
+                            end: text.len(),
+                        }),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Limits recipe recursion and size while retaining empty groups, mixed
+    /// nesting, sibling groups, UTF-8 literals, and delimiter shielding.
+    fn balanced_input() -> impl Strategy<Value = BalancedInput> {
+        prop::sample::select(vec![
+            "name",
+            "type",
+            "0",
+            "001.25",
+            "<",
+            ">",
+            "\"é🦀 ([{}])\"",
+            "/* ([)] /* nested */ */",
+            "// ([)]\n",
+            " ",
+        ])
+        .prop_map(BalancedInput::Leaf)
+        .prop_recursive(4, 64, 4, |inner| {
+            (0usize..3, prop::collection::vec(inner, 0..=4))
+                .prop_map(|(pair, children)| BalancedInput::Group { pair, children })
+        })
+    }
+
+    /// Includes arbitrary scalars, but biases toward delimiters and lexical
+    /// transitions that can hide or expose them. Fragments are not expected tokens.
+    fn malformed_source() -> impl Strategy<Value = String> {
+        let fragment = prop_oneof![
+            4 => prop::sample::select(vec![
+                "(", ")", "[", "]", "{", "}", "([)]", "({[)", "name", "<", ">",
+                "\"", "\\", "\\q", "\\\"", "\"é🦀\"", "//", "/*", "*/",
+                "@", "é", "🦀", " ", "\t", "\r", "\n", "\r\n", "\0",
+            ]).prop_map(str::to_owned),
+            1 => any::<char>().prop_map(|character| character.to_string()),
+        ];
+        prop::collection::vec(fragment, 0..=64).prop_map(|fragments| fragments.concat())
+    }
+
+    proptest! {
+        #[test]
+        fn arbitrary_utf8_grouping_preserves_storage_diagnostics_and_leaves(
+            characters in prop::collection::vec(any::<char>(), 0..=192),
+        ) {
+            let text: String = characters.into_iter().collect();
+            assert_preserved(&text);
+        }
+
+        #[test]
+        fn malformed_fragment_combinations_preserve_storage_diagnostics_and_leaves(
+            text in malformed_source(),
+        ) {
+            assert_preserved(&text);
+        }
+
+        #[test]
+        fn generated_balanced_groups_match_spelling_recipes(
+            entries in prop::collection::vec(balanced_input(), 0..=8),
+        ) {
+            let mut text = String::new();
+            let mut expected = Vec::new();
+            for entry in entries {
+                entry.render(&mut text, &mut expected);
+                text.push('\n');
+            }
+            let tree = assert_preserved(&text);
+            prop_assert!(tree.diagnostics().is_empty());
+            prop_assert_eq!(observed_groups(&tree), expected);
+        }
+
+        #[test]
+        fn repeated_grouping_is_deterministic(text in malformed_source()) {
+            let first = assert_preserved(&text);
+            let second = group(lex(text.as_str()));
+            prop_assert_eq!(first.tokens(), second.tokens());
+            prop_assert_eq!(first.diagnostics(), second.diagnostics());
+            prop_assert_eq!(first.root(), second.root());
+            prop_assert_eq!(first.source().span_count(), second.source().span_count());
+            for index in 0..first.source().span_count() {
+                let id = first.source().id(index).unwrap();
+                prop_assert_eq!(first.source().span(id), second.source().span(id));
+            }
+            prop_assert_eq!(first.nodes.len(), second.nodes.len());
+            for (left, right) in first.nodes.iter().zip(&second.nodes) {
+                prop_assert_eq!(left.kind(), right.kind());
+                prop_assert_eq!(left.children(), right.children());
+                prop_assert_eq!(left.opening_delimiter(), right.opening_delimiter());
+                prop_assert_eq!(left.closing_delimiter(), right.closing_delimiter());
+            }
+        }
+    }
+
+    #[test]
+    fn all_delimiter_sequences_up_to_five_tokens_match_recursive_reference() {
+        let alphabet = b"()[]{}";
+        let mut cases = 0;
+        for length in 0..=5 {
+            for mut code in 0..alphabet.len().pow(length) {
+                let mut text = String::new();
+                for _ in 0..length {
+                    text.push(char::from(alphabet[code % alphabet.len()]));
+                    code /= alphabet.len();
+                }
+                let mut cursor = 0;
+                let mut expected_groups = Vec::new();
+                let mut expected_diagnostics = Vec::new();
+                reference_sequence(
+                    text.as_bytes(),
+                    &mut cursor,
+                    &[],
+                    &mut expected_groups,
+                    &mut expected_diagnostics,
+                );
+                assert_eq!(cursor, text.len());
+                let tree = assert_preserved(&text);
+                assert_eq!(
+                    observed_groups(&tree),
+                    expected_groups,
+                    "groups for {text:?}"
+                );
+                assert_eq!(
+                    tree.diagnostics(),
+                    expected_diagnostics,
+                    "errors for {text:?}"
+                );
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 9331);
+    }
+
+    #[test]
+    fn every_utf8_boundary_prefix_of_grouping_fixtures_is_lossless() {
+        for text in [
+            "type A = ({[\"é🦀\"] /* tail */}) // after\r\n",
+            " ({[x) ] } @ [\"bad\\q\\\r\n(next)",
+            "([{ /* nested /* 🦀 */ still open",
+            "([\"escaped \\\" ) ]\" // ] )\r\n])",
+            ")@]$({\"unfinished",
+        ] {
+            for end in text
+                .char_indices()
+                .map(|(index, _)| index)
+                .chain(std::iter::once(text.len()))
+            {
+                assert_preserved(&text[..end]);
+            }
+        }
     }
 
     #[test]
