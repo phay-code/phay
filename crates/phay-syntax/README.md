@@ -1,14 +1,14 @@
 # phay-syntax
 
-Lossless tokenization and strict delimiter grouping for phay. Call
+Lossless tokenization and recovering delimiter grouping for phay. Call
 `phay_syntax::lex` with a source string to obtain tokens, source locations, and
-lexical diagnostics, then `group` to build a tree from well-nested delimiters.
+lexical diagnostics, then `group` to build a concrete syntax tree (CST).
 Every source byte is preserved, including whitespace, comments, and malformed
-lexical input. Both stages are hand-written and specific to phay.
+input. Both stages are hand-written and specific to phay.
 
-Lexical errors are reported without discarding tokens. Delimiter recovery and
-grammar parsing are not implemented yet; grouping alone does not establish
-that a program is valid.
+Lexical and delimiter errors are reported without discarding tokens. Grammar
+parsing is not implemented yet; grouping alone does not establish that a program
+is valid.
 
 This crate does not depend on `phay-typing` or a lexer/parser library.
 
@@ -79,23 +79,32 @@ IDs, spans, and lexical diagnostics, appending new IDs for nodes.
 
 ## Delimiter grouping
 
-`group(lexed)` returns `Result<Cst, Lexed>`. Well-nested parentheses, brackets,
-and braces become groups, including all intervening trivia and invalid tokens.
+`group(lexed)` always returns a `Cst`. Parentheses, brackets, and braces become
+groups, including all intervening trivia and invalid tokens.
 The root covers the whole source, even for empty input. Construction and tree
 destruction do not recurse through nesting.
 
 ```rust
 use phay_syntax::{cst::CstKind, group, lex, token::Delimiter};
 
-let tree = group(lex("(Int | [Bool])")).unwrap();
+let tree = group(lex("(Int | [Bool])"));
 let parens = tree.node(tree.root()).unwrap().children()[0];
 assert_eq!(tree.node(parens).unwrap().kind(), CstKind::Group(Delimiter::Parenthesis));
 assert_eq!(tree.source().slice(parens), Some("(Int | [Bool])"));
 ```
 
-For now, a stray/mismatched closer or an unclosed group returns the original
-`Lexed` unchanged, not a partially built tree. Lexical errors alone do not reject
-grouping. Recovery and delimiter error emission are planned work.
+Unbalanced input also produces a tree:
+
+- A closer matching an outer group finishes intervening groups as incomplete
+  before closing the matching group. For example, `([)` contains an incomplete
+  `[` group inside a complete parenthesis group.
+- A closer with no matching open group stays a leaf in the current group or root.
+  In `([)]`, the final `]` is a stray root leaf.
+- EOF finishes any remaining groups as incomplete, including trailing trivia.
+
+Incomplete groups have no closing token; recovery synthesizes no source text.
+Their spans end just before an ancestor's closer, or at EOF. Recovery uses only
+delimiter nesting, not indentation or guesses about intent.
 
 ## Diagnostics and recovery
 
@@ -106,9 +115,11 @@ identify their opening delimiter. Displaying an error produces a short message.
 Source excerpts, line/column conversion, and terminal or editor rendering are
 not provided.
 
-The diagnostic model also defines unexpected-closing and missing-closing
-delimiter errors for planned grouping recovery. Neither `lex` nor the current
-strict `group` entry point emits those variants.
+`Cst::diagnostics()` also includes unexpected-closing and missing-closing
+delimiter errors from grouping. A stray closer's primary span covers its token.
+A missing closer uses a zero-width primary span at recovery or EOF and refers
+to its opener. Lexical errors currently precede grouping errors in recovery
+order; combined source ordering is planned work.
 
 Invalid characters do not stop scanning. Unsupported escapes remain inside
 their string token. An unterminated string stops before the line ending so the
@@ -118,9 +129,9 @@ Unterminated block comments consume through EOF and produce one error even
 when nested. All malformed text remains available in tokens and the original
 source.
 
-Planned recursive descent parsers will organize tokens in a concrete syntax
-tree (CST), preserving source details during error recovery. A later compiler
-stage will perform name resolution, type inference, and semantic validation.
+Planned recursive descent parsers will add grammar structure to the CST,
+preserving source details during error recovery. A later compiler stage will
+perform name resolution, type inference, and semantic validation.
 
 ## Further reading
 

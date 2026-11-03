@@ -13,8 +13,8 @@ general-purpose use.
 
 The workspace contains [phay-typing](crates/phay-typing/README.md), the generic
 type-system library, and [phay-syntax](crates/phay-syntax/README.md), the language's
-lossless tokenizer, source locations, lexical diagnostics, and strict delimiter
-grouping. Delimiter recovery and grammar parsing are not implemented yet.
+lossless tokenizer, source locations, diagnostics, and recovering delimiter
+grouping. Grammar parsing is not implemented yet.
 See the [implementation notes](IMPLEMENTATION.md) for planned work and open
 investigations.
 

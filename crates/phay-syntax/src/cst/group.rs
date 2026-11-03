@@ -1,14 +1,15 @@
-//! Strict delimiter grouping with an explicit stack and bottom-up node allocation.
+//! Recovering delimiter grouping with explicit stacks and bottom-up allocation.
 //!
-//! Validate nesting before consuming lexical output: rejection must return its
-//! original span table, without entries for partially constructed nodes.
+//! Per-kind opener indices locate matching ancestors without searching the whole
+//! stack for each stray closer. Recovery preserves every real token as a leaf.
 
 use super::{Cst, CstKind, CstNode};
 use crate::Lexed;
+use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::source::{CstId, Source, Span};
-use crate::token::{Delimiter, Token};
+use crate::token::{DELIMITERS, Delimiter};
 
-/// Builds a lossless CST from well-nested parentheses, brackets, and braces.
+/// Builds a lossless CST by grouping parentheses, brackets, and braces.
 ///
 /// Consumes the lexical result without cloning its source or tokens. Original
 /// token IDs, spans, and lexical diagnostics are preserved. Groups include their
@@ -19,99 +20,103 @@ use crate::token::{Delimiter, Token};
 /// source, including leading/trailing trivia and empty input. Node spans are
 /// appended after token spans, with each complete group covering both delimiters.
 ///
-/// # Errors
+/// Unbalanced input also produces a tree. A closer matching an outer group first
+/// finishes intervening groups without closing tokens. A closer with no matching
+/// open group stays a leaf in the current group (or root). EOF finishes all
+/// remaining groups without closers. No source tokens are synthesized.
 ///
-/// Returns the original [`Lexed`] unchanged if a closer has no matching innermost
-/// opener or EOF leaves any group open. Lexical errors alone do not reject
-/// grouping. Delimiter recovery and grouping diagnostic emission are not yet
-/// implemented.
+/// Incomplete groups end just before the ancestor's closer, or at EOF. Each gets
+/// a missing-closer diagnostic at that insertion position, referring to its
+/// opener. Stray-closer diagnostics cover the real token. Recovery uses delimiter
+/// nesting only, without indentation or guesses about the author's intent.
+///
+/// Lexical diagnostics come first, unchanged, followed by grouping diagnostics
+/// in recovery order. Combined source ordering is not implemented yet.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, group, lex, token::Delimiter};
 ///
-/// let tree = group(lex(" (Int | [Bool]) ")).unwrap();
+/// let tree = group(lex(" (Int | [Bool]) "));
 /// let root = tree.node(tree.root()).unwrap();
 /// let parens = root.children()[1]; // Leading whitespace is a separate child.
 /// assert_eq!(tree.node(parens).unwrap().kind(), CstKind::Group(Delimiter::Parenthesis));
 /// assert_eq!(tree.source().slice(parens), Some("(Int | [Bool])"));
 /// assert_eq!(tree.source().slice(tree.root()), Some(" (Int | [Bool]) "));
 ///
-/// let unbalanced = group(lex("([)]")).unwrap_err();
-/// assert_eq!(unbalanced.source().text(), "([)]");
+/// let unbalanced = group(lex("([)"));
+/// let parens = unbalanced.node(unbalanced.root()).unwrap().children()[0];
+/// let brackets = unbalanced.node(parens).unwrap().children()[1];
+/// assert_eq!(unbalanced.node(brackets).unwrap().closing_delimiter(), None);
+/// assert_eq!(unbalanced.source().slice(brackets), Some("["));
+/// assert_eq!(unbalanced.diagnostics().len(), 1);
 /// ```
-pub fn group(lexed: Lexed) -> Result<Cst, Lexed> {
-    if !is_balanced(lexed.tokens()) {
-        return Err(lexed);
-    }
-    Ok(build_balanced(lexed))
-}
-
-/// Checks only real delimiter tokens, using the innermost opener for each closer.
-/// No source/span entries are changed, including when nesting is malformed.
-fn is_balanced(tokens: &[Token]) -> bool {
-    let mut stack = Vec::new();
-    for token in tokens {
-        if let Some(delimiter) = Delimiter::from_opening(token) {
-            stack.push(delimiter);
-        } else if let Some(delimiter) = Delimiter::from_closing(token)
-            && stack.pop() != Some(delimiter)
-        {
-            return false;
-        }
-    }
-    stack.is_empty()
-}
-
-/// An open group. The first child is its real opener; completed nested groups
-/// and ordinary tokens are appended in source order until its closer arrives.
-struct Frame {
-    /// The delimiter kind validated by `is_balanced`.
-    delimiter: Delimiter,
-    /// Direct token/node references, including the opener but not yet the closer.
-    children: Vec<CstId>,
-}
-
-/// Builds an already-validated stream. Token storage is unchanged, and each
-/// closed frame is allocated once before being attached to its parent.
-fn build_balanced(lexed: Lexed) -> Cst {
-    let (mut source, tokens, diagnostics) = lexed.into_parts();
+pub fn group(lexed: Lexed) -> Cst {
+    let (mut source, tokens, mut diagnostics) = lexed.into_parts();
     let token_count = tokens.len();
     let mut nodes = Vec::new();
-    let mut frames = Vec::<Frame>::new();
+    let mut open = OpenGroups::new();
     let mut root_children = Vec::new();
 
     for (index, token) in tokens.iter().enumerate() {
         let id = source.id(index).expect("each token must have a span");
         if let Some(delimiter) = Delimiter::from_opening(token) {
-            frames.push(Frame {
+            open.push(Frame {
                 delimiter,
                 children: vec![id],
             });
         } else if let Some(delimiter) = Delimiter::from_closing(token) {
-            let mut frame = frames.pop().expect("nesting was validated before building");
-            debug_assert_eq!(frame.delimiter, delimiter);
-            let start = source.span(frame.children[0]).unwrap().start;
-            let end = source.span(id).unwrap().end;
-            frame.children.push(id);
-            let group = append_node(
-                &mut source,
-                &mut nodes,
-                token_count,
-                CstNode {
-                    kind: CstKind::Group(delimiter),
-                    children: frame.children,
-                    closing: Some(id),
-                },
-                Span { start, end },
-            );
-            append_child(&mut frames, &mut root_children, group);
+            let span = source.span(id).unwrap();
+            if let Some(index) = open.matching_index(delimiter) {
+                while open.frames.len() > index + 1 {
+                    let frame = open.pop().unwrap();
+                    let group = finish_group(
+                        &mut source,
+                        &mut nodes,
+                        &mut diagnostics,
+                        token_count,
+                        frame,
+                        None,
+                        span.start,
+                    );
+                    append_child(&mut open.frames, &mut root_children, group);
+                }
+                let frame = open.pop().unwrap();
+                debug_assert_eq!(frame.delimiter, delimiter);
+                let group = finish_group(
+                    &mut source,
+                    &mut nodes,
+                    &mut diagnostics,
+                    token_count,
+                    frame,
+                    Some(id),
+                    span.end,
+                );
+                append_child(&mut open.frames, &mut root_children, group);
+            } else {
+                diagnostics.push(Diagnostic {
+                    kind: DiagnosticKind::UnexpectedClosingDelimiter { delimiter },
+                    span,
+                });
+                append_child(&mut open.frames, &mut root_children, id);
+            }
         } else {
-            append_child(&mut frames, &mut root_children, id);
+            append_child(&mut open.frames, &mut root_children, id);
         }
     }
 
-    debug_assert!(frames.is_empty());
     let end = source.text().len();
+    while let Some(frame) = open.pop() {
+        let group = finish_group(
+            &mut source,
+            &mut nodes,
+            &mut diagnostics,
+            token_count,
+            frame,
+            None,
+            end,
+        );
+        append_child(&mut open.frames, &mut root_children, group);
+    }
     let root = append_node(
         &mut source,
         &mut nodes,
@@ -130,6 +135,114 @@ fn build_balanced(lexed: Lexed) -> Cst {
         root,
         diagnostics,
     }
+}
+
+/// An open group. Its first child is the real opener; nested groups and ordinary
+/// tokens accumulate in source order until completion or recovery.
+struct Frame {
+    /// The pair required to complete this frame.
+    delimiter: Delimiter,
+    /// Direct token/node IDs, including the opener but not yet a closer.
+    children: Vec<CstId>,
+}
+
+/// Open frames plus per-kind indices into that stack. The last index for a kind
+/// is its innermost opener; all indices are removed as their frames are popped.
+/// This avoids repeated full-stack searches on deeply nested malformed input.
+struct OpenGroups {
+    /// Open groups in nesting order, outermost first.
+    frames: Vec<Frame>,
+    /// One index stack per fixed pair, derived from the delimiter table.
+    indices: Vec<(Delimiter, Vec<usize>)>,
+}
+
+impl OpenGroups {
+    /// Starts with no open groups and an empty index stack for each fixed pair.
+    fn new() -> Self {
+        Self {
+            frames: Vec::new(),
+            indices: DELIMITERS
+                .iter()
+                .map(|(kind, _, _)| (*kind, Vec::new()))
+                .collect(),
+        }
+    }
+
+    /// Records an opener in both nesting order and its per-kind index stack.
+    fn push(&mut self, frame: Frame) {
+        let (_, indices) = self
+            .indices
+            .iter_mut()
+            .find(|(kind, _)| *kind == frame.delimiter)
+            .unwrap();
+        indices.push(self.frames.len());
+        self.frames.push(frame);
+    }
+
+    /// Removes the innermost frame and its per-kind index, if any frame is open.
+    fn pop(&mut self) -> Option<Frame> {
+        let frame = self.frames.pop()?;
+        let (_, indices) = self
+            .indices
+            .iter_mut()
+            .find(|(kind, _)| *kind == frame.delimiter)
+            .unwrap();
+        let index = indices.pop();
+        debug_assert_eq!(index, Some(self.frames.len()));
+        Some(frame)
+    }
+
+    /// Finds the innermost matching opener, or `None` for a stray closer.
+    fn matching_index(&self, delimiter: Delimiter) -> Option<usize> {
+        self.indices
+            .iter()
+            .find(|(kind, _)| *kind == delimiter)
+            .unwrap()
+            .1
+            .last()
+            .copied()
+    }
+}
+
+/// Finishes one popped frame at `end`, attaching only a real closing token.
+/// Without a closer, emits one missing-closer diagnostic at the insertion point.
+/// The end is the closer's end, an ancestor closer's start, or EOF. Existing
+/// children end at the closer's start or at the incomplete-group boundary.
+fn finish_group(
+    source: &mut Source,
+    nodes: &mut Vec<CstNode>,
+    diagnostics: &mut Vec<Diagnostic>,
+    token_count: usize,
+    mut frame: Frame,
+    closing: Option<CstId>,
+    end: usize,
+) -> CstId {
+    let opening = source.span(frame.children[0]).unwrap();
+    if let Some(closing) = closing {
+        frame.children.push(closing);
+    } else {
+        diagnostics.push(Diagnostic {
+            kind: DiagnosticKind::MissingClosingDelimiter {
+                delimiter: frame.delimiter,
+                opening,
+            },
+            span: Span { start: end, end },
+        });
+    }
+    append_node(
+        source,
+        nodes,
+        token_count,
+        CstNode {
+            kind: CstKind::Group(frame.delimiter),
+            children: frame.children,
+            closing,
+        },
+        Span {
+            start: opening.start,
+            end,
+        },
+    )
 }
 
 /// Attaches one source-ordered child to the innermost frame, or the root if none
@@ -161,12 +274,13 @@ fn append_node(
 mod tests {
     use super::group;
     use crate::cst::{Cst, CstKind};
+    use crate::diagnostic::{Diagnostic, DiagnosticKind};
     use crate::lex;
     use crate::source::Span;
     use crate::token::{Delimiter, Token};
 
     /// Walks the real root independently of the retained flat token vector.
-    /// Also checks unique ownership, node extents, and complete delimiter metadata.
+    /// Also checks unique ownership, node extents, and real delimiter metadata.
     fn assert_tree(tree: &Cst, text: &str) {
         assert_eq!(tree.source().text(), text);
         assert_eq!(
@@ -205,10 +319,11 @@ mod tests {
                     }
                     CstKind::Group(delimiter) => {
                         let opening = node.opening_delimiter().unwrap();
-                        let closing = node.closing_delimiter().unwrap();
                         assert_eq!(tree.token(opening), Some(delimiter.opening_token()));
-                        assert_eq!(tree.token(closing), Some(delimiter.closing_token()));
-                        assert_eq!(node.children().last(), Some(&closing));
+                        if let Some(closing) = node.closing_delimiter() {
+                            assert_eq!(tree.token(closing), Some(delimiter.closing_token()));
+                            assert_eq!(node.children().last(), Some(&closing));
+                        }
                     }
                 }
                 stack.extend(node.children().iter().rev().copied());
@@ -228,7 +343,7 @@ mod tests {
         for text in ["", " \t// comment\r\n", "type A = Int < Bool >"] {
             let lexed = lex(text);
             let expected = lexed.tokens().to_vec();
-            let tree = group(lexed).unwrap();
+            let tree = group(lexed);
             assert_eq!(tree.tokens(), expected);
             assert_eq!(tree.nodes.len(), 1);
             assert_eq!(tree.root().index(), tree.tokens().len());
@@ -239,7 +354,7 @@ mod tests {
     #[test]
     fn adjacent_empty_groups_have_distinct_nodes_in_source_order() {
         let text = "()[]{}";
-        let tree = group(lex(text)).unwrap();
+        let tree = group(lex(text));
         let root = tree.node(tree.root()).unwrap();
         assert_eq!(root.children().len(), 3);
         for (index, delimiter) in [Delimiter::Parenthesis, Delimiter::Bracket, Delimiter::Brace]
@@ -272,7 +387,7 @@ mod tests {
     #[test]
     fn mixed_nesting_allocates_complete_nodes_from_innermost_to_root() {
         let text = "{([x])}";
-        let tree = group(lex(text)).unwrap();
+        let tree = group(lex(text));
         let bracket = tree.source().id(7).unwrap();
         let parens = tree.source().id(8).unwrap();
         let braces = tree.source().id(9).unwrap();
@@ -305,7 +420,7 @@ mod tests {
     #[test]
     fn trivia_stays_inside_or_outside_groups_at_its_original_position() {
         let text = " // leading\n( /* inner */ x // trailing\n) // after\n";
-        let tree = group(lex(text)).unwrap();
+        let tree = group(lex(text));
         let root = tree.node(tree.root()).unwrap();
         assert_eq!(root.children().len(), 7);
         let group_id = root.children()[3];
@@ -327,7 +442,7 @@ mod tests {
     #[test]
     fn string_and_comment_delimiters_are_shielded_and_angles_remain_leaves() {
         let text = "([\"}])\" /* ([)] */ < >])";
-        let tree = group(lex(text)).unwrap();
+        let tree = group(lex(text));
         assert_eq!(tree.nodes.len(), 3);
         assert!(
             tree.tokens()
@@ -352,7 +467,7 @@ mod tests {
                 (id, lexed.source().span(id).unwrap())
             })
             .collect();
-        let tree = group(lexed).unwrap();
+        let tree = group(lexed);
         assert_eq!(diagnostics.len(), 2);
         assert_eq!(tree.tokens(), tokens);
         assert_eq!(tree.diagnostics(), diagnostics);
@@ -364,8 +479,18 @@ mod tests {
     }
 
     #[test]
-    fn unbalanced_input_is_returned_without_discarding_or_allocating_lexical_data() {
-        for text in ["(", ")", "(]", "([)]", "(x", "{ ()", "[] )", "(@]"] {
+    fn unbalanced_input_retains_original_source_tokens_spans_and_lexical_errors() {
+        for text in [
+            "(",
+            ")",
+            "(]",
+            "([)]",
+            "(x",
+            "{ ()",
+            "[] )",
+            "(@]",
+            "(é] \"\\q\"",
+        ] {
             let lexed = lex(text);
             let tokens = lexed.tokens().to_vec();
             let diagnostics = lexed.diagnostics().to_vec();
@@ -373,17 +498,203 @@ mod tests {
             let spans: Vec<_> = (0..tokens.len())
                 .map(|index| lexed.source().span(lexed.token_id(index).unwrap()).unwrap())
                 .collect();
-            let rejected = group(lexed).unwrap_err();
-            assert_eq!(rejected.source().text(), text);
-            assert_eq!(rejected.source().text().as_ptr(), original_text);
-            assert_eq!(rejected.tokens(), tokens);
-            assert_eq!(rejected.diagnostics(), diagnostics);
-            assert_eq!(rejected.source().span_count(), tokens.len());
+            let tree = group(lexed);
+            assert_eq!(tree.source().text().as_ptr(), original_text);
+            assert_eq!(tree.tokens(), tokens);
+            assert_eq!(&tree.diagnostics()[..diagnostics.len()], diagnostics);
+            assert!(tree.diagnostics().len() > diagnostics.len());
             for (index, span) in spans.into_iter().enumerate() {
-                let id = rejected.token_id(index).unwrap();
+                let id = tree.token_id(index).unwrap();
                 assert_eq!(id.index(), index);
-                assert_eq!(rejected.source().span(id), Some(span));
+                assert_eq!(tree.source().span(id), Some(span));
             }
+            assert_tree(&tree, text);
+        }
+    }
+
+    /// Expected missing-closer data for a one-byte fixed opener.
+    fn missing(delimiter: Delimiter, opening: usize, position: usize) -> Diagnostic {
+        Diagnostic {
+            kind: DiagnosticKind::MissingClosingDelimiter {
+                delimiter,
+                opening: Span {
+                    start: opening,
+                    end: opening + 1,
+                },
+            },
+            span: Span {
+                start: position,
+                end: position,
+            },
+        }
+    }
+
+    /// Expected unexpected-closer data for a one-byte fixed token.
+    fn unexpected(delimiter: Delimiter, position: usize) -> Diagnostic {
+        Diagnostic {
+            kind: DiagnosticKind::UnexpectedClosingDelimiter { delimiter },
+            span: Span {
+                start: position,
+                end: position + 1,
+            },
+        }
+    }
+
+    #[test]
+    fn stray_closers_remain_root_leaves_with_one_diagnostic_each() {
+        let text = ")] }";
+        let tree = group(lex(text));
+        assert_eq!(tree.nodes.len(), 1);
+        assert_eq!(
+            tree.diagnostics(),
+            &[
+                unexpected(Delimiter::Parenthesis, 0),
+                unexpected(Delimiter::Bracket, 1),
+                unexpected(Delimiter::Brace, 3),
+            ],
+        );
+        assert_tree(&tree, text);
+    }
+
+    #[test]
+    fn unmatched_closer_does_not_finish_the_current_group() {
+        let text = "(]x)";
+        let tree = group(lex(text));
+        let group_id = tree.node(tree.root()).unwrap().children()[0];
+        let node = tree.node(group_id).unwrap();
+        assert_eq!(node.children().len(), 4);
+        assert_eq!(tree.token(node.children()[1]), Some(&Token::CloseBracket));
+        assert_eq!(node.closing_delimiter(), tree.token_id(3));
+        assert_eq!(tree.source().slice(group_id), Some(text));
+        assert_eq!(tree.diagnostics(), &[unexpected(Delimiter::Bracket, 1)]);
+        assert_tree(&tree, text);
+    }
+
+    #[test]
+    fn ancestor_closer_finishes_all_intervening_groups_before_its_token() {
+        let text = "({[x)";
+        let tree = group(lex(text));
+        let parens_id = tree.node(tree.root()).unwrap().children()[0];
+        let parens = tree.node(parens_id).unwrap();
+        let braces_id = parens.children()[1];
+        let braces = tree.node(braces_id).unwrap();
+        let brackets_id = braces.children()[1];
+        let brackets = tree.node(brackets_id).unwrap();
+        assert_eq!(tree.source().slice(parens_id), Some(text));
+        assert_eq!(tree.source().slice(braces_id), Some("{[x"));
+        assert_eq!(tree.source().slice(brackets_id), Some("[x"));
+        assert_eq!(parens.closing_delimiter(), tree.token_id(4));
+        assert_eq!(braces.closing_delimiter(), None);
+        assert_eq!(brackets.closing_delimiter(), None);
+        assert_eq!(
+            tree.diagnostics(),
+            &[
+                missing(Delimiter::Bracket, 2, 4),
+                missing(Delimiter::Brace, 1, 4),
+            ]
+        );
+        assert_tree(&tree, text);
+    }
+
+    #[test]
+    fn recovery_uses_the_nearest_matching_opener_and_keeps_outer_groups_open() {
+        let text = "([([x) y])";
+        let tree = group(lex(text));
+        let outer = tree
+            .node(tree.node(tree.root()).unwrap().children()[0])
+            .unwrap();
+        let bracket = tree.node(outer.children()[1]).unwrap();
+        let inner_id = bracket.children()[1];
+        let inner = tree.node(inner_id).unwrap();
+        let incomplete_id = inner.children()[1];
+        assert!(outer.closing_delimiter().is_some());
+        assert!(bracket.closing_delimiter().is_some());
+        assert!(inner.closing_delimiter().is_some());
+        assert_eq!(tree.node(incomplete_id).unwrap().closing_delimiter(), None);
+        assert_eq!(tree.source().slice(inner_id), Some("([x)"));
+        assert_eq!(tree.source().slice(incomplete_id), Some("[x"));
+        assert_eq!(tree.diagnostics(), &[missing(Delimiter::Bracket, 3, 5)]);
+        assert_tree(&tree, text);
+    }
+
+    #[test]
+    fn crossed_closers_preserve_the_later_stray_closer_without_reopening_groups() {
+        let text = "([)]";
+        let tree = group(lex(text));
+        let root = tree.node(tree.root()).unwrap();
+        assert_eq!(root.children().len(), 2);
+        assert_eq!(tree.source().slice(root.children()[0]), Some("([)"));
+        assert_eq!(tree.token(root.children()[1]), Some(&Token::CloseBracket));
+        assert_eq!(
+            tree.diagnostics(),
+            &[
+                missing(Delimiter::Bracket, 1, 2),
+                unexpected(Delimiter::Bracket, 3),
+            ]
+        );
+        assert_tree(&tree, text);
+    }
+
+    #[test]
+    fn eof_finishes_nested_groups_including_trailing_trivia_without_synthetic_leaves() {
+        let text = "([x \n";
+        let tree = group(lex(text));
+        let parens_id = tree.node(tree.root()).unwrap().children()[0];
+        let parens = tree.node(parens_id).unwrap();
+        let brackets_id = parens.children()[1];
+        assert_eq!(parens.closing_delimiter(), None);
+        assert_eq!(tree.node(brackets_id).unwrap().closing_delimiter(), None);
+        assert_eq!(tree.source().slice(parens_id), Some(text));
+        assert_eq!(tree.source().slice(brackets_id), Some("[x \n"));
+        assert_eq!(tree.tokens().len(), 4);
+        assert_eq!(
+            tree.diagnostics(),
+            &[
+                missing(Delimiter::Bracket, 1, text.len()),
+                missing(Delimiter::Parenthesis, 0, text.len()),
+            ]
+        );
+        assert_tree(&tree, text);
+    }
+
+    #[test]
+    fn recovery_ignores_indentation_and_shields_broken_strings_and_comments() {
+        for (text, expected) in [
+            ("(\n  [x\n)", vec![missing(Delimiter::Bracket, 4, 7)]),
+            ("(\"[\n)", vec![]),
+            ("(/* ]", vec![missing(Delimiter::Parenthesis, 0, 5)]),
+        ] {
+            let lexed = lex(text);
+            let lexical = lexed.diagnostics().to_vec();
+            let tree = group(lexed);
+            assert_eq!(&tree.diagnostics()[..lexical.len()], lexical);
+            assert_eq!(&tree.diagnostics()[lexical.len()..], expected);
+            assert_tree(&tree, text);
+        }
+    }
+
+    #[test]
+    fn deep_malformed_input_recovers_iteratively_at_ancestors_and_eof() {
+        let depth = 4096;
+        for (text, diagnostic_count) in [
+            (
+                format!(
+                    "{}{}{}",
+                    "(".repeat(depth),
+                    "[".repeat(depth),
+                    ")".repeat(depth)
+                ),
+                depth,
+            ),
+            (
+                format!("{}{}", "(".repeat(depth), "]".repeat(depth)),
+                depth * 2,
+            ),
+        ] {
+            let tree = group(lex(text.clone()));
+            assert_eq!(tree.diagnostics().len(), diagnostic_count);
+            assert_tree(&tree, &text);
+            drop(tree);
         }
     }
 
@@ -391,7 +702,7 @@ mod tests {
     fn deep_nesting_builds_and_drops_without_recursive_tree_ownership() {
         let depth = 4096;
         let text = format!("{}x{}", "(".repeat(depth), ")".repeat(depth));
-        let tree = group(lex(text.clone())).unwrap();
+        let tree = group(lex(text.clone()));
         assert_eq!(tree.nodes.len(), depth + 1);
         let mut id = tree.node(tree.root()).unwrap().children()[0];
         let mut groups = 0;

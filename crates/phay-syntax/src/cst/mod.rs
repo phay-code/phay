@@ -5,9 +5,9 @@
 //! rather than recursively owned. Inspecting a node does not expand its
 //! descendants, and dropping the tree does not recurse through its nesting.
 //!
-//! [`crate::group`] builds a tree from well-nested delimiter tokens and preserves
-//! lexical diagnostics. Unbalanced input is returned unchanged; delimiter
-//! recovery and grammar parsing are not implemented yet.
+//! [`crate::group`] builds a tree even from unbalanced delimiters, preserving
+//! lexical diagnostics and adding delimiter errors. Incomplete groups have no
+//! synthetic closing token. Grammar parsing is not implemented yet.
 
 use std::fmt;
 
@@ -109,8 +109,8 @@ pub struct Cst {
     nodes: Vec<CstNode>,
     /// A valid node ID whose kind is `Root` and whose span is the whole source.
     root: CstId,
-    /// Lexical diagnostic data referring to the same source. Grouping emission
-    /// and merging of lexical/grouping diagnostics are not implemented yet.
+    /// Lexical diagnostics followed by grouping diagnostics in recovery order.
+    /// Combined source ordering is not implemented yet.
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -151,9 +151,9 @@ impl Cst {
         self.nodes.get(index)
     }
 
-    /// Returns the diagnostics retained with this tree. Trees built by
-    /// [`crate::group`] keep lexical errors unchanged; grouping error emission
-    /// and diagnostic merging are not implemented yet.
+    /// Returns lexical errors unchanged, followed by grouping errors in recovery
+    /// order (innermost first when groups finish at the same position).
+    /// Combined source ordering is not implemented yet.
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
     }

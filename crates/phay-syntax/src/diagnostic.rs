@@ -3,9 +3,8 @@
 //! [`Diagnostic`] provides an error kind and a primary byte span. Unterminated
 //! constructs also identify their opening delimiter. Spans refer to the original
 //! source; diagnostics allocate no syntax identities. [`crate::lex`] emits only
-//! lexical errors. Delimiter diagnostic kinds are available for planned grouping
-//! recovery; [`crate::group`] currently returns unbalanced input unchanged rather
-//! than emitting these variants.
+//! lexical errors. [`crate::group`] preserves those errors and adds diagnostics
+//! for stray closers and groups missing their closing tokens.
 
 use std::fmt;
 
@@ -19,8 +18,8 @@ use crate::token::Delimiter;
 /// and related opening-delimiter locations.
 ///
 /// Diagnostics do not change or replace the tokens containing malformed input.
-/// Diagnostics emitted by [`crate::lex`] have valid UTF-8 byte spans; constructing
-/// this struct directly does not validate its spans.
+/// Diagnostics emitted by [`crate::lex`] and [`crate::group`] have valid UTF-8
+/// byte spans; constructing this struct directly does not validate its spans.
 ///
 /// ```
 /// use phay_syntax::{diagnostic::DiagnosticKind, lex, source::Span};
@@ -45,8 +44,7 @@ pub struct Diagnostic {
 /// A syntax error, without presentation-specific labels or suggested edits.
 ///
 /// [`crate::lex`] emits only the character, escape, string, and comment variants.
-/// The delimiter variants describe errors for planned grouping recovery. The
-/// strict [`crate::group`] entry point does not emit these variants yet.
+/// [`crate::group`] emits the delimiter variants during recovery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiagnosticKind {
     /// A character outside any recognized token category.

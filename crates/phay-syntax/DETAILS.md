@@ -1,7 +1,7 @@
 # Syntax front-end design
 
 `phay-syntax` implements lossless token scanning, static vocabulary tables,
-source locations, structured lexical diagnostics, and strict delimiter grouping
+source locations, structured diagnostics, and recovering delimiter grouping
 into concrete syntax trees (CSTs). Start with the [README](README.md) for supported
 syntax and usage examples. Rustdoc defines
 precise API contracts; the [implementation notes](../../IMPLEMENTATION.md)
@@ -11,8 +11,7 @@ describe unfinished work.
 
 This crate recognizes source tokens without resolving names, checking types,
 or performing semantic validation. It is independent of `phay-typing`; a later
-compiler crate will consume both libraries. Delimiter recovery and grammar
-parsing remain planned work.
+compiler crate will consume both libraries. Grammar parsing remains planned work.
 
 The tokenizer is hand-written and specific to phay, rather than a configurable
 parsing library. Planned recursive descent parsers will follow the same approach.
@@ -84,10 +83,12 @@ with source and tokens so a later parser can retain lexical errors.
 render source snippets, line/column positions, or terminal/editor annotations.
 Those presentation concerns are separate from scanning and recovery.
 
-`DiagnosticKind` also defines unexpected-closing and missing-closing delimiter
-errors for planned grouping recovery. Both carry the delimiter kind; a missing
-closer also records its opening-token span. Neither the lexer nor the current
-strict grouper emits these variants.
+The grouper emits unexpected-closing and missing-closing delimiter errors. Both
+carry the delimiter kind; a missing closer also records its opening-token span.
+The primary span covers a stray closer or marks a zero-width insertion point for
+a missing closer. Lexical errors are retained first, followed by grouping errors
+in recovery order, innermost first at a shared insertion point. Combined source
+ordering remains planned work.
 
 ## Source preservation
 
@@ -112,7 +113,7 @@ token spans covering all source bytes contiguously. Empty input has no tokens,
 rather than a synthetic EOF token. `lex` constructs the container without
 discarding malformed input.
 
-Read-only access preserves token order. Successful grouping consumes `Lexed`
+Read-only access preserves token order. Grouping consumes `Lexed`
 into its source, tokens, and lexical diagnostics. Original token IDs identify
 CST leaves, and node spans are allocated after token spans without renumbering.
 
@@ -137,24 +138,35 @@ Node fields and arena writes are private: children must form one acyclic tree
 with each original token and node reachable exactly once. Read-only access
 prevents callers from reordering tokens or introducing invalid references.
 
-`group` constructs trees from well-nested input. Delimiter recovery, diagnostic
-merging, and public leaf traversal remain planned work.
+`group` constructs trees even from unbalanced input. Combined diagnostic source
+ordering and public leaf traversal remain planned work.
 
 ## Group construction
 
-`cst/group.rs` first checks nesting with a stack of delimiter kinds. A closer
-must match the innermost opener, and EOF must leave the stack empty. Rejection
-returns the original `Lexed`, including its span table and lexical errors.
-Checking before consuming the input avoids allocating unreachable node spans
-on failure in the append-only table.
+`cst/group.rs` makes one iterative pass with a stack of open groups. Each frame
+starts with its opener and accumulates token IDs and completed child-node IDs.
+A matching closer completes the frame, appends one arena node and span, and
+attaches its ID to its parent. The root is allocated last, even for empty input.
+Complete group spans include both delimiters; the root spans the complete source.
 
-For accepted input, a second iterative pass keeps frames for open groups. Each
-frame starts with its opener and accumulates token IDs and completed child-node
-IDs. A matching closer completes the frame, appends one arena node and span,
-and attaches its ID to its parent. The root is allocated last, even for empty
-input. Group spans include both delimiters; the root spans the complete source.
-Each pass examines tokens once without full-stack searches, giving linear work
-and storage in the number of tokens and groups.
+A closer matching an ancestor first finishes intervening frames without closing
+tokens. These incomplete groups end at the closer's start, leaving the closer
+only in the matching group's children. A closer matching no open group remains
+a leaf in the current frame or root. EOF finishes all remaining frames as
+incomplete, retaining trailing trivia. Each incomplete frame reports one missing
+closer; each stray closer reports one unexpected closer. No synthetic leaf is
+needed, so every real token remains reachable exactly once.
+
+`OpenGroups` tracks a separate stack of frame indices for each delimiter kind,
+derived from `DELIMITERS`. Its last index identifies the nearest matching opener.
+Without this index, repeated stray closers inside a deeply nested group could
+repeatedly scan the entire open stack, causing quadratic work. The fixed number
+of delimiter kinds makes index lookup bounded; each frame is pushed and popped
+once, giving linear work and storage in the number of tokens and groups.
+
+Recovery follows delimiter nesting only. It does not use indentation or infer
+which opener the author intended to close. This keeps recovery deterministic
+without depending on grammar or formatting conventions.
 
 ## Delimiter boundary
 
