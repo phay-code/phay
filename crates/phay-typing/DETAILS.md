@@ -257,6 +257,13 @@ to add an extra complement; this is not an author-confirmed erratum. The
 implementation follows Boolean equivalence. Merging, saturation, and equation
 solving operate on full types independently of constructor kind.
 
+When an open positive record conjunction excludes a closed record, a fresh extra
+field can violate that exclusion without narrowing any named fields. Normalization
+checks only this assignment: proving it empty also proves every narrower
+named-field assignment empty. Several closed exclusions can share the extra
+field. Skipping the redundant assignments preserves the solutions while avoiding
+repeated combinations of stronger variable bounds.
+
 ## Substitution, generics, and optional cleanup
 
 [`poly.rs`](src/poly.rs) applies substitutions simultaneously throughout

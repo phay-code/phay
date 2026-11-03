@@ -128,6 +128,8 @@ enum Task {
     },
     /// Require every assignment of negative records to a violating field/default.
     /// Save one sibling choice at a time, not every possible partition.
+    /// An allowed additional-field violation leaves the accumulators unchanged
+    /// and makes every named-field refinement for that negative redundant.
     RecordPartition {
         /// Fixed label alignment, positive defaults, and negative constructors.
         components: Rc<RecordComponents>,
@@ -460,6 +462,18 @@ impl<V: Clone + Eq> Normalizer<V> {
                 }
                 if index == components.negative.len() {
                     branch.pending.push(Task::RecordFields { fields, index: 0 });
+                } else if !components.extra_is_covered(index) {
+                    // An additional-field violation leaves every accumulator
+                    // unchanged. Every named-field violation only narrows them,
+                    // so proving this mandatory case empty also proves all the
+                    // named-field cases. Closed exclusions can share one fresh
+                    // extra field; do not multiply stronger redundant proofs.
+                    branch.pending.push(Task::RecordPartition {
+                        components,
+                        fields,
+                        index: index + 1,
+                        choice: 0,
+                    });
                 } else if choice < fields.len() {
                     let next = components.exclude(context, &fields, index, choice).into();
                     branch.pending.push(Task::RecordPartition {
@@ -471,13 +485,6 @@ impl<V: Clone + Eq> Normalizer<V> {
                     branch.pending.push(Task::RecordPartition {
                         components,
                         fields: next,
-                        index: index + 1,
-                        choice: 0,
-                    });
-                } else if !components.extra_is_covered(index) {
-                    branch.pending.push(Task::RecordPartition {
-                        components,
-                        fields,
                         index: index + 1,
                         choice: 0,
                     });
@@ -835,6 +842,9 @@ mod tests {
     ) -> Vec<NormalizedConstraintSet> {
         let registry = VariableRegistry::from_constraints(context, constraints, protected);
         let mut normalizer = Normalizer::new(constraints, &registry);
+        // Bound work between results too: shrinking must not hang while asking
+        // for an alternative, before the result-count guard can run.
+        normalizer.remaining_steps = Some(100_000);
         let mut results = Vec::new();
         while let Some(bounds) = normalizer.next(context) {
             assert!(results.len() < 4096, "unexpectedly many alternatives");
@@ -1206,6 +1216,48 @@ mod tests {
                 cursor.poll_next(&mut ctx, &mut 32),
                 Poll::Ready(Some(vec![]))
             );
+        }
+    }
+
+    #[test]
+    fn open_record_closed_exclusions_have_bounded_normalization() {
+        use crate::types::{FieldType, RecordOpenness};
+        // Reduced from record-bounds property seed 3333768596912134735. One
+        // fresh extra field can violate all closed exclusions simultaneously.
+        // Only alpha = bottom empties the open positive constructor; named-field
+        // partitions merely repeat this proof or impose stronger redundant bounds.
+        for size in [1, 4, 16, 64] {
+            let mut ctx = Ctx::new_test();
+            let alpha = ctx.var(Var::Free(0));
+            let positive = ctx.record([("x", FieldType::required(alpha))], RecordOpenness::Open);
+            let tags: Vec<_> = (0..size).map(|i| Var::Bound(i as u32)).collect();
+            let mut excluded = ctx.bottom();
+            for tag in &tags {
+                let value = ctx.var(tag.clone());
+                let record =
+                    ctx.record([("x", FieldType::required(value))], RecordOpenness::Closed);
+                excluded = ctx.union(&excluded, &record);
+            }
+            let subject = ctx.diff(&positive, &excluded);
+            let inputs = [constraint(subject, ctx.bottom())];
+            let registry = VariableRegistry::from_constraints(&ctx, &inputs, &tags);
+            let mut cursor = Normalizer::new(&inputs, &registry);
+            cursor.remaining_steps = Some(16 * size + 128);
+            let before = crate::testing::type_node_count(&ctx);
+            let result = cursor.next(&mut ctx).expect("alpha = bottom is a solution");
+            assert_eq!(cursor.next(&mut ctx), None);
+            assert!(crate::testing::type_node_count(&ctx) - before <= 32 * size + 128);
+            assert_eq!(result.len(), 4);
+            let variable = registry.id(&Var::Free(0)).unwrap();
+            assert!(result.iter().all(|bound| {
+                matches!(bound, Bound::Upper { variable: found, .. } if *found == variable)
+            }));
+            let mut empty = Substitution::new();
+            empty.bind(Var::Free(0), ctx.bottom());
+            assert!(satisfies(&mut ctx, &registry, &result, &empty));
+            let mut inhabited = Substitution::new();
+            inhabited.bind(Var::Free(0), ctx.top());
+            assert!(!satisfies(&mut ctx, &registry, &result, &inhabited));
         }
     }
 
