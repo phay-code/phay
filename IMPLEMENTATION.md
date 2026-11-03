@@ -11,8 +11,8 @@ test inventories, or historical benchmark logs.
 
 Diagnostics in `phay-syntax` provide structured syntax errors and short messages,
 but no source excerpts, line/column conversion, or terminal/editor rendering.
-Add public iterative leaf traversal to the CST. Recursive descent grammar parsing,
-starting with type definitions, follows in later work.
+Extend CST tests with generated input and truncation fixtures. Recursive descent
+grammar parsing, starting with type definitions, follows in later work.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 
 ## Planned typing work

@@ -145,8 +145,10 @@ Node fields and arena writes are private: children must form one acyclic tree
 with each original token and node reachable exactly once. Read-only access
 prevents callers from reordering tokens or introducing invalid references.
 
-`group` constructs trees even from unbalanced input. Public leaf traversal
-remains planned work.
+`group` constructs trees even from unbalanced input. `Cst::leaves(id)` follows
+child references to yield token IDs for a whole tree, group, or single token.
+Concatenating their source slices reconstructs exactly that subtree's text,
+including trivia and malformed input, without synthesizing missing closers.
 
 ## Group construction
 
@@ -177,6 +179,26 @@ once, giving linear work and storage in the number of tokens and groups.
 Recovery follows delimiter nesting only. It does not use indentation or infer
 which opener the author intended to close. This keeps recovery deterministic
 without depending on grammar or formatting conventions.
+
+## Leaf traversal
+
+`cst/leaves.rs` implements lazy, source-ordered traversal. `Leaves` borrows the
+tree and keeps a stack of iterators over child-ID slices. Before descending into
+a node, traversal advances its parent's iterator, then pushes an iterator over
+the child's children. On return, the parent resumes at the next sibling.
+
+Keeping one iterator per nesting level avoids copying all pending sibling IDs
+onto a stack. A complete walk takes linear work in the visited nodes and tokens,
+with auxiliary memory proportional to nesting depth. A token starting ID uses
+a single pending leaf instead of a child stack. Invalid starting indices are
+rejected before traversal; descendant references rely on the private tree
+invariants. Source-local IDs still cannot detect foreign IDs with valid indices.
+
+Traversal neither clones tokens nor allocates source spans. Once exhausted,
+`Leaves` remains exhausted. Dropping a partially consumed iterator only drops
+its stack, without visiting the remaining tree or recursively dropping nodes.
+Debug output reports traversal depth and the pending singleton token, not source
+text or recursively expanded tree contents.
 
 ## Delimiter boundary
 

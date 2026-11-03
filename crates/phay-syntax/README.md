@@ -106,6 +106,30 @@ Incomplete groups have no closing token; recovery synthesizes no source text.
 Their spans end just before an ancestor's closer, or at EOF. Recovery uses only
 delimiter nesting, not indentation or guesses about intent.
 
+## Tree traversal
+
+`Cst::leaves(id)` follows the tree and yields original token IDs in source order.
+Pass the root for the whole source, a group for its subtree, or a token to yield
+that token once. Delimiters, trivia, and invalid input remain leaves; missing
+closers contribute nothing. An empty root has no leaves. Out-of-range starting
+IDs return `None`; as with other lookups, foreign IDs with valid indices are not
+detected.
+
+```rust
+use phay_syntax::{group, lex};
+
+let tree = group(lex(" (Int | [Bool]) tail"));
+let parens = tree.node(tree.root()).unwrap().children()[1];
+let text: String = tree.leaves(parens).unwrap()
+    .map(|id| tree.source().slice(id).unwrap())
+    .collect();
+assert_eq!(text, "(Int | [Bool])");
+```
+
+Unlike the whole-source `Cst::tokens()` slice, traversal can select one subtree.
+It is lazy and uses a stack rather than recursive calls, so auxiliary memory
+depends on nesting depth, not the number of siblings.
+
 ## Diagnostics and recovery
 
 `Lexed::diagnostics()` returns structured errors for unrecognized characters,

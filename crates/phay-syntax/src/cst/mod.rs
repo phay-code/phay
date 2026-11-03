@@ -8,6 +8,8 @@
 //! [`crate::group`] builds a tree even from unbalanced delimiters, preserving
 //! lexical diagnostics and adding delimiter errors. Incomplete groups have no
 //! synthetic closing token. Grammar parsing is not implemented yet.
+//! [`Cst::leaves`] walks a whole tree or subtree's token IDs in source order,
+//! including trivia and invalid input, without recursive calls.
 
 use std::fmt;
 
@@ -16,8 +18,10 @@ use crate::source::{CstId, Source};
 use crate::token::{Delimiter, Token};
 
 mod group;
+mod leaves;
 
 pub use group::group;
+pub use leaves::Leaves;
 
 /// The structural kind of a CST node.
 ///
@@ -154,6 +158,33 @@ impl Cst {
     pub fn node(&self, id: CstId) -> Option<&CstNode> {
         let index = id.index().checked_sub(self.tokens.len())?;
         self.nodes.get(index)
+    }
+
+    /// Iterates over the token IDs beneath `id`, in source order.
+    ///
+    /// Pass [`Self::root`] for the whole tree, a group ID for that subtree, or a
+    /// token ID to yield just that token. Includes real delimiters, trivia, and
+    /// invalid input; missing closers add no leaves. An empty root yields nothing.
+    /// Concatenating the leaves' source slices reconstructs the starting ID's text.
+    /// Unlike [`Self::tokens`], this follows the tree and can select a subtree.
+    ///
+    /// Traversal is lazy and nonrecursive, with auxiliary memory proportional to
+    /// nesting depth. Returns `None` for out-of-range IDs. Supply an ID from this
+    /// tree; foreign IDs with valid indices are not detected.
+    ///
+    /// ```
+    /// use phay_syntax::{group, lex};
+    ///
+    /// let tree = group(lex(" (a [b]) tail"));
+    /// let parens = tree.node(tree.root()).unwrap().children()[1];
+    /// let text: String = tree.leaves(parens).unwrap()
+    ///     .map(|id| tree.source().slice(id).unwrap())
+    ///     .collect();
+    /// assert_eq!(text, "(a [b])");
+    /// assert_eq!(tree.leaves(tree.root()).unwrap().count(), tree.tokens().len());
+    /// ```
+    pub fn leaves(&self, id: CstId) -> Option<Leaves<'_>> {
+        Leaves::new(self, id)
     }
 
     /// Returns lexical and grouping errors ordered by primary span start byte.

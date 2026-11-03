@@ -16,6 +16,7 @@ module.
 | `src/source.rs` | Immutable source text, UTF-8 byte spans, and append-only CST ID allocation. |
 | `src/cst/mod.rs` | Arena-backed root/group storage and read-only access. |
 | `src/cst/group.rs` | Iterative, bottom-up grouping and delimiter recovery. |
+| `src/cst/leaves.rs` | Lazy, source-ordered token-ID traversal for roots, groups, and single tokens. |
 | `src/diagnostic.rs` | Lexical/grouping diagnostic data and short messages. |
 | `src/lexer.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
 
@@ -48,6 +49,11 @@ module.
 - Store child IDs, not recursively owned nodes. Group completion metadata must
   reference the last real closing-token child, not add another source occurrence.
 - Keep tree debug output compact and node debug output shallow and ID-based.
+- Keep leaf traversal iterative and lazy, using borrowed child iterators so
+  auxiliary storage follows nesting depth rather than sibling count. Yield only
+  real token IDs; reject out-of-range starting IDs and stay exhausted after `None`.
+- Dropping a partially consumed leaf iterator must not traverse remaining nodes.
+  Keep its debug output compact and independent of source text and tree expansion.
 - Always return a CST from grouping, preserving lexical tokens, IDs, and errors.
   Finish intervening groups as incomplete when a closer matches an ancestor;
   keep stray closers as leaves and finish remaining groups at EOF. Do not infer

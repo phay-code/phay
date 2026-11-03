@@ -14,6 +14,7 @@
 //! or editor rendering. [`lex`] emits lexical errors; [`group`] adds delimiter
 //! errors while building an arena-backed [`Cst`], even for unbalanced input.
 //! Recovery preserves every token, including malformed input and stray closers.
+//! [`Cst::leaves`] walks token IDs in a whole tree or subtree, without recursion.
 //! Grammar parsing is unimplemented. This crate does not perform name resolution,
 //! type checking, or semantic validation.
 
