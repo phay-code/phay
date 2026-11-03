@@ -10,7 +10,7 @@ use std::slice;
 use super::Cst;
 use crate::source::CstId;
 
-/// Token IDs beneath a CST node, in source order, from [`Cst::leaves`].
+/// Source-ordered token IDs for a tree, group, or token, from [`Cst::leaves`].
 ///
 /// Includes real delimiter tokens, trivia, and invalid input, but never node IDs
 /// or synthesized missing closers. Starting at a token yields that token once;
@@ -19,9 +19,8 @@ use crate::source::CstId;
 ///
 /// Traversal is lazy and nonrecursive, with auxiliary storage proportional to
 /// nesting depth, not the number of siblings. It borrows the tree without cloning
-/// tokens or allocating syntax IDs. Dropping a partially consumed iterator does
+/// tokens or changing source spans. Dropping a partially consumed iterator does
 /// not visit its remaining leaves. Once exhausted, it keeps returning `None`.
-/// Debug output summarizes traversal state without dumping the tree or source.
 pub struct Leaves<'a> {
     /// The immutable tree; all pending child slices and yielded IDs belong here.
     cst: &'a Cst,
@@ -34,7 +33,7 @@ pub struct Leaves<'a> {
 }
 
 impl<'a> Leaves<'a> {
-    /// Validates the starting ID and borrows only its direct children. Descendant
+    /// Checks the starting index and borrows only its direct children. Descendant
     /// traversal is deferred to `next`; invalid starting indices return `None`.
     pub(super) fn new(cst: &'a Cst, id: CstId) -> Option<Self> {
         let (pending, token) = if let Some(node) = cst.node(id) {
@@ -78,6 +77,7 @@ impl FusedIterator for Leaves<'_> {}
 
 impl fmt::Debug for Leaves<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Formatting child iterators would dump all remaining sibling IDs.
         f.debug_struct("Leaves")
             .field("depth", &self.pending.len())
             .field("token", &self.token)

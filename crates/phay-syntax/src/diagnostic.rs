@@ -1,10 +1,13 @@
 //! Structured syntax errors, independent of terminal or editor rendering.
 //!
-//! [`Diagnostic`] provides an error kind and a primary byte span. Unterminated
-//! constructs also identify their opening delimiter. Spans refer to the original
-//! source; diagnostics allocate no syntax identities. [`crate::lex`] emits only
-//! lexical errors. [`crate::group`] preserves those errors and adds diagnostics
-//! for stray closers and groups missing their closing tokens.
+//! [`Diagnostic`] describes an error and its main source location, the primary
+//! span. Missing terminators also identify their opener for a related label.
+//! [`crate::lex`] reports lexical errors; [`crate::group`] retains them and adds
+//! errors for stray closers and groups missing their closing tokens.
+//!
+//! Use the structured fields for editor or terminal annotations, or [`fmt::Display`]
+//! for a short message. Spans refer to the original source and are stored directly
+//! in diagnostics, without allocating token or node IDs.
 
 use std::fmt;
 
@@ -70,13 +73,13 @@ pub enum DiagnosticKind {
         /// represents the entire unterminated comment, even with nested openers.
         opening: Span,
     },
-    /// A closer with no matching open group. Not emitted by [`crate::lex`].
+    /// A closer with no matching open group.
     UnexpectedClosingDelimiter {
         /// The pair whose closing token was found. The primary span covers the
         /// actual closer; it remains an ordinary token rather than invalid text.
         delimiter: Delimiter,
     },
-    /// A group needs a closing token. Not emitted by [`crate::lex`].
+    /// An open group reached an outer group's closer or EOF without its own closer.
     MissingClosingDelimiter {
         /// The pair whose closing token is missing.
         delimiter: Delimiter,

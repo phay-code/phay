@@ -13,10 +13,9 @@ general-purpose use.
 
 The workspace contains [phay-typing](crates/phay-typing/README.md), the generic
 type-system library, and [phay-syntax](crates/phay-syntax/README.md), the language's
-lossless tokenizer, source locations, diagnostics, and recovering delimiter
-grouping. Grammar parsing is not implemented yet.
-See the [implementation notes](IMPLEMENTATION.md) for planned work and open
-investigations.
+lossless tokenizer and delimiter grouper with source locations, diagnostics, and
+error recovery. Grammar parsing is not implemented. See the
+[implementation notes](IMPLEMENTATION.md) for planned work and open investigations.
 
 ## License
 

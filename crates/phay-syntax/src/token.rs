@@ -3,10 +3,9 @@
 //! [`Token`] distinguishes fixed symbols and keywords from identifiers, literal
 //! spellings, trivia (whitespace and comments), and unrecognized input.
 //!
-//! [`OPERATORS`] lists operators and delimiters longest-first, for first-match
-//! scanning without runtime sorting. [`KEYWORDS`] lists complete identifier
-//! spellings alphabetically; keyword lookup must follow identifier scanning so
-//! names such as `type_name` remain identifiers.
+//! [`OPERATORS`] and [`KEYWORDS`] expose the spellings of fixed tokens. Names
+//! such as `type_name` are complete identifiers, not keyword prefixes. Whitespace
+//! and comments are retained as [`Token::Trivia`] rather than discarded.
 //!
 //! Payloads retain exact source spellings, rather than decoded literal values.
 //! Token locations belong in the source-span side table, not in this enum.
@@ -56,9 +55,9 @@ pub enum Token {
     Identifier(String),
     /// A string literal, including any quotes and escape spellings present.
     StringLiteral(String),
-    /// An integer literal, without numeric conversion or overflow checking.
+    /// An integer literal's source spelling, without numeric conversion.
     IntegerLiteral(String),
-    /// A decimal literal, without numeric conversion or precision loss.
+    /// A decimal literal's source spelling, without numeric conversion.
     DecimalLiteral(String),
     /// A whitespace run or one complete or unterminated comment.
     Trivia(String),
@@ -71,9 +70,6 @@ pub enum Token {
 /// Scanners should select the first matching entry. Equal-length entries may
 /// appear in any order. Comment openers must be recognized before matching `/`.
 /// Entries contain only fixed tokens, never variants with string payloads.
-///
-/// To extend the vocabulary, add a token variant and its entry here. Unit tests
-/// enforce ordering, nonempty spellings, and unique spellings and token variants.
 pub const OPERATORS: &[(&str, Token)] = &[
     ("/", Token::Slash),
     ("!", Token::Bang),
@@ -94,8 +90,7 @@ pub const OPERATORS: &[(&str, Token)] = &[
 /// Keywords in alphabetical spelling order.
 ///
 /// Match only after scanning a complete identifier. Entries contain only fixed
-/// tokens, never variants with string payloads. Add new keyword variants and
-/// entries here; unit tests enforce ordering and uniqueness.
+/// tokens, never variants with string payloads.
 pub const KEYWORDS: &[(&str, Token)] = &[("type", Token::Type)];
 
 /// A delimiter pair recognized independently of the language grammar.

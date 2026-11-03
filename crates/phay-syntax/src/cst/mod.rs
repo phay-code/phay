@@ -1,15 +1,15 @@
 //! Read-only access to lossless concrete syntax trees (CSTs).
 //!
-//! [`Cst`] owns original tokens, source locations, diagnostics, and nodes.
-//! Nodes live in a flat vector (an arena), with children referenced by [`CstId`]
-//! rather than recursively owned. Inspecting a node does not expand its
-//! descendants, and dropping the tree does not recurse through its nesting.
+//! A [`Cst`] organizes tokens into nested delimiter groups under one root.
+//! Tokens are its leaves, including whitespace, comments, and invalid input.
+//! Build one with [`crate::group`], then use [`Cst::node`] and
+//! [`CstNode::children`] to inspect its structure. [`Cst::source`] provides
+//! original text and source locations for token and node IDs.
 //!
-//! [`crate::group`] builds a tree even from unbalanced delimiters, preserving
-//! lexical diagnostics and adding delimiter errors. Incomplete groups have no
-//! synthetic closing token. Grammar parsing is not implemented yet.
-//! [`Cst::leaves`] walks a whole tree or subtree's token IDs in source order,
-//! including trivia and invalid input, without recursive calls.
+//! [`Cst::leaves`] walks token IDs in a whole tree or subtree without recursive
+//! calls. Unbalanced input still produces a tree and diagnostics; missing closers
+//! add no synthetic tokens. Groups do not identify grammar constructs such as
+//! expressions or type definitions.
 
 use std::fmt;
 
@@ -44,8 +44,8 @@ pub enum CstKind {
 ///
 /// A group's span starts at its opener and ends after its real closer, or at
 /// the recovery/EOF boundary if incomplete. It includes all internal trivia,
-/// but no trivia outside the group. Child spans cover the node contiguously;
-/// only an empty root has no children and a zero-width span.
+/// but no trivia outside the group. Only an empty root has no children and a
+/// zero-width span.
 ///
 /// Node data is read-only. Its debug output contains child IDs rather than
 /// recursively expanded descendants or source spans.
@@ -54,7 +54,8 @@ pub struct CstNode {
     /// Root or delimiter kind. A group always starts with its opening token.
     kind: CstKind,
     /// Valid token/node IDs, in source order. Each child belongs to one parent;
-    /// the root reaches every node and every source token exactly once.
+    /// the root reaches every node and every source token exactly once. Child
+    /// spans cover the node contiguously; only an empty root has no children.
     children: Vec<CstId>,
     /// `None` for the root or an incomplete group. If present, this is also the
     /// last child and identifies the matching closing token, not another leaf.
@@ -91,22 +92,21 @@ impl CstNode {
     }
 }
 
-/// Owned source, original tokens, arena nodes, and syntax diagnostics.
+/// A delimiter tree with its original source, tokens, locations, and errors.
 ///
 /// The root covers the complete source, including empty input. Each source
 /// token is reachable exactly once through source-ordered children. All token
-/// IDs retain their indices from [`crate::Lexed`]; node IDs are allocated after
-/// them. Token and node lookups therefore accept the same ID type but return
-/// `None` when given the other kind of ID.
+/// IDs and spans remain valid after grouping. Token and node lookups accept the
+/// same ID type but return `None` when given the other kind of ID.
 ///
 /// IDs are local to this tree's source, not globally unique or stable across
 /// reparses. Foreign IDs with valid indices are not detected. Spans and original
 /// text remain accessible through [`Self::source`].
 ///
-/// Construct with [`crate::group`]; node fields remain private to preserve the
-/// tree's structural invariants.
-/// Debug output summarizes the root ID and counts without dumping source text
-/// or recursively expanding the tree.
+/// Construct with [`crate::group`] and walk tokens with [`Self::leaves`]. Neither
+/// operation, nor dropping the tree, recurses through nesting. Debug output
+/// summarizes the root ID and counts without dumping source text or expanding
+/// the tree.
 pub struct Cst {
     /// Owns immutable text and the side table: token spans followed by one span
     /// per arena node. Diagnostics allocate no entries.
@@ -114,7 +114,8 @@ pub struct Cst {
     /// Original token order and payloads, unchanged from lexical output.
     tokens: Vec<Token>,
     /// Node `i` has span-table ID `tokens.len() + i`. Child IDs form an acyclic
-    /// tree with one root; original token IDs are never renumbered.
+    /// tree with one root; original token IDs are never renumbered. Keeping child
+    /// IDs rather than owned child nodes also makes tree destruction nonrecursive.
     nodes: Vec<CstNode>,
     /// A valid node ID whose kind is `Root` and whose span is the whole source.
     root: CstId,
@@ -135,7 +136,7 @@ impl Cst {
     }
 
     /// Returns all original tokens in source order. This is the flat lexical
-    /// stream, not a traversal of the tree.
+    /// stream; use [`Self::leaves`] to select tokens by subtree.
     pub fn tokens(&self) -> &[Token] {
         &self.tokens
     }

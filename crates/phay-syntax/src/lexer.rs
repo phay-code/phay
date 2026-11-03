@@ -55,20 +55,20 @@ pub fn lex(text: impl Into<String>) -> Lexed {
 
 /// Lossless tokens, lexical diagnostics, and their original source with locations.
 ///
-/// Token position `i` corresponds to span-table ID `i`. The initial token spans
-/// are nonempty, contiguous, and cover the complete source. An empty source has
-/// no tokens; EOF is a position, not a source token.
+/// Tokens stay in source order, with nonempty spans covering the complete source
+/// without gaps. An empty source has no tokens; EOF is a position, not a token.
 ///
-/// Tokens are read-only so their position-based IDs cannot be invalidated by
-/// reordering. A later parser can consume this container with [`Self::into_parts`]
-/// and append node spans while retaining the original token IDs.
+/// Pass this result to [`crate::group`] to build a delimiter tree, or use
+/// [`Self::into_parts`] to consume the source, tokens, and errors separately.
+/// Token IDs and spans remain valid after grouping.
 ///
 /// Construct this container with [`lex`]. Inspect [`Self::diagnostics`] before
 /// treating input as lexically valid. An empty diagnostic list does not establish
 /// grammatical or semantic validity.
 #[derive(Debug)]
 pub struct Lexed {
-    /// Owns the immutable source and the span table indexed by token position.
+    /// Owns immutable source text and spans. Token index `i` has span-table ID `i`;
+    /// token spans are nonempty and partition the source without gaps or overlaps.
     source: Source,
     /// Source-ordered tokens; the first table entries describe these occurrences.
     tokens: Vec<Token>,
@@ -205,7 +205,8 @@ impl Scanner {
         Token::Invalid(self.text_since(start).into())
     }
 
-    /// Classifies the complete identifier, never a keyword prefix of a name.
+    /// Requires an ASCII letter or underscore at the cursor. Classifies the
+    /// complete identifier, never a keyword prefix of a longer name.
     fn scan_identifier(&mut self) -> Token {
         let start = self.offset;
         while self
@@ -221,7 +222,8 @@ impl Scanner {
         }
     }
 
-    /// Scans digits and an optional fractional part with at least one digit.
+    /// Requires an ASCII digit at the cursor. Scans digits and an optional
+    /// fractional part with at least one digit.
     fn scan_number(&mut self) -> Token {
         let start = self.offset;
         self.scan_digits();
@@ -247,7 +249,8 @@ impl Scanner {
         }
     }
 
-    /// Scans a quoted string, leaving physical line endings unconsumed.
+    /// Requires an opening quote at the cursor. Retains quotes and escapes while
+    /// leaving physical line endings unconsumed, even after a backslash.
     fn scan_string(&mut self) -> Token {
         let start = self.offset;
         self.offset += 1;
@@ -293,7 +296,8 @@ impl Scanner {
         Token::StringLiteral(self.text_since(start).into())
     }
 
-    /// Scans through the comment text, excluding its CR/LF terminator if present.
+    /// Requires `//` at the cursor. Retains comment text but leaves a terminating
+    /// CR/LF for whitespace scanning.
     fn scan_line_comment(&mut self) -> Token {
         let start = self.offset;
         self.offset += 2;
@@ -303,7 +307,8 @@ impl Scanner {
         Token::Trivia(self.text_since(start).into())
     }
 
-    /// Tracks nesting iteratively; an unclosed comment retains text through EOF.
+    /// Requires `/*` at the cursor. Tracks nesting with a positive depth until
+    /// completion; at EOF, reports one error for the outermost unclosed comment.
     fn scan_block_comment(&mut self) -> Token {
         let start = self.offset;
         self.offset += 2;

@@ -1,7 +1,7 @@
-//! Owned source text and a side table of source locations.
+//! Source text and UTF-8 byte locations for tokens and tree nodes.
 //!
-//! [`Source`] retains an immutable UTF-8 buffer and allocates a [`CstId`] for
-//! each stored [`Span`]. Locations stay outside tokens and tree nodes.
+//! [`Source`] retains immutable text and stores each [`Span`] in a separate table.
+//! A [`CstId`] selects one table entry for looking up its location or source text.
 //! IDs are local to their source; mixing IDs from different sources is not
 //! detected and can return unrelated text or locations.
 

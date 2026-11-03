@@ -1,22 +1,21 @@
-//! Lossless tokenization and recovering delimiter grouping for the phay language.
+//! Tokenization and delimiter grouping with error recovery for the phay language.
 //!
-//! [`lex`] recognizes symbols, keywords, identifiers, strings, numbers, and trivia
-//! while preserving every source byte. [`Lexed`] exposes tokens, spans, and errors;
-//! [`source`] stores locations separately from tokens and tree nodes.
-//! [`token`] defines the vocabulary tables outside the scanning implementation.
-//! Literal tokens retain their source spelling instead of decoded values.
+//! [`lex`] recognizes symbols, keywords, identifiers, strings, numbers, whitespace,
+//! and comments while preserving every source byte. [`group`] organizes them
+//! into a concrete syntax tree ([`Cst`]) of nested delimiter groups. Unbalanced
+//! input still produces a tree. Tokens remain its leaves, including whitespace,
+//! comments, and malformed text. Literals retain spellings rather than decoded values.
 //!
-//! Pass a UTF-8 source string to [`lex`], then inspect [`Lexed::tokens`] and
-//! [`Lexed::diagnostics`]. Keep token IDs with their owning result; IDs from
-//! different sources are not interchangeable.
+//! Inspect [`Lexed::tokens`] for the flat stream, or pass the result to [`group`]
+//! and use [`Cst::node`] and [`Cst::leaves`] to inspect groups and their tokens.
+//! [`source`] provides source text and UTF-8 byte spans for token and node IDs.
+//! Keep IDs with their owning result; IDs from different sources are not
+//! interchangeable.
 //!
-//! [`diagnostic`] provides syntax error data and short messages without terminal
-//! or editor rendering. [`lex`] emits lexical errors; [`group`] adds delimiter
-//! errors while building an arena-backed [`Cst`], even for unbalanced input.
-//! Recovery preserves every token, including malformed input and stray closers.
-//! [`Cst::leaves`] walks token IDs in a whole tree or subtree, without recursion.
-//! Grammar parsing is unimplemented. This crate does not perform name resolution,
-//! type checking, or semantic validation.
+//! [`diagnostic`] provides structured errors and short messages without terminal
+//! or editor rendering. Neither tokenization nor grouping establishes grammatical
+//! or semantic validity. Grammar parsing, name resolution, type checking, and
+//! semantic validation are not provided.
 
 pub mod cst;
 pub mod diagnostic;

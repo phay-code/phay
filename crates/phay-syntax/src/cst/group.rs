@@ -16,9 +16,9 @@ use crate::token::{DELIMITERS, Delimiter};
 /// delimiter tokens and all intervening tokens, even trivia or invalid input.
 /// No grammar parsing is performed; `<` and `>` remain ordinary operator leaves.
 ///
-/// Construction uses an explicit stack, not recursion. The root covers the whole
-/// source, including leading/trailing trivia and empty input. Node spans are
-/// appended after token spans, with each complete group covering both delimiters.
+/// The root covers the whole source, including leading/trailing trivia and empty
+/// input. Complete group spans include both delimiters. Building the tree does
+/// not recurse through nesting.
 ///
 /// Unbalanced input also produces a tree. A closer matching an outer group first
 /// finishes intervening groups without closing tokens. A closer with no matching
@@ -30,10 +30,8 @@ use crate::token::{DELIMITERS, Delimiter};
 /// opener. Stray-closer diagnostics cover the real token. Recovery uses delimiter
 /// nesting only, without indentation or guesses about the author's intent.
 ///
-/// Diagnostics are ordered by their primary span's starting byte. At the same
-/// position, lexical errors come first; grouping errors keep recovery order
-/// (innermost first when several groups finish together). Lexical error data and
-/// the relative order of lexical errors are unchanged.
+/// Read lexical and delimiter errors through [`Cst::diagnostics`], which defines
+/// their source ordering. Lexical errors do not prevent grouping.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, group, lex, token::Delimiter};
@@ -41,7 +39,10 @@ use crate::token::{DELIMITERS, Delimiter};
 /// let tree = group(lex(" (Int | [Bool]) "));
 /// let root = tree.node(tree.root()).unwrap();
 /// let parens = root.children()[1]; // Leading whitespace is a separate child.
-/// assert_eq!(tree.node(parens).unwrap().kind(), CstKind::Group(Delimiter::Parenthesis));
+/// assert_eq!(
+///     tree.node(parens).unwrap().kind(),
+///     CstKind::Group(Delimiter::Parenthesis),
+/// );
 /// assert_eq!(tree.source().slice(parens), Some("(Int | [Bool])"));
 /// assert_eq!(tree.source().slice(tree.root()), Some(" (Int | [Bool]) "));
 ///

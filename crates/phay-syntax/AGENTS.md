@@ -1,8 +1,8 @@
 # phay-syntax
 
-The phay syntax front end. Lossless tokenization, lexical diagnostics, and
-recovering delimiter grouping into CSTs are implemented. Grouping always returns
-a tree; grammar parsing is not implemented.
+The phay language's tokenizer and delimiter grouper. Grouping builds a lossless
+concrete syntax tree (CST), including malformed input. Grammar parsing is not
+implemented.
 
 ## Module map
 
