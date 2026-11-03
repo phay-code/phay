@@ -27,6 +27,9 @@ re-exported from the private lexer module.
   must advance across complete characters and emit a nonempty token span.
 - Recognize comments before `/`, retain line endings outside line comments and
   unterminated strings, and track block-comment nesting iteratively.
+- Keep delimiter matching out of the lexer. Unmatched and mismatched delimiters
+  remain tokens without lexical errors; delimiters inside strings/comments stay
+  inside those tokens, including during lexical recovery.
 - Keep source text and allocated spans immutable. IDs are source-local indices,
   not stable identities across reparses; foreign IDs are not detected.
 - Keep the first span-table entries aligned with the token vector. Future node

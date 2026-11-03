@@ -107,6 +107,16 @@ Read-only access preserves token order. A future parser can consume `Lexed`
 into its source and token vector, retain each token's ID in a CST leaf, and
 allocate node spans after the token spans without renumbering anything.
 
+## Delimiter boundary
+
+The scanner emits distinct tokens for opening and closing parentheses, braces,
+and brackets. It does not pair them, build groups, or report imbalance. Even
+unmatched or mismatched delimiters remain in the flat stream. Delimiter text
+inside a string or comment belongs to that token, not to the delimiter stream.
+Lexical recovery preserves this distinction: a broken string retains delimiter
+text up to the line ending, while subsequent delimiters are scanned normally;
+an unterminated block comment retains all remaining text through EOF.
+
 Delimiter grouping will be separate from lexical recognition. Later grammar
 parsers will use groups as recovery boundaries so malformed group contents do
 not consume source outside the group.

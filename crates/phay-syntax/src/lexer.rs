@@ -21,7 +21,9 @@ use crate::token::{KEYWORDS, OPERATORS, Token};
 /// are available through [`Lexed::diagnostics`], including unsupported escapes
 /// and unterminated strings/comments. Supported escapes are `\"`, `\\`, `\n`,
 /// `\r`, `\t`, and `\0`; their spelling is preserved, not decoded. No grammar or
-/// delimiter matching is performed.
+/// delimiter matching is performed: unmatched or mismatched parentheses, braces,
+/// and brackets remain ordinary tokens without a lexical error. Delimiter text
+/// inside strings and comments stays inside those tokens.
 ///
 /// ```
 /// use phay_syntax::{lex, token::Token};
@@ -669,6 +671,201 @@ mod tests {
         let operators: String = OPERATORS.iter().map(|(spelling, _)| *spelling).collect();
         let expected: Vec<_> = OPERATORS.iter().map(|(_, token)| token.clone()).collect();
         assert_tokens(&operators, &expected);
+    }
+
+    #[test]
+    fn balanced_delimiters_remain_a_flat_source_ordered_token_stream() {
+        let expected = [
+            Token::OpenParen,
+            Token::OpenBracket,
+            Token::OpenBrace,
+            Token::CloseBrace,
+            Token::CloseBracket,
+            Token::CloseParen,
+        ];
+        assert_tokens("([{}])", &expected);
+        assert_diagnostics("([{}])", &[]);
+    }
+
+    #[test]
+    fn unmatched_and_mismatched_delimiters_are_not_lexical_errors() {
+        let cases: &[(&str, &[Token])] = &[
+            ("(", &[Token::OpenParen]),
+            (")", &[Token::CloseParen]),
+            ("{", &[Token::OpenBrace]),
+            ("}", &[Token::CloseBrace]),
+            ("[", &[Token::OpenBracket]),
+            ("]", &[Token::CloseBracket]),
+            (
+                "{[(",
+                &[Token::OpenBrace, Token::OpenBracket, Token::OpenParen],
+            ),
+            (
+                ")]}",
+                &[Token::CloseParen, Token::CloseBracket, Token::CloseBrace],
+            ),
+            (
+                "([)]",
+                &[
+                    Token::OpenParen,
+                    Token::OpenBracket,
+                    Token::CloseParen,
+                    Token::CloseBracket,
+                ],
+            ),
+            (
+                "(type]",
+                &[Token::OpenParen, Token::Type, Token::CloseBracket],
+            ),
+        ];
+        for (text, expected) in cases {
+            assert_tokens(text, expected);
+            assert_diagnostics(text, &[]);
+        }
+    }
+
+    #[test]
+    fn delimiter_text_inside_strings_and_comments_does_not_emit_delimiter_tokens() {
+        for string in [r#""(){}[]""#, r#""\"(){}[]""#] {
+            let text = format!("({string}]");
+            assert_tokens(
+                &text,
+                &[
+                    Token::OpenParen,
+                    Token::StringLiteral(string.into()),
+                    Token::CloseBracket,
+                ],
+            );
+            assert_diagnostics(&text, &[]);
+        }
+        for comment in ["/* (){}[] */", "/* ( /* ] */ } */"] {
+            let text = format!("({comment}]");
+            assert_tokens(
+                &text,
+                &[
+                    Token::OpenParen,
+                    Token::Trivia(comment.into()),
+                    Token::CloseBracket,
+                ],
+            );
+            assert_diagnostics(&text, &[]);
+        }
+        for newline in ["\n", "\r", "\r\n"] {
+            let text = format!("(// (){{}}[]{newline}]");
+            assert_tokens(
+                &text,
+                &[
+                    Token::OpenParen,
+                    Token::Trivia("// (){}[]".into()),
+                    Token::Trivia(newline.into()),
+                    Token::CloseBracket,
+                ],
+            );
+            assert_diagnostics(&text, &[]);
+        }
+    }
+
+    #[test]
+    fn invalid_characters_do_not_consume_following_delimiters() {
+        let text = "(@é]type";
+        assert_tokens(
+            text,
+            &[
+                Token::OpenParen,
+                Token::Invalid("@".into()),
+                Token::Invalid("é".into()),
+                Token::CloseBracket,
+                Token::Type,
+            ],
+        );
+        assert_diagnostics(
+            text,
+            &[
+                Diagnostic {
+                    kind: DiagnosticKind::UnrecognizedCharacter { character: '@' },
+                    span: Span { start: 1, end: 2 },
+                },
+                Diagnostic {
+                    kind: DiagnosticKind::UnrecognizedCharacter { character: 'é' },
+                    span: Span { start: 2, end: 4 },
+                },
+            ],
+        );
+    }
+
+    #[test]
+    fn unsupported_delimiter_escapes_stay_inside_strings_during_recovery() {
+        for character in ['(', ')', '{', '}', '[', ']'] {
+            let string = format!("\"\\{character}\"");
+            let text = format!("({string}]");
+            assert_tokens(
+                &text,
+                &[
+                    Token::OpenParen,
+                    Token::StringLiteral(string),
+                    Token::CloseBracket,
+                ],
+            );
+            assert_diagnostics(
+                &text,
+                &[Diagnostic {
+                    kind: DiagnosticKind::UnsupportedEscape { character },
+                    span: Span { start: 2, end: 4 },
+                }],
+            );
+        }
+    }
+
+    #[test]
+    fn unterminated_strings_hide_only_the_delimiters_before_the_line_ending() {
+        for newline in ["\n", "\r", "\r\n"] {
+            for string in ["\"text )]}", "\"text )]}\\"] {
+                let text = format!("({string}{newline})]type");
+                assert_tokens(
+                    &text,
+                    &[
+                        Token::OpenParen,
+                        Token::StringLiteral(string.into()),
+                        Token::Trivia(newline.into()),
+                        Token::CloseParen,
+                        Token::CloseBracket,
+                        Token::Type,
+                    ],
+                );
+                let insertion = 1 + string.len();
+                assert_diagnostics(
+                    &text,
+                    &[Diagnostic {
+                        kind: DiagnosticKind::UnterminatedString {
+                            opening: Span { start: 1, end: 2 },
+                        },
+                        span: Span {
+                            start: insertion,
+                            end: insertion,
+                        },
+                    }],
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unterminated_comments_keep_delimiter_text_inside_trivia_through_eof() {
+        let comment = "/* )]} /* ([{";
+        let text = format!("({comment}");
+        assert_tokens(&text, &[Token::OpenParen, Token::Trivia(comment.into())]);
+        assert_diagnostics(
+            &text,
+            &[Diagnostic {
+                kind: DiagnosticKind::UnterminatedBlockComment {
+                    opening: Span { start: 1, end: 3 },
+                },
+                span: Span {
+                    start: text.len(),
+                    end: text.len(),
+                },
+            }],
+        );
     }
 
     #[test]
