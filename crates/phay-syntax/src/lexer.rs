@@ -72,7 +72,8 @@ pub struct Lexed {
     source: Source,
     /// Source-ordered tokens; the first table entries describe these occurrences.
     tokens: Vec<Token>,
-    /// Errors in scan order; their byte ranges do not allocate token IDs.
+    /// Errors in scan order with nondecreasing primary start bytes; their ranges
+    /// do not allocate token IDs.
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -87,7 +88,8 @@ impl Lexed {
         &self.tokens
     }
 
-    /// Returns lexical errors in scan order, without discarding malformed tokens.
+    /// Returns lexical errors in scan order (nondecreasing primary start byte),
+    /// without discarding malformed tokens.
     ///
     /// Multiple unsupported escapes can be reported within one string. A dangling
     /// backslash at a line ending or EOF produces only an unterminated-string
@@ -131,7 +133,7 @@ struct Scanner {
     offset: usize,
     /// Completed tokens, in the same order as their allocated spans.
     tokens: Vec<Token>,
-    /// Errors accumulated during scanning, independent of span-table allocation.
+    /// Errors in nondecreasing primary-start order, independent of span allocation.
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -335,7 +337,9 @@ impl Scanner {
     }
 
     /// Reports a range ending at the cursor, without allocating a CST identity.
-    /// `start` must be a character boundary no later than the cursor.
+    /// `start` must be a character boundary no later than the cursor and must not
+    /// precede the previous diagnostic's primary start, so grouping can merge
+    /// diagnostics in linear time.
     fn report(&mut self, kind: DiagnosticKind, start: usize) {
         self.diagnostics.push(Diagnostic {
             kind,

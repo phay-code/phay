@@ -38,6 +38,11 @@ pub enum CstKind {
 /// children, not text synthesized by the node. Trivia and invalid input remain
 /// ordinary leaves in their original positions.
 ///
+/// A group's span starts at its opener and ends after its real closer, or at
+/// the recovery/EOF boundary if incomplete. It includes all internal trivia,
+/// but no trivia outside the group. Child spans cover the node contiguously;
+/// only an empty root has no children and a zero-width span.
+///
 /// Node data is read-only. Its debug output contains child IDs rather than
 /// recursively expanded descendants or source spans.
 #[derive(Debug)]
@@ -109,8 +114,8 @@ pub struct Cst {
     nodes: Vec<CstNode>,
     /// A valid node ID whose kind is `Root` and whose span is the whole source.
     root: CstId,
-    /// Lexical diagnostics followed by grouping diagnostics in recovery order.
-    /// Combined source ordering is not implemented yet.
+    /// Ordered by primary start byte, with lexical errors first on ties and
+    /// grouping errors at a shared position kept in recovery order.
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -151,9 +156,12 @@ impl Cst {
         self.nodes.get(index)
     }
 
-    /// Returns lexical errors unchanged, followed by grouping errors in recovery
-    /// order (innermost first when groups finish at the same position).
-    /// Combined source ordering is not implemented yet.
+    /// Returns lexical and grouping errors ordered by primary span start byte.
+    ///
+    /// At the same position, lexical errors precede grouping errors. Relative
+    /// lexical order is unchanged; grouping errors retain recovery order,
+    /// innermost first when several groups finish together. Related opening
+    /// spans do not affect ordering, and no diagnostics are deduplicated.
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
     }

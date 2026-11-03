@@ -86,9 +86,16 @@ Those presentation concerns are separate from scanning and recovery.
 The grouper emits unexpected-closing and missing-closing delimiter errors. Both
 carry the delimiter kind; a missing closer also records its opening-token span.
 The primary span covers a stray closer or marks a zero-width insertion point for
-a missing closer. Lexical errors are retained first, followed by grouping errors
-in recovery order, innermost first at a shared insertion point. Combined source
-ordering remains planned work.
+a missing closer. Diagnostics are ordered by primary span start byte, not the
+related opener. At a shared position, lexical errors come first, and grouping
+errors retain recovery order, innermost first when groups finish together.
+Lexical error data and relative order are preserved; no errors are deduplicated.
+
+Scanning and grouping each emit errors at nondecreasing primary positions.
+`merge_diagnostics` combines these streams with a stable linear merge rather
+than sorting the result. Consuming both vectors keeps diagnostic data intact
+without allocating syntax IDs. When either stream is empty, the other vector
+is reused.
 
 ## Source preservation
 
@@ -138,8 +145,8 @@ Node fields and arena writes are private: children must form one acyclic tree
 with each original token and node reachable exactly once. Read-only access
 prevents callers from reordering tokens or introducing invalid references.
 
-`group` constructs trees even from unbalanced input. Combined diagnostic source
-ordering and public leaf traversal remain planned work.
+`group` constructs trees even from unbalanced input. Public leaf traversal
+remains planned work.
 
 ## Group construction
 
@@ -148,6 +155,9 @@ starts with its opener and accumulates token IDs and completed child-node IDs.
 A matching closer completes the frame, appends one arena node and span, and
 attaches its ID to its parent. The root is allocated last, even for empty input.
 Complete group spans include both delimiters; the root spans the complete source.
+Every node's direct child spans cover its range contiguously. Only an empty
+root has no children and a zero-width span; even an incomplete group includes
+its real opening token. Node ranges and diagnostic ranges use UTF-8 byte offsets.
 
 A closer matching an ancestor first finishes intervening frames without closing
 tokens. These incomplete groups end at the closer's start, leaving the closer

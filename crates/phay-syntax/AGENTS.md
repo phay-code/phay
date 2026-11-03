@@ -55,8 +55,12 @@ module.
 - Use explicit stacks and keep per-kind opener indices aligned with open frames.
   Avoid full-stack searches for each closer, including stray closers.
 - Keep incomplete group spans ending at recovery or EOF and missing-closer
-  diagnostics zero-width there, with related opener spans. Retain lexical errors
-  before grouping errors in recovery order until source ordering is implemented.
+  diagnostics zero-width there, with related opener spans. Child spans must
+  cover each node contiguously, including internal trivia; roots cover the
+  complete source, and only empty roots have zero-width spans.
+- Merge lexical and grouping diagnostics by primary span start byte. Preserve
+  each stream's order and prefer lexical errors on ties; grouping ties retain
+  recovery order. Keep both streams nondecreasing so merging stays linear.
 - Keep diagnostic byte ranges outside the syntax span table so errors do not
   consume token IDs. Preserve diagnostics when consuming `Lexed` into parts.
 - Report a dangling string escape only as an unterminated string, and report an

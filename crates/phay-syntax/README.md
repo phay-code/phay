@@ -118,8 +118,10 @@ not provided.
 `Cst::diagnostics()` also includes unexpected-closing and missing-closing
 delimiter errors from grouping. A stray closer's primary span covers its token.
 A missing closer uses a zero-width primary span at recovery or EOF and refers
-to its opener. Lexical errors currently precede grouping errors in recovery
-order; combined source ordering is planned work.
+to its opener. Diagnostics are ordered by the starting byte of their primary
+span, not their related opener. At the same position, lexical errors come first;
+grouping errors retain recovery order, innermost first when groups finish
+together. Lexical error data and relative order are preserved.
 
 Invalid characters do not stop scanning. Unsupported escapes remain inside
 their string token. An unterminated string stops before the line ending so the

@@ -30,8 +30,10 @@ use crate::token::{DELIMITERS, Delimiter};
 /// opener. Stray-closer diagnostics cover the real token. Recovery uses delimiter
 /// nesting only, without indentation or guesses about the author's intent.
 ///
-/// Lexical diagnostics come first, unchanged, followed by grouping diagnostics
-/// in recovery order. Combined source ordering is not implemented yet.
+/// Diagnostics are ordered by their primary span's starting byte. At the same
+/// position, lexical errors come first; grouping errors keep recovery order
+/// (innermost first when several groups finish together). Lexical error data and
+/// the relative order of lexical errors are unchanged.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, group, lex, token::Delimiter};
@@ -51,11 +53,12 @@ use crate::token::{DELIMITERS, Delimiter};
 /// assert_eq!(unbalanced.diagnostics().len(), 1);
 /// ```
 pub fn group(lexed: Lexed) -> Cst {
-    let (mut source, tokens, mut diagnostics) = lexed.into_parts();
+    let (mut source, tokens, lexical_diagnostics) = lexed.into_parts();
     let token_count = tokens.len();
     let mut nodes = Vec::new();
     let mut open = OpenGroups::new();
     let mut root_children = Vec::new();
+    let mut grouping_diagnostics = Vec::new();
 
     for (index, token) in tokens.iter().enumerate() {
         let id = source.id(index).expect("each token must have a span");
@@ -72,7 +75,7 @@ pub fn group(lexed: Lexed) -> Cst {
                     let group = finish_group(
                         &mut source,
                         &mut nodes,
-                        &mut diagnostics,
+                        &mut grouping_diagnostics,
                         token_count,
                         frame,
                         None,
@@ -85,7 +88,7 @@ pub fn group(lexed: Lexed) -> Cst {
                 let group = finish_group(
                     &mut source,
                     &mut nodes,
-                    &mut diagnostics,
+                    &mut grouping_diagnostics,
                     token_count,
                     frame,
                     Some(id),
@@ -93,7 +96,7 @@ pub fn group(lexed: Lexed) -> Cst {
                 );
                 append_child(&mut open.frames, &mut root_children, group);
             } else {
-                diagnostics.push(Diagnostic {
+                grouping_diagnostics.push(Diagnostic {
                     kind: DiagnosticKind::UnexpectedClosingDelimiter { delimiter },
                     span,
                 });
@@ -109,7 +112,7 @@ pub fn group(lexed: Lexed) -> Cst {
         let group = finish_group(
             &mut source,
             &mut nodes,
-            &mut diagnostics,
+            &mut grouping_diagnostics,
             token_count,
             frame,
             None,
@@ -133,8 +136,45 @@ pub fn group(lexed: Lexed) -> Cst {
         tokens,
         nodes,
         root,
-        diagnostics,
+        diagnostics: merge_diagnostics(lexical_diagnostics, grouping_diagnostics),
     }
+}
+
+/// Stably merges streams ordered by primary start byte, choosing lexical errors
+/// first on ties. Scanning and recovery each emit nondecreasing positions, so no
+/// sort is needed. Consumes both streams without changing diagnostic data or
+/// allocating syntax IDs; when either is empty, reuses the other vector.
+fn merge_diagnostics(lexical: Vec<Diagnostic>, grouping: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    debug_assert!(
+        lexical
+            .windows(2)
+            .all(|pair| pair[0].span.start <= pair[1].span.start)
+    );
+    debug_assert!(
+        grouping
+            .windows(2)
+            .all(|pair| pair[0].span.start <= pair[1].span.start)
+    );
+    if lexical.is_empty() {
+        return grouping;
+    }
+    if grouping.is_empty() {
+        return lexical;
+    }
+
+    let mut merged = Vec::with_capacity(lexical.len() + grouping.len());
+    let mut lexical = lexical.into_iter().peekable();
+    let mut grouping = grouping.into_iter().peekable();
+    while let (Some(left), Some(right)) = (lexical.peek(), grouping.peek()) {
+        if left.span.start <= right.span.start {
+            merged.push(lexical.next().unwrap());
+        } else {
+            merged.push(grouping.next().unwrap());
+        }
+    }
+    merged.extend(lexical);
+    merged.extend(grouping);
+    merged
 }
 
 /// An open group. Its first child is the real opener; nested groups and ordinary
@@ -229,6 +269,10 @@ fn finish_group(
             span: Span { start: end, end },
         });
     }
+    debug_assert_eq!(
+        source.span(*frame.children.last().unwrap()).unwrap().end,
+        end
+    );
     append_node(
         source,
         nodes,
@@ -280,7 +324,8 @@ mod tests {
     use crate::token::{Delimiter, Token};
 
     /// Walks the real root independently of the retained flat token vector.
-    /// Also checks unique ownership, node extents, and real delimiter metadata.
+    /// Also checks unique ownership, node extents, delimiter metadata, and
+    /// diagnostic source order and byte boundaries.
     fn assert_tree(tree: &Cst, text: &str) {
         assert_eq!(tree.source().text(), text);
         assert_eq!(
@@ -303,6 +348,7 @@ mod tests {
             assert!(!seen[id.index()], "repeated child or cycle at {id:?}");
             seen[id.index()] = true;
             let span = tree.source().span(id).unwrap();
+            assert!(text.get(span.range()).is_some());
             if let Some(node) = tree.node(id) {
                 let mut end = span.start;
                 for child in node.children() {
@@ -319,6 +365,8 @@ mod tests {
                     }
                     CstKind::Group(delimiter) => {
                         let opening = node.opening_delimiter().unwrap();
+                        assert_eq!(span.start, tree.source().span(opening).unwrap().start);
+                        assert!(span.start < span.end);
                         assert_eq!(tree.token(opening), Some(delimiter.opening_token()));
                         if let Some(closing) = node.closing_delimiter() {
                             assert_eq!(tree.token(closing), Some(delimiter.closing_token()));
@@ -336,11 +384,54 @@ mod tests {
         assert!(seen.into_iter().all(|visited| visited));
         assert_eq!(leaves, (0..tree.tokens().len()).collect::<Vec<_>>());
         assert_eq!(reconstructed, text);
+        for pair in tree.diagnostics().windows(2) {
+            assert!(pair[0].span.start <= pair[1].span.start);
+        }
+        for diagnostic in tree.diagnostics() {
+            assert!(text.get(diagnostic.span.range()).is_some());
+            match diagnostic.kind {
+                DiagnosticKind::MissingClosingDelimiter { delimiter, opening } => {
+                    assert_eq!(
+                        text.get(opening.range()),
+                        Some(delimiter.opening_spelling())
+                    );
+                    assert!(opening.end <= diagnostic.span.start);
+                    assert_eq!(diagnostic.span.start, diagnostic.span.end);
+                }
+                DiagnosticKind::UnexpectedClosingDelimiter { delimiter } => {
+                    assert_eq!(
+                        text.get(diagnostic.span.range()),
+                        Some(delimiter.closing_spelling())
+                    );
+                }
+                DiagnosticKind::UnterminatedString { opening }
+                | DiagnosticKind::UnterminatedBlockComment { opening } => {
+                    assert!(text.get(opening.range()).is_some());
+                    assert!(opening.end <= diagnostic.span.start);
+                }
+                DiagnosticKind::UnrecognizedCharacter { .. }
+                | DiagnosticKind::UnsupportedEscape { .. } => {}
+            }
+        }
+    }
+
+    /// Distinguishes grouping errors when checking preservation of lexical data.
+    fn is_grouping_error(diagnostic: &Diagnostic) -> bool {
+        matches!(
+            diagnostic.kind,
+            DiagnosticKind::MissingClosingDelimiter { .. }
+                | DiagnosticKind::UnexpectedClosingDelimiter { .. }
+        )
     }
 
     #[test]
     fn empty_and_ungrouped_input_always_get_a_whole_source_root() {
-        for text in ["", " \t// comment\r\n", "type A = Int < Bool >"] {
+        for text in [
+            "",
+            " \t// comment\r\n",
+            "/*é🦀*/\r\n",
+            "type A = Int < Bool >",
+        ] {
             let lexed = lex(text);
             let expected = lexed.tokens().to_vec();
             let tree = group(lexed);
@@ -501,7 +592,13 @@ mod tests {
             let tree = group(lexed);
             assert_eq!(tree.source().text().as_ptr(), original_text);
             assert_eq!(tree.tokens(), tokens);
-            assert_eq!(&tree.diagnostics()[..diagnostics.len()], diagnostics);
+            let retained: Vec<_> = tree
+                .diagnostics()
+                .iter()
+                .filter(|diagnostic| !is_grouping_error(diagnostic))
+                .copied()
+                .collect();
+            assert_eq!(retained, diagnostics);
             assert!(tree.diagnostics().len() > diagnostics.len());
             for (index, span) in spans.into_iter().enumerate() {
                 let id = tree.token_id(index).unwrap();
@@ -667,10 +764,200 @@ mod tests {
             let lexed = lex(text);
             let lexical = lexed.diagnostics().to_vec();
             let tree = group(lexed);
-            assert_eq!(&tree.diagnostics()[..lexical.len()], lexical);
-            assert_eq!(&tree.diagnostics()[lexical.len()..], expected);
+            let retained: Vec<_> = tree
+                .diagnostics()
+                .iter()
+                .filter(|diagnostic| !is_grouping_error(diagnostic))
+                .copied()
+                .collect();
+            let grouping: Vec<_> = tree
+                .diagnostics()
+                .iter()
+                .filter(|diagnostic| is_grouping_error(diagnostic))
+                .copied()
+                .collect();
+            assert_eq!(retained, lexical);
+            assert_eq!(grouping, expected);
             assert_tree(&tree, text);
         }
+    }
+
+    #[test]
+    fn lexical_and_grouping_diagnostics_interleave_by_primary_start() {
+        let text = ")@]$(";
+        let lexed = lex(text);
+        let lexical = lexed.diagnostics().to_vec();
+        let tree = group(lexed);
+        assert_eq!(lexical.len(), 2);
+        assert_eq!(
+            tree.diagnostics(),
+            &[
+                unexpected(Delimiter::Parenthesis, 0),
+                lexical[0],
+                unexpected(Delimiter::Bracket, 2),
+                lexical[1],
+                missing(Delimiter::Parenthesis, 4, 5),
+            ]
+        );
+        assert_tree(&tree, text);
+    }
+
+    #[test]
+    fn lexical_subtoken_spans_merge_between_closer_errors_and_before_eof_errors() {
+        let text = "(]\"\\q\"}";
+        let lexed = lex(text);
+        let lexical = lexed.diagnostics().to_vec();
+        let tree = group(lexed);
+        assert_eq!(lexical.len(), 1);
+        assert_eq!(lexical[0].span, Span { start: 3, end: 5 });
+        assert_eq!(
+            tree.diagnostics(),
+            &[
+                unexpected(Delimiter::Bracket, 1),
+                lexical[0],
+                unexpected(Delimiter::Brace, 6),
+                missing(Delimiter::Parenthesis, 0, 7),
+            ]
+        );
+        assert_tree(&tree, text);
+    }
+
+    #[test]
+    fn eof_ties_put_lexical_errors_before_innermost_first_grouping_errors() {
+        for text in ["([{ \"oops", "([{ /*oops"] {
+            let lexed = lex(text);
+            let lexical = lexed.diagnostics().to_vec();
+            let tree = group(lexed);
+            let end = text.len();
+            assert_eq!(lexical.len(), 1);
+            assert_eq!(lexical[0].span, Span { start: end, end });
+            assert_eq!(
+                tree.diagnostics(),
+                &[
+                    lexical[0],
+                    missing(Delimiter::Brace, 2, end),
+                    missing(Delimiter::Bracket, 1, end),
+                    missing(Delimiter::Parenthesis, 0, end),
+                ]
+            );
+            assert_tree(&tree, text);
+        }
+    }
+
+    #[test]
+    fn complete_group_spans_include_delimiters_and_internal_but_not_external_trivia() {
+        let text = " \t([\"é🦀\"] )\r\n";
+        let tree = group(lex(text));
+        let root = tree.node(tree.root()).unwrap();
+        let parens_id = root.children()[1];
+        let parens = tree.node(parens_id).unwrap();
+        let brackets_id = parens.children()[1];
+        let brackets = tree.node(brackets_id).unwrap();
+        assert_eq!(
+            tree.source().span(tree.root()),
+            Some(Span { start: 0, end: 17 })
+        );
+        assert_eq!(
+            tree.source().span(parens_id),
+            Some(Span { start: 2, end: 15 })
+        );
+        assert_eq!(
+            tree.source().span(brackets_id),
+            Some(Span { start: 3, end: 13 })
+        );
+        assert_eq!(
+            tree.source().span(brackets.children()[1]),
+            Some(Span { start: 4, end: 12 })
+        );
+        assert_eq!(tree.source().slice(parens_id), Some("([\"é🦀\"] )"));
+        assert_eq!(tree.source().slice(brackets_id), Some("[\"é🦀\"]"));
+        assert_eq!(tree.source().slice(root.children()[0]), Some(" \t"));
+        assert_eq!(tree.source().slice(root.children()[2]), Some("\r\n"));
+        assert!(tree.diagnostics().is_empty());
+        assert_tree(&tree, text);
+    }
+
+    #[test]
+    fn recovered_spans_keep_utf8_and_trivia_but_exclude_the_ancestor_closer() {
+        let text = " ({[é] /*🦀*/ ) x";
+        let tree = group(lex(text));
+        let root = tree.node(tree.root()).unwrap();
+        let parens_id = root.children()[1];
+        let parens = tree.node(parens_id).unwrap();
+        let braces_id = parens.children()[1];
+        let braces = tree.node(braces_id).unwrap();
+        let brackets_id = braces.children()[1];
+        assert_eq!(
+            tree.source().span(tree.root()),
+            Some(Span { start: 0, end: 20 })
+        );
+        assert_eq!(
+            tree.source().span(parens_id),
+            Some(Span { start: 1, end: 18 })
+        );
+        assert_eq!(
+            tree.source().span(braces_id),
+            Some(Span { start: 2, end: 17 })
+        );
+        assert_eq!(
+            tree.source().span(brackets_id),
+            Some(Span { start: 3, end: 7 })
+        );
+        assert_eq!(tree.source().slice(braces_id), Some("{[é] /*🦀*/ "));
+        assert_eq!(braces.closing_delimiter(), None);
+        assert_eq!(
+            tree.source().slice(parens.closing_delimiter().unwrap()),
+            Some(")")
+        );
+        assert_eq!(
+            tree.diagnostics(),
+            &[
+                Diagnostic {
+                    kind: DiagnosticKind::UnrecognizedCharacter { character: 'é' },
+                    span: Span { start: 4, end: 6 },
+                },
+                missing(Delimiter::Brace, 2, 17),
+            ]
+        );
+        assert_tree(&tree, text);
+    }
+
+    #[test]
+    fn eof_group_spans_include_multibyte_content_and_trailing_line_comment_trivia() {
+        let text = "([\"é🦀\" // tail\r\n";
+        let tree = group(lex(text));
+        let parens_id = tree.node(tree.root()).unwrap().children()[0];
+        let parens = tree.node(parens_id).unwrap();
+        let brackets_id = parens.children()[1];
+        let brackets = tree.node(brackets_id).unwrap();
+        assert_eq!(
+            tree.source().span(parens_id),
+            Some(Span {
+                start: 0,
+                end: text.len()
+            })
+        );
+        assert_eq!(
+            tree.source().span(brackets_id),
+            Some(Span {
+                start: 1,
+                end: text.len()
+            })
+        );
+        assert_eq!(
+            tree.source().slice(*brackets.children().last().unwrap()),
+            Some("\r\n")
+        );
+        assert_eq!(parens.closing_delimiter(), None);
+        assert_eq!(brackets.closing_delimiter(), None);
+        assert_eq!(
+            tree.diagnostics(),
+            &[
+                missing(Delimiter::Bracket, 1, text.len()),
+                missing(Delimiter::Parenthesis, 0, text.len()),
+            ]
+        );
+        assert_tree(&tree, text);
     }
 
     #[test]
