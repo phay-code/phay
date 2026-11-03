@@ -5,15 +5,19 @@
 //! rather than recursively owned. Inspecting a node does not expand its
 //! descendants, and dropping the tree does not recurse through its nesting.
 //!
-//! This module defines storage and read-only access only. There is no public
-//! construction entry point yet; delimiter grouping and grammar parsing are not
-//! implemented.
+//! [`crate::group`] builds a tree from well-nested delimiter tokens and preserves
+//! lexical diagnostics. Unbalanced input is returned unchanged; delimiter
+//! recovery and grammar parsing are not implemented yet.
 
 use std::fmt;
 
 use crate::diagnostic::Diagnostic;
 use crate::source::{CstId, Source};
 use crate::token::{Delimiter, Token};
+
+mod group;
+
+pub use group::group;
 
 /// The structural kind of a CST node.
 ///
@@ -90,7 +94,8 @@ impl CstNode {
 /// reparses. Foreign IDs with valid indices are not detected. Spans and original
 /// text remain accessible through [`Self::source`].
 ///
-/// Construction is private, pending implementation of the grouping stage.
+/// Construct with [`crate::group`]; node fields remain private to preserve the
+/// tree's structural invariants.
 /// Debug output summarizes the root ID and counts without dumping source text
 /// or recursively expanding the tree.
 pub struct Cst {
@@ -104,8 +109,8 @@ pub struct Cst {
     nodes: Vec<CstNode>,
     /// A valid node ID whose kind is `Root` and whose span is the whole source.
     root: CstId,
-    /// Diagnostic data referring to the same source. Grouping emission and
-    /// merging of lexical/grouping diagnostics are not implemented yet.
+    /// Lexical diagnostic data referring to the same source. Grouping emission
+    /// and merging of lexical/grouping diagnostics are not implemented yet.
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -146,8 +151,9 @@ impl Cst {
         self.nodes.get(index)
     }
 
-    /// Returns the syntax diagnostics retained with this tree.
-    /// Grouping error emission and diagnostic merging are not implemented yet.
+    /// Returns the diagnostics retained with this tree. Trees built by
+    /// [`crate::group`] keep lexical errors unchanged; grouping error emission
+    /// and diagnostic merging are not implemented yet.
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
     }

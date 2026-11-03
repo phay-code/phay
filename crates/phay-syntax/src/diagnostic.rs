@@ -3,8 +3,9 @@
 //! [`Diagnostic`] provides an error kind and a primary byte span. Unterminated
 //! constructs also identify their opening delimiter. Spans refer to the original
 //! source; diagnostics allocate no syntax identities. [`crate::lex`] emits only
-//! lexical errors. Delimiter diagnostic kinds are available for the planned
-//! grouping stage, which is not implemented yet.
+//! lexical errors. Delimiter diagnostic kinds are available for planned grouping
+//! recovery; [`crate::group`] currently returns unbalanced input unchanged rather
+//! than emitting these variants.
 
 use std::fmt;
 
@@ -44,8 +45,8 @@ pub struct Diagnostic {
 /// A syntax error, without presentation-specific labels or suggested edits.
 ///
 /// [`crate::lex`] emits only the character, escape, string, and comment variants.
-/// The delimiter variants describe errors for the planned grouping stage; their
-/// availability does not imply that delimiter matching is implemented.
+/// The delimiter variants describe errors for planned grouping recovery. The
+/// strict [`crate::group`] entry point does not emit these variants yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiagnosticKind {
     /// A character outside any recognized token category.

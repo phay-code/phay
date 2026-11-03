@@ -1,4 +1,4 @@
-//! Lossless tokenization for the phay language.
+//! Lossless tokenization and strict delimiter grouping for the phay language.
 //!
 //! [`lex`] recognizes symbols, keywords, identifiers, strings, numbers, and trivia
 //! while preserving every source byte. [`Lexed`] exposes tokens, spans, and errors;
@@ -12,12 +12,12 @@
 //!
 //! [`diagnostic`] provides syntax error data and short messages without terminal
 //! or editor rendering. [`lex`] emits only lexical errors; delimiter kinds and
-//! grouping diagnostic variants are defined for planned delimiter grouping.
+//! grouping diagnostic variants are defined for planned delimiter recovery.
 //! Malformed input is preserved during lexical recovery.
-//! [`cst`] defines arena-backed tree storage and read-only access; construction
-//! awaits implementation of the grouping stage.
-//! Delimiter grouping and grammar parsing are unimplemented. This crate does not
-//! perform name resolution, type checking, or semantic validation.
+//! [`group`] builds an arena-backed [`Cst`] from well-nested delimiters, returning
+//! the original [`Lexed`] on unbalanced input. Delimiter recovery and grammar
+//! parsing are unimplemented. This crate does not perform name resolution, type
+//! checking, or semantic validation.
 
 pub mod cst;
 pub mod diagnostic;
@@ -25,5 +25,5 @@ mod lexer;
 pub mod source;
 pub mod token;
 
-pub use cst::Cst;
+pub use cst::{Cst, group};
 pub use lexer::{Lexed, lex};

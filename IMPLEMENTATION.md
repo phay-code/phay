@@ -11,10 +11,11 @@ test inventories, or historical benchmark logs.
 
 Diagnostics in `phay-syntax` provide structured syntax errors and short messages,
 but no source excerpts, line/column conversion, or terminal/editor rendering.
-Implement delimiter grouping over the CST arena using the fixed pair definitions
-and grouping diagnostic kinds; tree storage currently has no public construction
-entry point. Recursive descent grammar parsing, starting with type definitions,
-follows in later work.
+Add delimiter recovery to the grouper, which currently returns the original
+`Lexed` on unbalanced input. Handle missing closers, stray closers, and closers
+matching outer groups without losing source. Then integrate grouping diagnostic
+ordering and public iterative leaf traversal. Recursive descent grammar parsing,
+starting with type definitions, follows in later work.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 
 ## Planned typing work

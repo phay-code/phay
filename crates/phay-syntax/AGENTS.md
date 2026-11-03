@@ -1,19 +1,21 @@
 # phay-syntax
 
-The phay syntax front end. Lossless tokenization, source-span/CST storage, and
-lexical diagnostics are implemented; delimiter grouping and grammar parsing are
-not. CST types have no public construction entry point yet.
+The phay syntax front end. Lossless tokenization, lexical diagnostics, and strict
+delimiter grouping into CSTs are implemented. Unbalanced input is returned as
+the original `Lexed`; delimiter recovery and grammar parsing are not implemented.
 
 ## Module map
 
-The token, source, diagnostic, and CST modules are public. `Cst` is re-exported
-at the crate root, alongside `lex` and `Lexed` from the private lexer module.
+The token, source, diagnostic, and CST modules are public. `Cst` and `group` are
+re-exported at the crate root, alongside `lex` and `Lexed` from the private lexer
+module.
 
 | Module | Responsibility |
 | --- | --- |
 | `src/token.rs` | Token and delimiter definitions; static vocabulary and delimiter-pair tables. |
 | `src/source.rs` | Immutable source text, UTF-8 byte spans, and append-only CST ID allocation. |
-| `src/cst/mod.rs` | Arena-backed root/group storage and read-only access; no grouping implementation yet. |
+| `src/cst/mod.rs` | Arena-backed root/group storage and read-only access. |
+| `src/cst/group.rs` | Strict nesting checks and iterative, bottom-up group construction. |
 | `src/diagnostic.rs` | Syntax diagnostic data and short messages; grouping kinds are not emitted yet. |
 | `src/lexer.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
 
@@ -36,7 +38,7 @@ at the crate root, alongside `lex` and `Lexed` from the private lexer module.
   endpoints registered in `OPERATORS`. Derive spellings from that vocabulary;
   leave `<` and `>` out of automatic grouping.
 - Keep `Lexed` diagnostics lexical-only. Grouping diagnostic kinds are defined
-  for a later stage, not an invitation to match delimiters during scanning.
+  for planned recovery, not an invitation to match delimiters during scanning.
 - Keep source text and allocated spans immutable. IDs are source-local indices,
   not stable identities across reparses; foreign IDs are not detected.
 - Keep the first span-table entries aligned with the token vector. Future node
@@ -46,6 +48,9 @@ at the crate root, alongside `lex` and `Lexed` from the private lexer module.
 - Store child IDs, not recursively owned nodes. Group completion metadata must
   reference the last real closing-token child, not add another source occurrence.
 - Keep tree debug output compact and node debug output shallow and ID-based.
+- Preserve lexical output on strict grouping failure: check nesting before
+  consuming `Lexed` or allocating node spans. Lexical errors alone do not reject
+  grouping. Use explicit stacks and avoid full-stack searches for each token.
 - Keep diagnostic byte ranges outside the syntax span table so errors do not
   consume token IDs. Preserve diagnostics when consuming `Lexed` into parts.
 - Report a dangling string escape only as an unterminated string, and report an

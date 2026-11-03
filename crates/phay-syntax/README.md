@@ -1,12 +1,13 @@
 # phay-syntax
 
-Lossless tokenization for phay. Call `phay_syntax::lex` with a source string to
-obtain tokens, source locations, and lexical diagnostics. Every source byte is
-preserved, including whitespace, comments, and malformed input. The tokenizer
-is hand-written and specific to phay.
+Lossless tokenization and strict delimiter grouping for phay. Call
+`phay_syntax::lex` with a source string to obtain tokens, source locations, and
+lexical diagnostics, then `group` to build a tree from well-nested delimiters.
+Every source byte is preserved, including whitespace, comments, and malformed
+lexical input. Both stages are hand-written and specific to phay.
 
-Lexical errors are reported without discarding tokens. Delimiter grouping and
-grammar parsing are not implemented yet; tokenization alone does not establish
+Lexical errors are reported without discarding tokens. Delimiter recovery and
+grammar parsing are not implemented yet; grouping alone does not establish
 that a program is valid.
 
 This crate does not depend on `phay-typing` or a lexer/parser library.
@@ -56,7 +57,7 @@ not include its terminating line ending.
 Parentheses, braces, and brackets remain flat tokens even when unmatched or
 mismatched. Delimiter text inside strings and comments is not emitted separately.
 `token::Delimiter` and the fixed `token::DELIMITERS` table define these three
-pairs for planned grouping. `<` and `>` remain operators, not automatic groups.
+pairs for grouping. `<` and `>` remain operators, not automatic groups.
 
 Vocabulary tables live outside the lexer. Operators are ordered longest-first
 and keywords alphabetically; unit tests enforce those conventions.
@@ -72,10 +73,29 @@ Tokens and original source text are read-only. Empty input has no tokens, and
 no EOF token is emitted. `Lexed::into_parts` transfers the source, tokens, and
 diagnostics to later processing without cloning them.
 
-The `cst` module defines read-only storage for concrete syntax trees: a root,
-delimiter groups, and source-ordered child IDs. Original token IDs and spans
-are retained. The types have no public construction entry point yet; automatic
-grouping is not implemented.
+The `cst` module provides read-only concrete syntax trees: a root, delimiter
+groups, and source-ordered child IDs. `group` retains the original source, token
+IDs, spans, and lexical diagnostics, appending new IDs for nodes.
+
+## Delimiter grouping
+
+`group(lexed)` returns `Result<Cst, Lexed>`. Well-nested parentheses, brackets,
+and braces become groups, including all intervening trivia and invalid tokens.
+The root covers the whole source, even for empty input. Construction and tree
+destruction do not recurse through nesting.
+
+```rust
+use phay_syntax::{cst::CstKind, group, lex, token::Delimiter};
+
+let tree = group(lex("(Int | [Bool])")).unwrap();
+let parens = tree.node(tree.root()).unwrap().children()[0];
+assert_eq!(tree.node(parens).unwrap().kind(), CstKind::Group(Delimiter::Parenthesis));
+assert_eq!(tree.source().slice(parens), Some("(Int | [Bool])"));
+```
+
+For now, a stray/mismatched closer or an unclosed group returns the original
+`Lexed` unchanged, not a partially built tree. Lexical errors alone do not reject
+grouping. Recovery and delimiter error emission are planned work.
 
 ## Diagnostics and recovery
 
@@ -87,8 +107,8 @@ Source excerpts, line/column conversion, and terminal or editor rendering are
 not provided.
 
 The diagnostic model also defines unexpected-closing and missing-closing
-delimiter errors for planned grouping. `lex` does not emit those variants;
-delimiter matching is not implemented yet.
+delimiter errors for planned grouping recovery. Neither `lex` nor the current
+strict `group` entry point emits those variants.
 
 Invalid characters do not stop scanning. Unsupported escapes remain inside
 their string token. An unterminated string stops before the line ending so the

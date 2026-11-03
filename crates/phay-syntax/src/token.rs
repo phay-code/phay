@@ -11,8 +11,8 @@
 //! Payloads retain exact source spellings, rather than decoded literal values.
 //! Token locations belong in the source-span side table, not in this enum.
 //!
-//! [`Delimiter`] and [`DELIMITERS`] describe the fixed pairs for planned
-//! delimiter grouping. Classifying a delimiter does not match it with another
+//! [`Delimiter`] and [`DELIMITERS`] describe the fixed pairs used by
+//! [`crate::group`]. Classifying a delimiter does not match it with another
 //! occurrence. Angle brackets remain operators, not automatic groups.
 
 /// A source token without its location.
