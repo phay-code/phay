@@ -1,5 +1,8 @@
 //! Phay's tokens and fixed vocabulary.
 //!
+//! [`Token`] distinguishes fixed symbols and keywords from identifiers, literal
+//! spellings, trivia (whitespace and comments), and unrecognized input.
+//!
 //! [`OPERATORS`] lists operators and delimiters longest-first, for first-match
 //! scanning without runtime sorting. [`KEYWORDS`] lists complete identifier
 //! spellings alphabetically; keyword lookup must follow identifier scanning so

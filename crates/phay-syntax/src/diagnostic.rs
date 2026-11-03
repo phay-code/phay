@@ -2,7 +2,7 @@
 //!
 //! [`Diagnostic`] provides an error kind and a primary byte span. Unterminated
 //! constructs also identify their opening delimiter. Spans refer to the source
-//! in the owning [`crate::Lexed`] result; diagnostics allocate no CST identities.
+//! in the owning [`crate::Lexed`] result; diagnostics allocate no syntax identities.
 
 use std::fmt;
 
@@ -15,6 +15,8 @@ use crate::source::Span;
 /// and related opening-delimiter locations.
 ///
 /// Diagnostics do not change or replace the tokens containing malformed input.
+/// Diagnostics emitted by [`crate::lex`] have valid UTF-8 byte spans; constructing
+/// this struct directly does not validate its spans.
 ///
 /// ```
 /// use phay_syntax::{diagnostic::DiagnosticKind, lex, source::Span};
@@ -43,7 +45,9 @@ pub enum DiagnosticKind {
         /// The complete Unicode scalar retained in an invalid token.
         character: char,
     },
-    /// A string escape other than `\"`, `\\`, `\n`, `\r`, `\t`, or `\0`.
+    /// A complete string escape other than `\"`, `\\`, `\n`, `\r`, `\t`, or `\0`.
+    /// A dangling backslash at a line ending or EOF is reported only as
+    /// [`Self::UnterminatedString`].
     UnsupportedEscape {
         /// The character immediately after the backslash.
         character: char,

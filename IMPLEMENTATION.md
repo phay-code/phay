@@ -11,7 +11,8 @@ test inventories, or historical benchmark logs.
 
 Diagnostics in `phay-syntax` provide structured lexical errors and short messages,
 but no source excerpts, line/column conversion, or terminal/editor rendering.
-Delimiter grouping and recursive descent grammar parsers follow in later work.
+Delimiter grouping and recursive descent grammar parsing, starting with type
+definitions, remain planned work.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 
 ## Planned typing work

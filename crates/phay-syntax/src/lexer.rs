@@ -10,7 +10,10 @@ use crate::token::{KEYWORDS, OPERATORS, Token};
 
 /// Tokenizes phay source without discarding whitespace, comments, or invalid text.
 ///
-/// Identifiers use ASCII C-style spelling. Numbers contain ASCII digits, with
+/// Takes ownership of a supplied `String`, or copies an `&str`. Malformed input
+/// still returns tokens and diagnostics rather than failing the scan.
+///
+/// Identifiers use `[A-Za-z_][A-Za-z0-9_]*`. Numbers contain ASCII digits, with
 /// digits on both sides of `.` for decimals; no numeric conversion is performed.
 /// Strings and comments accept UTF-8 text. Quoted strings retain escapes without
 /// decoding them and end at a closing quote, a physical CR/LF line ending, or
@@ -50,7 +53,7 @@ pub fn lex(text: impl Into<String>) -> Lexed {
     .scan()
 }
 
-/// Owned source, tokens, and their source locations.
+/// Lossless tokens, lexical diagnostics, and their original source with locations.
 ///
 /// Token position `i` corresponds to span-table ID `i`. The initial token spans
 /// are nonempty, contiguous, and cover the complete source. An empty source has
@@ -119,8 +122,8 @@ impl Lexed {
     }
 }
 
-/// Owns a single scan. `offset` is always a character boundary, and emitted token
-/// spans cover exactly `0..offset` between calls to `scan_token`.
+/// Owns a single scan. `offset` is always a character boundary. At the start of
+/// each scan-loop iteration, emitted token spans cover exactly `0..offset`.
 struct Scanner {
     /// Original text and the span table for emitted tokens.
     source: Source,

@@ -22,12 +22,16 @@ pub struct Span {
 
 impl Span {
     /// Returns the byte range for indexing the original source text.
+    ///
+    /// This does not validate the span. Use [`str::get`] to access text through
+    /// an unchecked range without panicking on invalid offsets.
     pub fn range(self) -> Range<usize> {
         self.start..self.end
     }
 }
 
-/// The identity of one token occurrence or future CST node within one source.
+/// The identity of a token occurrence or a future concrete syntax tree (CST)
+/// node within one source.
 ///
 /// IDs are allocated monotonically by [`Source::alloc_span`]. Distinct
 /// allocations get distinct IDs even when their spans are equal. IDs remain
@@ -73,6 +77,8 @@ pub struct Source {
 
 impl Source {
     /// Takes ownership of source text, initially with no allocated spans.
+    ///
+    /// A supplied `String` is moved without cloning; an `&str` is copied.
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),

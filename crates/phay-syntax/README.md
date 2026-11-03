@@ -1,27 +1,20 @@
 # phay-syntax
 
-Lossless tokenization for phay. The hand-written tokenizer recognizes symbols,
-keywords, ASCII identifiers, string and numeric literals, whitespace, and
-comments. Every source byte is preserved, including malformed input.
+Lossless tokenization for phay. Call `phay_syntax::lex` with a source string to
+obtain tokens, source locations, and lexical diagnostics. Every source byte is
+preserved, including whitespace, comments, and malformed input. The tokenizer
+is hand-written and specific to phay.
 
 Lexical errors are reported without discarding tokens. Delimiter grouping and
 grammar parsing are not implemented yet; tokenization alone does not establish
 that a program is valid.
 
-Tokens distinguish fixed symbols and keywords from identifiers, literals,
-trivia, and invalid input. String payloads retain exact source spelling rather
-than decoded or numeric values. Vocabulary tables live outside the lexer;
-operators are ordered longest-first and keywords alphabetically, with unit tests
-enforcing those conventions.
-
-`phay_syntax::source::Source` owns immutable source text and an append-only table
-of UTF-8 byte spans. Each allocation returns a `CstId` local to that source.
-The `Lexed` container returned by `lex` exposes source-ordered tokens and their
-locations without allowing token reordering.
+This crate does not depend on `phay-typing` or a lexer/parser library.
 
 ## Example
 
-Locate a type name in the original source without resolving it:
+Tokenize a type definition, locate its name without resolving it, and reconstruct
+the source, including its comment and line ending:
 
 ```rust
 use phay_syntax::{lex, token::Token};
@@ -31,14 +24,51 @@ assert_eq!(lexed.tokens()[0], Token::Type);
 let name = lexed.token_id(2).unwrap();
 assert_eq!(lexed.source().slice(name), Some("Count"));
 assert!(lexed.diagnostics().is_empty());
+
+let reconstructed: String = (0..lexed.tokens().len())
+    .map(|index| lexed.source().slice(lexed.token_id(index).unwrap()).unwrap())
+    .collect();
+assert_eq!(reconstructed, "type Count = Int // values\n");
 ```
 
+## Lexical rules
+
+The initial fixed vocabulary is:
+
+- Keyword: `type`. A longer identifier such as `type_name` is not a keyword.
+- Symbols: `/`, `!`, `&`, `|`, `,`, `(`, `)`, `{`, `}`, `[`, `]`, `=`, `<`, `>`.
+
+Identifiers use `[A-Za-z_][A-Za-z0-9_]*`. Integers contain ASCII digits;
+decimals require digits on both sides of the dot. Signs, exponents, separators,
+suffixes, and base prefixes are not recognized as part of a numeric literal.
+For example, `12e3` becomes an integer and an identifier, not a lexical error.
+
 Strings and comments accept UTF-8 text, and block comments nest. Literal values
-are not decoded. Strings stop before physical CR/LF line endings, including
-after a backslash; line-continuation syntax is unsupported. Supported escapes
-are `\"`, `\\`, `\n`, `\r`, `\t`, and `\0`. Integers contain ASCII digits;
-decimals require digits on both sides of the dot. Other numeric forms are not
-recognized as single literals.
+are not decoded or converted to numbers. Strings retain their quotes and escape
+spellings. Supported escapes are `\"`, `\\`, `\n`, `\r`, `\t`, and `\0`; Unicode
+escape syntax is not supported. Strings stop before physical CR/LF line endings,
+including after a backslash; line-continuation syntax is unsupported.
+
+Trivia tokens retain individual `//` and `/* ... */` comments and runs of ASCII
+whitespace: space, tab, CR, LF, vertical tab, and form feed. A line comment does
+not include its terminating line ending.
+
+Parentheses, braces, and brackets remain flat tokens even when unmatched or
+mismatched. Delimiter text inside strings and comments is not emitted separately.
+
+Vocabulary tables live outside the lexer. Operators are ordered longest-first
+and keywords alphabetically; unit tests enforce those conventions.
+
+## Source locations
+
+`Lexed` owns the original source and exposes tokens in source order. Each token
+has a `CstId` that locates its half-open UTF-8 byte span in a separate table.
+Keep IDs with their owning result: IDs from different sources are not
+interchangeable, and reparsing does not preserve their meaning.
+
+Tokens and original source text are read-only. Empty input has no tokens, and
+no EOF token is emitted. `Lexed::into_parts` transfers the source, tokens, and
+diagnostics to later processing without cloning them.
 
 ## Diagnostics and recovery
 
@@ -61,12 +91,11 @@ Planned recursive descent parsers will organize tokens in a concrete syntax
 tree (CST), preserving source details during error recovery. A later compiler
 stage will perform name resolution, type inference, and semantic validation.
 
-This crate does not depend on `phay-typing` or a lexer/parser library.
-
 ## Further reading
 
 - [DETAILS.md](DETAILS.md): component boundaries and design direction.
 - [Implementation notes](../../IMPLEMENTATION.md): unfinished work.
+- API documentation: run `cargo doc -p phay-syntax --open` from the workspace root.
 
 ## License
 

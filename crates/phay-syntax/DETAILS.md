@@ -1,15 +1,17 @@
 # Syntax front-end design
 
 `phay-syntax` implements lossless token scanning, static vocabulary tables, and
-source-span storage, with structured lexical diagnostics. Parsing remains
-unimplemented. See the
-[implementation notes](../../IMPLEMENTATION.md) for unfinished work.
+source-span storage, with structured lexical diagnostics. Start with the
+[README](README.md) for supported syntax and a usage example. Rustdoc defines
+precise API contracts; the [implementation notes](../../IMPLEMENTATION.md)
+describe unfinished work.
 
 ## Boundaries
 
-The front end will recognize source syntax without resolving names, checking
-types, or performing semantic validation. It will remain independent of
-`phay-typing`; a later compiler crate will consume both libraries.
+This crate recognizes source tokens without resolving names, checking types,
+or performing semantic validation. It is independent of `phay-typing`; a later
+compiler crate will consume both libraries. Delimiter grouping and grammar
+parsing remain planned work.
 
 The tokenizer is hand-written and specific to phay, rather than a configurable
 parsing library. Planned recursive descent parsers will follow the same approach.
@@ -98,14 +100,16 @@ the same text. IDs are local to the owning source; foreign IDs are not detected,
 and reparsing does not preserve identity. Keeping locations separate from tree
 nodes supports compact tree representations and readable debug output.
 
-`Lexed` owns a `Source` and a token vector. Its storage contract pairs token
-index `i` with span-table ID `i`, with nonempty token spans covering all source
-bytes contiguously. Empty input has no tokens, rather than a synthetic EOF
-token. `lex` constructs the container without discarding malformed input.
+`Lexed` owns a `Source`, a token vector, and a separate diagnostic vector. Its
+storage contract pairs token index `i` with span-table ID `i`, with nonempty
+token spans covering all source bytes contiguously. Empty input has no tokens,
+rather than a synthetic EOF token. `lex` constructs the container without
+discarding malformed input.
 
 Read-only access preserves token order. A future parser can consume `Lexed`
-into its source and token vector, retain each token's ID in a CST leaf, and
-allocate node spans after the token spans without renumbering anything.
+into its source, tokens, and lexical diagnostics. It can retain each token's ID
+in a concrete syntax tree (CST) leaf and allocate node spans after the token
+spans without renumbering anything.
 
 ## Delimiter boundary
 
