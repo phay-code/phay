@@ -2,7 +2,7 @@
 //!
 //! [`lex`] recognizes symbols, keywords, identifiers, strings, numbers, and trivia
 //! while preserving every source byte. [`Lexed`] exposes tokens, spans, and errors;
-//! [`source`] stores locations separately from tokens and future tree nodes.
+//! [`source`] stores locations separately from tokens and tree nodes.
 //! [`token`] defines the vocabulary tables outside the scanning implementation.
 //! Literal tokens retain their source spelling instead of decoded values.
 //!
@@ -14,12 +14,16 @@
 //! or editor rendering. [`lex`] emits only lexical errors; delimiter kinds and
 //! grouping diagnostic variants are defined for planned delimiter grouping.
 //! Malformed input is preserved during lexical recovery.
+//! [`cst`] defines arena-backed tree storage and read-only access; construction
+//! awaits implementation of the grouping stage.
 //! Delimiter grouping and grammar parsing are unimplemented. This crate does not
 //! perform name resolution, type checking, or semantic validation.
 
+pub mod cst;
 pub mod diagnostic;
 mod lexer;
 pub mod source;
 pub mod token;
 
+pub use cst::Cst;
 pub use lexer::{Lexed, lex};

@@ -1,17 +1,19 @@
 # phay-syntax
 
-The phay syntax front end. Lossless tokenization, source-span storage, and lexical
-diagnostics are implemented; delimiter grouping and grammar parsing are not.
+The phay syntax front end. Lossless tokenization, source-span/CST storage, and
+lexical diagnostics are implemented; delimiter grouping and grammar parsing are
+not. CST types have no public construction entry point yet.
 
 ## Module map
 
-The token, source, and diagnostic modules are public. `lex` and `Lexed` are
-re-exported from the private lexer module.
+The token, source, diagnostic, and CST modules are public. `Cst` is re-exported
+at the crate root, alongside `lex` and `Lexed` from the private lexer module.
 
 | Module | Responsibility |
 | --- | --- |
 | `src/token.rs` | Token and delimiter definitions; static vocabulary and delimiter-pair tables. |
 | `src/source.rs` | Immutable source text, UTF-8 byte spans, and append-only CST ID allocation. |
+| `src/cst/mod.rs` | Arena-backed root/group storage and read-only access; no grouping implementation yet. |
 | `src/diagnostic.rs` | Syntax diagnostic data and short messages; grouping kinds are not emitted yet. |
 | `src/lexer.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
 
@@ -39,6 +41,11 @@ re-exported from the private lexer module.
   not stable identities across reparses; foreign IDs are not detected.
 - Keep the first span-table entries aligned with the token vector. Future node
   allocations append after token spans; do not reorder tokens while IDs are used.
+- Keep CST fields private. Node arena index `i` must correspond to span-table ID
+  `tokens.len() + i`. Preserve one root and an acyclic tree without shared children.
+- Store child IDs, not recursively owned nodes. Group completion metadata must
+  reference the last real closing-token child, not add another source occurrence.
+- Keep tree debug output compact and node debug output shallow and ID-based.
 - Keep diagnostic byte ranges outside the syntax span table so errors do not
   consume token IDs. Preserve diagnostics when consuming `Lexed` into parts.
 - Report a dangling string escape only as an unterminated string, and report an

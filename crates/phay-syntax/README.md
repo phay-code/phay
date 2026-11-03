@@ -72,6 +72,11 @@ Tokens and original source text are read-only. Empty input has no tokens, and
 no EOF token is emitted. `Lexed::into_parts` transfers the source, tokens, and
 diagnostics to later processing without cloning them.
 
+The `cst` module defines read-only storage for concrete syntax trees: a root,
+delimiter groups, and source-ordered child IDs. Original token IDs and spans
+are retained. The types have no public construction entry point yet; automatic
+grouping is not implemented.
+
 ## Diagnostics and recovery
 
 `Lexed::diagnostics()` returns structured errors for unrecognized characters,

@@ -1,8 +1,9 @@
 # Syntax front-end design
 
-`phay-syntax` implements lossless token scanning, static vocabulary tables, and
-source-span storage, with structured lexical diagnostics. Start with the
-[README](README.md) for supported syntax and a usage example. Rustdoc defines
+`phay-syntax` implements lossless token scanning, static vocabulary tables,
+source locations, and structured lexical diagnostics. It also defines storage
+for concrete syntax trees (CSTs). Start with the [README](README.md) for supported
+syntax and a usage example. Rustdoc defines
 precise API contracts; the [implementation notes](../../IMPLEMENTATION.md)
 describe unfinished work.
 
@@ -114,6 +115,31 @@ Read-only access preserves token order. A future parser can consume `Lexed`
 into its source, tokens, and lexical diagnostics. It can retain each token's ID
 in a concrete syntax tree (CST) leaf and allocate node spans after the token
 spans without renumbering anything.
+
+## CST storage
+
+`cst::Cst` owns source, tokens, diagnostics, and a vector of nodes. This vector
+is an arena: nodes refer to children by `CstId` instead of owning nested nodes.
+Dropping a tree therefore does not recurse through its nesting. Tree debug output
+shows the root ID and counts; node debug output shows kind and child IDs without
+expanding descendants or spans.
+
+`CstKind` distinguishes the root from a delimiter group. The root covers all
+source text, including trivia and empty input. A group's opening delimiter is
+its first child. A present closing delimiter is its last child and is also
+referenced by completion metadata, not duplicated as a second leaf. An absent
+closer is represented by `None` and contributes no synthetic token or text.
+
+Token IDs keep their original positions. Node arena index `i` corresponds to
+span-table ID `tokens.len() + i`, so each node allocation must append exactly one
+span. Token and node lookup methods check their respective index ranges.
+Construction is private: children must form one acyclic tree with each original
+token and node reachable exactly once. Read-only access prevents callers from
+reordering tokens or introducing invalid references.
+
+Storage and accessors are implemented, but there is no public tree construction
+entry point yet. Delimiter matching, automatic node creation, recovery, and leaf
+traversal remain planned work.
 
 ## Delimiter boundary
 

@@ -11,9 +11,10 @@ test inventories, or historical benchmark logs.
 
 Diagnostics in `phay-syntax` provide structured syntax errors and short messages,
 but no source excerpts, line/column conversion, or terminal/editor rendering.
-Add arena-based CST storage and delimiter grouping using the fixed pair
-definitions and grouping diagnostic kinds. Recursive descent grammar parsing,
-starting with type definitions, follows in later work.
+Implement delimiter grouping over the CST arena using the fixed pair definitions
+and grouping diagnostic kinds; tree storage currently has no public construction
+entry point. Recursive descent grammar parsing, starting with type definitions,
+follows in later work.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 
 ## Planned typing work

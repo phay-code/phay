@@ -1,7 +1,7 @@
 //! Owned source text and a side table of source locations.
 //!
 //! [`Source`] retains an immutable UTF-8 buffer and allocates a [`CstId`] for
-//! each stored [`Span`]. Locations stay outside tokens and future tree nodes.
+//! each stored [`Span`]. Locations stay outside tokens and tree nodes.
 //! IDs are local to their source; mixing IDs from different sources is not
 //! detected and can return unrelated text or locations.
 
@@ -30,7 +30,7 @@ impl Span {
     }
 }
 
-/// The identity of a token occurrence or a future concrete syntax tree (CST)
+/// The identity of a token occurrence or a concrete syntax tree (CST)
 /// node within one source.
 ///
 /// IDs are allocated monotonically by [`Source::alloc_span`]. Distinct

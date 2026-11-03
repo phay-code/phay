@@ -12,7 +12,7 @@ Language features must remain useful outside mathematics, geometry, and CAD.
 ## Workspace layout
 
 - `crates/phay-syntax`: lossless language tokenization, vocabulary tables, and
-  source-location storage with lexical diagnostics; delimiter grouping and
+  source-location/CST storage with lexical diagnostics; delimiter grouping and
   grammar parsing are not yet implemented.
 - `crates/phay-typing`: generic representations and algorithms for
   set-theoretic types. It does not define phay's language-level types.
