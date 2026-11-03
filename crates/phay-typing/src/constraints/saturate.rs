@@ -232,6 +232,50 @@ mod tests {
     }
 
     #[test]
+    fn nested_product_instance_has_bounded_saturation() {
+        // Reduced from matching seed 2997696180853112991. The positive and
+        // negative constructors must be checked before isolating their shared
+        // outer variable. Otherwise consistency queries keep expanding its bounds.
+        // Sharing the first-component variable with the nested exclusion makes
+        // containment impossible; an independent excluded variable can be bottom.
+        for shared in [true, false] {
+            let mut ctx = Ctx::new_test();
+            let first = ctx.var(Var::Free(2));
+            let second = ctx.var(Var::Free(0));
+            let int = ctx.basic(Basic::Int);
+            let excluded_first = ctx.not(&int);
+            let excluded_value = if shared { first } else { ctx.var(Var::Free(3)) };
+            let excluded_second = ctx.product(&ctx.top(), &excluded_value);
+            let inner = ctx.product(&second, &second);
+            let right = ctx.var(Var::Free(1));
+            let current = ctx.product(&inner, &right);
+            let positive = ctx.product(&first, &second);
+            let negative = ctx.product(&excluded_first, &excluded_second);
+            let ancestor = ctx.diff(&positive, &negative);
+            let ancestor = ctx.intersect(&ancestor, &second);
+            let bound = ctx.var(Var::Bound(0));
+            let ancestor = ctx.diff(&ancestor, &bound);
+            let (constraints, registry) = crate::constraints::instance_constraints(
+                &mut ctx,
+                &current,
+                &ancestor,
+                std::slice::from_ref(&ancestor),
+            );
+            let mut cursor = Saturator::from_constraints(&constraints, &registry);
+            let before = crate::testing::type_node_count(&ctx);
+            let mut fuel = 128;
+            let result = cursor.poll_next(&mut ctx, &mut fuel);
+            assert!(crate::testing::type_node_count(&ctx) - before <= 64);
+            if shared {
+                assert_eq!(result, Poll::Ready(None));
+                assert_eq!(cursor.poll_next(&mut ctx, &mut 0), Poll::Ready(None));
+            } else {
+                assert!(matches!(result, Poll::Ready(Some(_))));
+            }
+        }
+    }
+
+    #[test]
     fn adversarial_large_union_bounds_preserve_correlations_and_protection() {
         use crate::testing::type_node_count;
         for size in [8, 16, 32, 64] {

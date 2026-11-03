@@ -237,6 +237,13 @@ The main implementation choices beyond the paper are:
   protected ones, with stable encounter order within each group. This supplies
   the paper's ordering without requiring consumer identities to implement
   hashing or ordering. Protection is independent of `TypeVar::is_free`.
+- **Conjunctive targets.** If a pair, function, or record target is a single
+  conjunction with a positive constructor, normalization splits its requirements
+  before forming differences. Constructor requirements run before variable
+  literals, avoiding large self-dependent bounds when an outer variable also
+  occurs in components. Every requirement retains the kind restriction and uses
+  the original shared registry and substitution. Recognition inspects at most
+  two BDD paths; it does not expand a union into all its alternatives.
 - **Named recursive groups.** Instead of the paper's nested recursive binders
   in `Unify`, equation solving finds mutually dependent groups in a dependency
   graph. Acyclic bindings substitute already solved dependencies; cyclic groups

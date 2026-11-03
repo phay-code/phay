@@ -1,10 +1,12 @@
 //! Decompose subtype constraints into alternative conjunctions of variable bounds.
 //!
-//! This is constraint normalization, not BDD normalization. Each inequality
-//! becomes an emptiness obligation, whose kind fields and streamed BDD paths
-//! must all be empty. Constructor rules may offer alternative ways to achieve
-//! that. [`Normalizer`] explores one choice at a time; it does not collect the
-//! full family before yielding a result.
+//! This is constraint normalization, not BDD normalization. A structured target
+//! that is one conjunction with a positive constructor is split into conjuncts,
+//! checking constructors before variable literals with the same query registry.
+//! Each resulting inequality becomes an emptiness obligation, whose kind fields
+//! and streamed BDD paths must all be empty. Constructor rules may offer
+//! alternative ways to achieve that. [`Normalizer`] explores one choice at a time;
+//! it does not collect the full family before yielding a result.
 //!
 //! Pending tasks are conjunctive work within a [`Branch`]; saved branches are
 //! alternatives. Keep that distinction when changing scheduling. Bounds and
@@ -84,7 +86,7 @@ struct Assumption {
 /// Splitting an AND adds tasks here; splitting an OR creates another branch.
 #[derive(Clone)]
 enum Task {
-    /// Convert an inequality to emptiness of its difference.
+    /// Factor a conjunctive structured target, or test emptiness of the difference.
     Constraint(Constraint),
     /// Unfold top-level aliases, then require emptiness of every kind field.
     Empty(Dnfs),
@@ -290,8 +292,14 @@ impl<V: Clone + Eq> Normalizer<V> {
     ) -> bool {
         match task {
             Task::Constraint(constraint) => {
-                let difference = context.diff(&constraint.subtype, &constraint.supertype);
-                branch.pending.push(Task::Empty(difference));
+                if let Some(requirements) = factor_structured_target(context, constraint) {
+                    branch
+                        .pending
+                        .extend(requirements.into_iter().rev().map(Task::Constraint));
+                } else {
+                    let difference = context.diff(&constraint.subtype, &constraint.supertype);
+                    branch.pending.push(Task::Empty(difference));
+                }
             }
             Task::Empty(ty) => {
                 let unfolded = context.unfold_references(&ty);
@@ -708,6 +716,99 @@ impl<V: Clone + Eq> Normalizer<V> {
     }
 }
 
+/// Splits a single-kind target conjunction, preserving its kind restriction on
+/// every conjunct. Positive constructors run before exclusions and variables,
+/// avoiding self-dependent bounds from isolating a shared variable too early.
+/// The caller retains the registry built from the original unsplit constraints;
+/// this changes scheduling, not variable IDs, roles, or the shared substitution.
+fn factor_structured_target<T: TypeConfig>(
+    context: &mut TypeContext<T>,
+    constraint: Constraint,
+) -> Option<Vec<Constraint>> {
+    let target = constraint.supertype;
+    let bottom = context.bottom();
+    if target.basics != bottom.basics {
+        return None;
+    }
+    let (kind, roots) = if target.arrows == bottom.arrows && target.records == bottom.records {
+        (
+            Kind::Product,
+            constructor_conjuncts(&mut context.products, target.products, |atom| {
+                matches!(atom, ProductAtom::Product(..))
+            })?,
+        )
+    } else if target.products == bottom.products && target.records == bottom.records {
+        (
+            Kind::Arrow,
+            constructor_conjuncts(&mut context.arrows, target.arrows, |atom| {
+                matches!(atom, ArrowAtom::Arrow(..))
+            })?,
+        )
+    } else if target.products == bottom.products && target.arrows == bottom.arrows {
+        (
+            Kind::Record,
+            constructor_conjuncts(&mut context.records, target.records, |atom| {
+                matches!(atom, RecordAtom::Record(..))
+            })?,
+        )
+    } else {
+        return None;
+    };
+    Some(
+        roots
+            .into_iter()
+            .map(|root| Constraint {
+                subtype: constraint.subtype,
+                supertype: kind.embed(context, root),
+            })
+            .collect(),
+    )
+}
+
+/// Recognizes one conjunction with a positive constructor by inspecting at most
+/// two paths. Multiple paths, lone literals, and constructor-free targets stay
+/// unsplit. Returned roots are single signed literals, so they cannot split again.
+/// Preserve encounter order within constructor polarity and the remaining literals.
+fn constructor_conjuncts<A: Clone + Eq>(
+    context: &mut BddContext<A>,
+    root: Bdd,
+    is_constructor: impl Fn(&A) -> bool,
+) -> Option<Vec<Bdd>> {
+    let mut paths = context.paths(root);
+    let path = context.next_path(&mut paths)?;
+    if path.positive.len() + path.negative.len() < 2
+        || !path.positive.iter().any(&is_constructor)
+        || context.next_path(&mut paths).is_some()
+    {
+        return None;
+    }
+    let mut positive = Vec::new();
+    let mut negative = Vec::new();
+    let mut other = Vec::new();
+    for atom in path.positive {
+        let constructor = is_constructor(&atom);
+        let root = context.atom(atom);
+        if constructor {
+            positive.push(root);
+        } else {
+            other.push(root);
+        }
+    }
+    for atom in path.negative {
+        let constructor = is_constructor(&atom);
+        let root = context.atom(atom);
+        let root = context.not(root);
+        if constructor {
+            negative.push(root);
+        } else {
+            other.push(root);
+        }
+    }
+    positive.extend(negative);
+    positive.extend(other);
+    Some(positive)
+}
+
 /// A single unfolded BDD path split into signed constructors and registry IDs.
 struct Clause<C> {
     positive: Vec<C>,
@@ -801,6 +902,64 @@ mod tests {
 
     fn constraint(subtype: Dnfs, supertype: Dnfs) -> Constraint {
         Constraint { subtype, supertype }
+    }
+
+    #[test]
+    fn target_factoring_preserves_kind_restrictions_and_stops_at_literals() {
+        use crate::types::{FieldType, RecordOpenness};
+        let mut ctx = Ctx::new_test();
+        let alpha = ctx.var(Var::Free(0));
+        let beta = ctx.var(Var::Bound(0));
+        let top = ctx.top();
+        let pairs = [
+            (ctx.product(&alpha, &top), ctx.product(&top, &alpha)),
+            (ctx.arrow(&alpha, &top), ctx.arrow(&top, &alpha)),
+            (
+                ctx.record([("x", FieldType::required(alpha))], RecordOpenness::Open),
+                ctx.record([("y", FieldType::optional(alpha))], RecordOpenness::Closed),
+            ),
+        ];
+        for (positive, negative) in pairs {
+            let constructors = ctx.diff(&positive, &negative);
+            let target = ctx.intersect(&constructors, &alpha);
+            let target = ctx.diff(&target, &beta);
+            let requirements = factor_structured_target(&mut ctx, constraint(top, target)).unwrap();
+            assert_eq!(requirements.len(), 4);
+            assert_eq!(requirements[0].supertype, positive);
+            let mut recombined = top;
+            for requirement in requirements {
+                assert_eq!(requirement.subtype, top);
+                assert!(factor_structured_target(&mut ctx, requirement).is_none());
+                recombined = ctx.intersect(&recombined, &requirement.supertype);
+            }
+            assert!(ctx.is_equivalent(&recombined, &target));
+            let union = ctx.union(&positive, &negative);
+            assert!(factor_structured_target(&mut ctx, constraint(top, union)).is_none());
+        }
+        assert!(factor_structured_target(&mut ctx, constraint(top, top)).is_none());
+    }
+
+    #[test]
+    fn target_factoring_does_not_enumerate_exponential_paths_or_allocate_bdds() {
+        for size in [8, 32, 128] {
+            let mut ctx = BddContext::new();
+            let constructor = ctx.atom(0);
+            let groups: Vec<_> = (0..size)
+                .map(|i| {
+                    let first = ctx.atom(2 * i + 1);
+                    let second = ctx.atom(2 * i + 2);
+                    ctx.union(first, second)
+                })
+                .collect();
+            let conjunction = groups
+                .into_iter()
+                .rev()
+                .fold(ctx.top(), |root, group| ctx.intersect(group, root));
+            let target = ctx.intersect(constructor, conjunction);
+            let before = ctx.node_count();
+            assert!(constructor_conjuncts(&mut ctx, target, |atom| *atom == 0).is_none());
+            assert_eq!(ctx.node_count(), before);
+        }
     }
 
     #[test]

@@ -4674,11 +4674,19 @@ mod tests {
                 let requirements = paired_requirements(&mut ctx, kind, &normal);
                 let recombined = requirements.iter().fold(ctx.top(), |ty, requirement| ctx.intersect(&ty, requirement));
                 prop_assert_eq!(recombined, ancestor);
-                let expected = crate::constraints::is_subtype_of_instance(&mut ctx, &current, &ancestor);
-                prop_assert_eq!(is_subtype_of_conjunction_instance(&mut ctx, &current, &ancestor, &requirements), expected);
+                // Fail and shrink within a deterministic work bound instead of
+                // letting a pathological combined or reordered query hang.
+                let check = |ctx: &mut Ctx, requirements: &[Dnfs]| {
+                    match poll_subtype_of_conjunction_instance(ctx, &current, &ancestor, requirements, 65_536) {
+                        Poll::Ready(result) => result,
+                        Poll::Pending => panic!("instance matching exceeded its continuation budget"),
+                    }
+                };
+                let expected = check(&mut ctx, std::slice::from_ref(&ancestor));
+                prop_assert_eq!(check(&mut ctx, &requirements), expected);
                 let mut reversed = requirements;
                 reversed.reverse();
-                prop_assert_eq!(is_subtype_of_conjunction_instance(&mut ctx, &current, &ancestor, &reversed), expected);
+                prop_assert_eq!(check(&mut ctx, &reversed), expected);
             }
         }
 

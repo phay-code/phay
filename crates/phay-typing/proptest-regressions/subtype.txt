@@ -11,3 +11,4 @@ cc ec2d0ec6e538742db7662784a530edb08c449396d8e9d5a0dabcddd354fa988b # shrinks to
 cc 9360b1aa54f9d52de52a6fcc3577b4f6ab980a1f814bbeaf62091d6d551f562a # shrinks to s = Product(Var(0), Var(0)), t = Product(Top, Top), u = Top
 cc 0c7215fa2ff5ad909210430b3ccde5bec4ca9c26136bb7fbe272861de39393ac # shrinks to s1 = Union(Top, Top), t1 = Top, s2 = Var(0), t2 = Var(0)
 cc db01279f76fb53ea2b920d0202193bb4edf07d46c366ef7406001d7544844ca2 # shrinks to s = Product(Product(Var(0), Top), Top), t = Top, u = Bottom
+cc ecad1fd9291344fb18f85fc8dfddf700ced3f81fe10f6646ed88f04ab8225094 # shrinks to first = Var(2), second = Var(0), excluded_first = Not(Basic(0)), excluded_second = Product(Top, Var(2)), current = Product(Product(Var(0), Var(0)), Union(Var(1), Bottom)), positive_mask = 1, negative_mask = 1, has_positive_constructor = true
