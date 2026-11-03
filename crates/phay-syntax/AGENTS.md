@@ -10,9 +10,9 @@ re-exported from the private lexer module.
 
 | Module | Responsibility |
 | --- | --- |
-| `src/token.rs` | Token definitions and static keyword/operator tables. |
+| `src/token.rs` | Token and delimiter definitions; static vocabulary and delimiter-pair tables. |
 | `src/source.rs` | Immutable source text, UTF-8 byte spans, and append-only CST ID allocation. |
-| `src/diagnostic.rs` | Structured diagnostics, independent of rendering. |
+| `src/diagnostic.rs` | Syntax diagnostic data and short messages; grouping kinds are not emitted yet. |
 | `src/lexer.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
 
 ## Maintenance boundaries
@@ -30,6 +30,11 @@ re-exported from the private lexer module.
 - Keep delimiter matching out of the lexer. Unmatched and mismatched delimiters
   remain tokens without lexical errors; delimiters inside strings/comments stay
   inside those tokens, including during lexical recovery.
+- Keep fixed pairs in `DELIMITERS`, with one pair per delimiter kind and distinct
+  endpoints registered in `OPERATORS`. Derive spellings from that vocabulary;
+  leave `<` and `>` out of automatic grouping.
+- Keep `Lexed` diagnostics lexical-only. Grouping diagnostic kinds are defined
+  for a later stage, not an invitation to match delimiters during scanning.
 - Keep source text and allocated spans immutable. IDs are source-local indices,
   not stable identities across reparses; foreign IDs are not detected.
 - Keep the first span-table entries aligned with the token vector. Future node

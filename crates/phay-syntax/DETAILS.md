@@ -83,6 +83,10 @@ with source and tokens so a later parser can retain lexical errors.
 render source snippets, line/column positions, or terminal/editor annotations.
 Those presentation concerns are separate from scanning and recovery.
 
+`DiagnosticKind` also defines unexpected-closing and missing-closing delimiter
+errors for planned grouping. Both carry the delimiter kind; a missing closer
+also records its opening-token span. The lexer does not emit these variants.
+
 ## Source preservation
 
 A lossless representation retains enough information to reconstruct the
@@ -120,6 +124,12 @@ inside a string or comment belongs to that token, not to the delimiter stream.
 Lexical recovery preserves this distinction: a broken string retains delimiter
 text up to the line ending, while subsequent delimiters are scanned normally;
 an unterminated block comment retains all remaining text through EOF.
+
+`token::Delimiter` classifies opening and closing tokens through the static
+`token::DELIMITERS` table. Each kind has one pair with distinct endpoints
+registered in `OPERATORS`; diagnostic spellings come from that vocabulary,
+rather than a second list of strings. `<` and `>` are excluded because their
+role depends on grammar context. These definitions do not perform matching.
 
 Delimiter grouping will be separate from lexical recognition. Later grammar
 parsers will use groups as recovery boundaries so malformed group contents do

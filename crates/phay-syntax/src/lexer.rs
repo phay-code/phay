@@ -475,6 +475,10 @@ mod tests {
                         '"' | '\\' | 'n' | 'r' | 't' | '0' | '\r' | '\n'
                     ));
                 }
+                DiagnosticKind::UnexpectedClosingDelimiter { .. }
+                | DiagnosticKind::MissingClosingDelimiter { .. } => {
+                    panic!("the lexer must not emit grouping diagnostics");
+                }
             }
         }
     }

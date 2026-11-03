@@ -1,14 +1,17 @@
-//! Structured lexical errors, independent of terminal or editor rendering.
+//! Structured syntax errors, independent of terminal or editor rendering.
 //!
 //! [`Diagnostic`] provides an error kind and a primary byte span. Unterminated
-//! constructs also identify their opening delimiter. Spans refer to the source
-//! in the owning [`crate::Lexed`] result; diagnostics allocate no syntax identities.
+//! constructs also identify their opening delimiter. Spans refer to the original
+//! source; diagnostics allocate no syntax identities. [`crate::lex`] emits only
+//! lexical errors. Delimiter diagnostic kinds are available for the planned
+//! grouping stage, which is not implemented yet.
 
 use std::fmt;
 
 use crate::source::Span;
+use crate::token::Delimiter;
 
-/// One lexical error with a primary source location.
+/// One syntax error with a primary source location.
 ///
 /// [`fmt::Display`] produces a short message without source excerpts, line/column
 /// conversion, or terminal styling. Inspect [`Self::kind`] for structured details
@@ -32,12 +35,17 @@ use crate::source::Span;
 pub struct Diagnostic {
     /// The problem and any related location needed to explain it.
     pub kind: DiagnosticKind,
-    /// The offending character/escape, or a zero-width insertion position for
-    /// an unterminated construct. Offsets are UTF-8 bytes in the owning source.
+    /// The offending character, escape, or closing delimiter, or a zero-width
+    /// insertion position for a missing terminator. Offsets are UTF-8 bytes in
+    /// the owning source.
     pub span: Span,
 }
 
-/// A lexical error, without presentation-specific labels or suggested edits.
+/// A syntax error, without presentation-specific labels or suggested edits.
+///
+/// [`crate::lex`] emits only the character, escape, string, and comment variants.
+/// The delimiter variants describe errors for the planned grouping stage; their
+/// availability does not imply that delimiter matching is implemented.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiagnosticKind {
     /// A character outside any recognized token category.
@@ -63,6 +71,20 @@ pub enum DiagnosticKind {
         /// represents the entire unterminated comment, even with nested openers.
         opening: Span,
     },
+    /// A closer with no matching open group. Not emitted by [`crate::lex`].
+    UnexpectedClosingDelimiter {
+        /// The pair whose closing token was found. The primary span covers the
+        /// actual closer; it remains an ordinary token rather than invalid text.
+        delimiter: Delimiter,
+    },
+    /// A group needs a closing token. Not emitted by [`crate::lex`].
+    MissingClosingDelimiter {
+        /// The pair whose closing token is missing.
+        delimiter: Delimiter,
+        /// The opening token's span, for a related source label. The primary
+        /// span is a zero-width insertion position at recovery or EOF.
+        opening: Span,
+    },
 }
 
 impl fmt::Display for Diagnostic {
@@ -84,6 +106,16 @@ impl fmt::Display for Diagnostic {
             DiagnosticKind::UnterminatedBlockComment { .. } => {
                 f.write_str("missing `*/` to close block comment")
             }
+            DiagnosticKind::UnexpectedClosingDelimiter { delimiter } => write!(
+                f,
+                "unexpected closing delimiter `{}`",
+                delimiter.closing_spelling()
+            ),
+            DiagnosticKind::MissingClosingDelimiter { delimiter, .. } => write!(
+                f,
+                "missing `{}` to close this group",
+                delimiter.closing_spelling()
+            ),
         }
     }
 }
@@ -92,6 +124,36 @@ impl fmt::Display for Diagnostic {
 mod tests {
     use super::{Diagnostic, DiagnosticKind};
     use crate::source::Span;
+    use crate::token::Delimiter;
+
+    #[test]
+    fn delimiter_messages_use_the_registered_closing_spelling() {
+        for (delimiter, closer) in [
+            (Delimiter::Parenthesis, ")"),
+            (Delimiter::Bracket, "]"),
+            (Delimiter::Brace, "}"),
+        ] {
+            let unexpected = Diagnostic {
+                kind: DiagnosticKind::UnexpectedClosingDelimiter { delimiter },
+                span: Span { start: 4, end: 5 },
+            };
+            assert_eq!(
+                unexpected.to_string(),
+                format!("unexpected closing delimiter `{closer}`"),
+            );
+            let missing = Diagnostic {
+                kind: DiagnosticKind::MissingClosingDelimiter {
+                    delimiter,
+                    opening: Span { start: 1, end: 2 },
+                },
+                span: Span { start: 4, end: 4 },
+            };
+            assert_eq!(
+                missing.to_string(),
+                format!("missing `{closer}` to close this group"),
+            );
+        }
+    }
 
     #[test]
     fn messages_describe_the_specific_lexical_problem() {

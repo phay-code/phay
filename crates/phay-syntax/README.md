@@ -55,6 +55,8 @@ not include its terminating line ending.
 
 Parentheses, braces, and brackets remain flat tokens even when unmatched or
 mismatched. Delimiter text inside strings and comments is not emitted separately.
+`token::Delimiter` and the fixed `token::DELIMITERS` table define these three
+pairs for planned grouping. `<` and `>` remain operators, not automatic groups.
 
 Vocabulary tables live outside the lexer. Operators are ordered longest-first
 and keywords alphabetically; unit tests enforce those conventions.
@@ -78,6 +80,10 @@ comments. Each error has a primary byte span; unterminated constructs also
 identify their opening delimiter. Displaying an error produces a short message.
 Source excerpts, line/column conversion, and terminal or editor rendering are
 not provided.
+
+The diagnostic model also defines unexpected-closing and missing-closing
+delimiter errors for planned grouping. `lex` does not emit those variants;
+delimiter matching is not implemented yet.
 
 Invalid characters do not stop scanning. Unsupported escapes remain inside
 their string token. An unterminated string stops before the line ending so the

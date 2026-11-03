@@ -10,8 +10,10 @@
 //! [`Lexed::diagnostics`]. Keep token IDs with their owning result; IDs from
 //! different sources are not interchangeable.
 //!
-//! [`diagnostic`] provides structured lexical errors and short messages without
-//! terminal or editor rendering. Malformed input is preserved during recovery.
+//! [`diagnostic`] provides syntax error data and short messages without terminal
+//! or editor rendering. [`lex`] emits only lexical errors; delimiter kinds and
+//! grouping diagnostic variants are defined for planned delimiter grouping.
+//! Malformed input is preserved during lexical recovery.
 //! Delimiter grouping and grammar parsing are unimplemented. This crate does not
 //! perform name resolution, type checking, or semantic validation.
 

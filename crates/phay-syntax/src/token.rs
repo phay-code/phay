@@ -10,6 +10,10 @@
 //!
 //! Payloads retain exact source spellings, rather than decoded literal values.
 //! Token locations belong in the source-span side table, not in this enum.
+//!
+//! [`Delimiter`] and [`DELIMITERS`] describe the fixed pairs for planned
+//! delimiter grouping. Classifying a delimiter does not match it with another
+//! occurrence. Angle brackets remain operators, not automatic groups.
 
 /// A source token without its location.
 ///
@@ -94,9 +98,175 @@ pub const OPERATORS: &[(&str, Token)] = &[
 /// entries here; unit tests enforce ordering and uniqueness.
 pub const KEYWORDS: &[(&str, Token)] = &[("type", Token::Type)];
 
+/// A delimiter pair recognized independently of the language grammar.
+///
+/// Parentheses, brackets, and braces can form groups. `<` and `>` are excluded
+/// because their role depends on grammar context. These definitions do not
+/// perform grouping or change lexical recognition.
+///
+/// ```
+/// use phay_syntax::token::{Delimiter, Token};
+///
+/// let delimiter = Delimiter::from_opening(&Token::OpenParen).unwrap();
+/// assert_eq!(delimiter, Delimiter::Parenthesis);
+/// assert_eq!(delimiter.closing_token(), &Token::CloseParen);
+/// assert_eq!(delimiter.closing_spelling(), ")");
+/// assert_eq!(Delimiter::from_opening(&Token::LessThan), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delimiter {
+    /// `(` and `)`.
+    Parenthesis,
+    /// `[` and `]`.
+    Bracket,
+    /// `{` and `}`.
+    Brace,
+}
+
+/// Fixed grouping pairs as `(kind, opening token, closing token)`.
+///
+/// Every [`Delimiter`] has exactly one entry. All endpoints are distinct fixed
+/// tokens registered in [`OPERATORS`]. Table order has no semantic significance.
+/// The lexer does not consult this table; grouping remains a separate stage.
+pub const DELIMITERS: &[(Delimiter, Token, Token)] = &[
+    (Delimiter::Parenthesis, Token::OpenParen, Token::CloseParen),
+    (Delimiter::Bracket, Token::OpenBracket, Token::CloseBracket),
+    (Delimiter::Brace, Token::OpenBrace, Token::CloseBrace),
+];
+
+impl Delimiter {
+    /// Returns the kind for an opening token, or `None` for any other token.
+    pub fn from_opening(token: &Token) -> Option<Self> {
+        DELIMITERS
+            .iter()
+            .find(|(_, opening, _)| opening == token)
+            .map(|(delimiter, _, _)| *delimiter)
+    }
+
+    /// Returns the kind for a closing token, or `None` for any other token.
+    pub fn from_closing(token: &Token) -> Option<Self> {
+        DELIMITERS
+            .iter()
+            .find(|(_, _, closing)| closing == token)
+            .map(|(delimiter, _, _)| *delimiter)
+    }
+
+    /// Returns this kind's fixed opening token.
+    pub fn opening_token(self) -> &'static Token {
+        &self.pair().1
+    }
+
+    /// Returns this kind's fixed closing token.
+    pub fn closing_token(self) -> &'static Token {
+        &self.pair().2
+    }
+
+    /// Returns the opening token's source spelling from [`OPERATORS`].
+    pub fn opening_spelling(self) -> &'static str {
+        operator_spelling(self.opening_token())
+    }
+
+    /// Returns the closing token's source spelling from [`OPERATORS`].
+    pub fn closing_spelling(self) -> &'static str {
+        operator_spelling(self.closing_token())
+    }
+
+    /// Looks up the unique pair required for every delimiter variant.
+    fn pair(self) -> &'static (Self, Token, Token) {
+        DELIMITERS
+            .iter()
+            .find(|(delimiter, _, _)| *delimiter == self)
+            .expect("every delimiter must have a fixed pair")
+    }
+}
+
+/// Resolves a fixed operator token; delimiter endpoints must be registered in
+/// `OPERATORS` so spellings have one source of truth.
+fn operator_spelling(token: &Token) -> &'static str {
+    OPERATORS
+        .iter()
+        .find(|(_, operator)| operator == token)
+        .expect("delimiter tokens must be registered operators")
+        .0
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{KEYWORDS, OPERATORS, Token};
+    use super::{DELIMITERS, Delimiter, KEYWORDS, OPERATORS, Token};
+
+    #[test]
+    fn delimiter_pairs_classify_both_ends_and_share_operator_spellings() {
+        for (delimiter, opening, closing, opening_text, closing_text) in [
+            (
+                Delimiter::Parenthesis,
+                Token::OpenParen,
+                Token::CloseParen,
+                "(",
+                ")",
+            ),
+            (
+                Delimiter::Bracket,
+                Token::OpenBracket,
+                Token::CloseBracket,
+                "[",
+                "]",
+            ),
+            (
+                Delimiter::Brace,
+                Token::OpenBrace,
+                Token::CloseBrace,
+                "{",
+                "}",
+            ),
+        ] {
+            assert_eq!(Delimiter::from_opening(&opening), Some(delimiter));
+            assert_eq!(Delimiter::from_closing(&closing), Some(delimiter));
+            assert_eq!(Delimiter::from_closing(&opening), None);
+            assert_eq!(Delimiter::from_opening(&closing), None);
+            assert_eq!(delimiter.opening_token(), &opening);
+            assert_eq!(delimiter.closing_token(), &closing);
+            assert_eq!(delimiter.opening_spelling(), opening_text);
+            assert_eq!(delimiter.closing_spelling(), closing_text);
+            assert!(OPERATORS.contains(&(opening_text, opening)));
+            assert!(OPERATORS.contains(&(closing_text, closing)));
+        }
+    }
+
+    #[test]
+    fn delimiter_pairs_have_unique_kinds_and_distinct_registered_endpoints() {
+        for (index, (delimiter, opening, closing)) in DELIMITERS.iter().enumerate() {
+            assert_ne!(opening, closing);
+            for endpoint in [opening, closing] {
+                assert!(OPERATORS.iter().any(|(_, token)| token == endpoint));
+            }
+            for (other, other_opening, other_closing) in &DELIMITERS[..index] {
+                assert_ne!(delimiter, other);
+                for endpoint in [opening, closing] {
+                    assert_ne!(endpoint, other_opening);
+                    assert_ne!(endpoint, other_closing);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn non_delimiters_and_delimiter_text_in_payloads_are_not_classified_as_pairs() {
+        for token in [
+            Token::LessThan,
+            Token::GreaterThan,
+            Token::Slash,
+            Token::Type,
+            Token::Identifier("(".into()),
+            Token::StringLiteral("\"()\"".into()),
+            Token::IntegerLiteral("123".into()),
+            Token::DecimalLiteral("1.2".into()),
+            Token::Trivia("/* [] */".into()),
+            Token::Invalid("}".into()),
+        ] {
+            assert_eq!(Delimiter::from_opening(&token), None);
+            assert_eq!(Delimiter::from_closing(&token), None);
+        }
+    }
 
     #[test]
     fn operators_are_longest_first() {
