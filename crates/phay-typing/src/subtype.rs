@@ -278,8 +278,9 @@ pub(crate) struct Query<T: TypeConfig> {
     /// Absolute depth cutoff for this pass, checked before entering an obligation.
     /// Siblings inherit the same limit rather than consuming a shared depth budget.
     exploration_limit: usize,
-    /// Allowance for each independent ancestor match, not a pass-wide counter.
-    /// Pending matches are restarted with larger allowances in later passes.
+    /// Allowance for each independent recursive emptiness check or ancestor match,
+    /// not a pass-wide counter.
+    /// Pending attempts are restarted with larger allowances in later passes.
     matching_steps: usize,
     /// Test instrumentation for exploration cutoffs, not semantic failures.
     #[cfg(test)]
@@ -303,7 +304,8 @@ pub(crate) struct Query<T: TypeConfig> {
     /// independent of ancestor assumptions. Pending must never enter this map.
     containment: HashMap<(Dnfs, Dnfs), bool>,
     /// Test-only independent oracle for finite types: use the original
-    /// constructor decomposition without any ancestor matching.
+    /// constructor decomposition without independent solver shortcuts or
+    /// ancestor matching.
     #[cfg(test)]
     use_memo: bool,
     /// Keep bounded regression failures small without changing the debug
@@ -628,7 +630,7 @@ impl<T: TypeConfig> TypeContext<T> {
     /// Runs bounded emptiness passes until one proves or refutes the root.
     ///
     /// Save the caller's allowances, start at eight additional emptiness levels
-    /// and 1,024 solver steps per ancestor match, and double both after Pending.
+    /// and 1,024 solver steps per independent check, and double both after Pending.
     /// Every pass restores depth, ancestor stack lengths, and known instances.
     /// Only completed independent containment answers survive. Restore the original
     /// allowances on a decided return. Shallow work and suspended match attempts are redone
@@ -637,7 +639,7 @@ impl<T: TypeConfig> TypeContext<T> {
     /// On supported inputs, depth and per-match bounds make each pass finite:
     /// the remaining path/variable/partition choices are finite and primitive
     /// operations terminate. Increasing both allowances eventually admits any
-    /// finite proof or counterexample and its independent matching checks.
+    /// finite proof or counterexample and its independent checks.
     /// Per-sibling depth and per-match allowances prevent an earlier branch from
     /// consuming every retry's work before a decisive sibling can run.
     ///
@@ -679,8 +681,13 @@ impl<T: TypeConfig> TypeContext<T> {
     /// Test the exploration cutoff before entering; hitting it returns Pending
     /// without changing scopes. Otherwise increment depth once, unfold aliases
     /// until the outer fields contain no references, then conjoin kind results
-    /// with pending-aware AND. Unfolding is not constructor descent and cannot
-    /// itself justify ancestor reuse. Definitions must exclude alias-only cycles.
+    /// with pending-aware AND. When references were unfolded, first try a bounded
+    /// independent emptiness proof with every variable protected and no outer
+    /// assumptions. Only success shortcuts decomposition; failure or suspension
+    /// leaves all guarded proofs available. This avoids expanding recursive
+    /// arguments through variable elimination when normalization can decide the
+    /// original query directly. Unfolding itself cannot justify ancestor reuse.
+    /// Definitions must exclude alias-only cycles.
     ///
     /// Callers must propagate Pending with [`Decision::and`] / [`Decision::or`],
     /// not convert it to false or stop before a decisive sibling. The depth limit
@@ -699,6 +706,9 @@ impl<T: TypeConfig> TypeContext<T> {
             panic!("emptiness depth limit reached ({limit})");
         }
 
+        let had_references = self.has_top_level_references(t);
+        #[cfg(test)]
+        let had_references = had_references && q.use_memo;
         q.depth += 1;
         let mut unfolded = self.unfold_references(t);
         while self.has_top_level_references(&unfolded) {
@@ -711,10 +721,21 @@ impl<T: TypeConfig> TypeContext<T> {
             println!("---");
             println!("{}", self.tree(&unfolded));
         }
-        let empty = Decision::from(self.basics_are_empty(q, unfolded.basics))
-            .and(|| self.products_are_empty(q, unfolded.products))
-            .and(|| self.arrows_are_empty(q, unfolded.arrows))
-            .and(|| self.records_are_empty(q, unfolded.records));
+        // Prove a recursive obligation independently before Step 4/5 expands
+        // variables inside its reference arguments. Matching the resulting
+        // transformed ancestors can be much harder than this original query.
+        // No outer assumptions enter the core, and failure/Pending is not a
+        // refutation under the active assumptions. Keep ordinary decomposition.
+        let empty = if had_references
+            && poll_subtype(self, &unfolded, &self.bottom(), q.matching_steps) == Poll::Ready(true)
+        {
+            Decision::Proven
+        } else {
+            Decision::from(self.basics_are_empty(q, unfolded.basics))
+                .and(|| self.products_are_empty(q, unfolded.products))
+                .and(|| self.arrows_are_empty(q, unfolded.arrows))
+                .and(|| self.records_are_empty(q, unfolded.records))
+        };
         q.depth -= 1;
         empty
     }
@@ -1577,6 +1598,63 @@ mod tests {
     };
     use crate::types::TypeVar;
     use proptest::prelude::*;
+
+    #[test]
+    fn recursive_product_cleanup_has_bounded_work() {
+        // Reduced from public solver seed 3799983973346383573. With
+        // P = top x R(A, B), these definitions say:
+        // R(A, B) = (A \ P) | (S(A, B) & P), S(A, B) = B | P.
+        // Substituting S cancels B: R(A, B) = A | P. Matching against
+        // transformed ancestors instead of proving current emptiness needlessly
+        // expands variables in recursive arguments when checking B's relevance.
+        let mut ctx = Ctx::new_test();
+        let a = Var::Bound(0);
+        let b = Var::Bound(1);
+        let alpha = ctx.var(a.clone());
+        let beta = ctx.var(b.clone());
+        let first = ctx.new_def_id();
+        let second = ctx.new_def_id();
+        let r = ctx.reference(first.clone(), vec![alpha, beta]);
+        let s = ctx.reference(second.clone(), vec![alpha, beta]);
+        let p = ctx.product(&ctx.top(), &r);
+        let outside = ctx.diff(&alpha, &p);
+        let inside = ctx.intersect(&s, &p);
+        let body = ctx.union(&outside, &inside);
+        ctx.define(first, vec![a.clone(), b.clone()], body);
+        let body = ctx.union(&beta, &p);
+        ctx.define(second, vec![a.clone(), b.clone()], body);
+        let mut sigma = Substitution::new();
+        sigma.bind(b.clone(), ctx.bottom());
+        let without = ctx.substitute(&sigma, &r);
+        // With no independent-check fuel, retain the undecided obligation and
+        // restore scopes rather than treating suspension as emptiness/nonemptiness.
+        let difference = ctx.diff(&r, &without);
+        let mut pending = Query::new();
+        pending.exploration_limit = 1;
+        pending.matching_steps = 0;
+        assert_eq!(
+            ctx.empty_at_depth(&mut pending, &difference),
+            Decision::Pending
+        );
+        assert_eq!(pending.depth, 0);
+        assert!(
+            pending.products.is_empty() && pending.arrows.is_empty() && pending.records.is_empty()
+        );
+        for (left, right) in [(r, without), (without, r)] {
+            let difference = ctx.diff(&left, &right);
+            let mut q = Query::new();
+            q.exploration_limit = 2;
+            q.matching_steps = 1_024;
+            let before = crate::testing::type_node_count(&ctx);
+            assert_eq!(ctx.empty_at_depth(&mut q, &difference), Decision::Proven);
+            assert!(crate::testing::type_node_count(&ctx) - before <= 1_024);
+            assert_eq!(q.depth_cutoffs, 0);
+            assert_eq!(q.depth, 0);
+            assert!(q.products.is_empty() && q.arrows.is_empty() && q.records.is_empty());
+        }
+        assert!(!ctx.is_meaningful(&r, &b));
+        assert!(ctx.is_meaningful(&r, &a));
+    }
 
     fn captured_arrow_agreement(ctx: &mut Ctx, parameter: Var) -> (Dnfs, Dnfs) {
         let p = ctx.var(parameter.clone());

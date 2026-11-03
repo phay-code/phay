@@ -85,6 +85,16 @@ Use `adversarial_large_union_bounds_preserve_correlations_and_protection` in
 Preserve variable correlations and all protected/substitutable outcomes. Measure
 allocations before semantic-equivalence assertions add their own work.
 
+### Constructed solver witnesses
+
+Investigate continuation-budget exhaustion in
+`syntax_witnesses_require_solutions_for_every_constructor`. A minimized generator
+case uses operands `F0 -> top` and `F1 -> F0`, with replacements `Basic(0)` (an
+empty basic set) and `top -> top`. The constructed substitution satisfies the
+constraints, but finding a first family can exceed 65,536 solver continuations.
+The failure is independent of recursive emptiness prechecking.
+Preserve the witness requirement and work budget when addressing the search.
+
 ### Ancestor matching and retained search state
 
 The exact containment cache does not recognize alpha-equivalent queries or

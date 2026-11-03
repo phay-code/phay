@@ -180,6 +180,14 @@ otherwise matching could justify itself circularly.
 The normalizer isolates variables before installing constructor-only assumptions;
 it does not reuse the checker's signed clauses or proofs.
 
+After unfolding references, the checker also tries a bounded emptiness proof
+through this independent core with every variable protected and no outer
+assumptions. Success discharges the obligation directly; failure or suspension
+leaves ordinary decomposition and guarded ancestor matching available. This can
+avoid variable elimination that expands recursive arguments and makes subsequent
+matching much harder than the original query. Finite inputs without references
+continue directly to the decomposition above.
+
 ### Fair exploration
 
 The foundation's nonempty recursive-type termination argument, Appendix A,
