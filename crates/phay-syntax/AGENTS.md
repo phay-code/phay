@@ -1,0 +1,96 @@
+# phay-syntax
+
+The phay language's tokenizer and delimiter grouper. Grouping builds a lossless
+concrete syntax tree (CST), including malformed input. Grammar parsing is not
+implemented.
+
+## Module map
+
+The token, source, diagnostic, and CST modules are public. `Cst` and `group` are
+re-exported at the crate root, alongside `lex` and `Lexed` from the private lexer
+module.
+
+| Module | Responsibility |
+| --- | --- |
+| `src/token.rs` | Token and delimiter definitions; static vocabulary and delimiter-pair tables. |
+| `src/source.rs` | Immutable source text, UTF-8 byte spans, and append-only CST ID allocation. |
+| `src/cst/mod.rs` | Arena-backed root/group storage and read-only access. |
+| `src/cst/group.rs` | Iterative, bottom-up grouping and delimiter recovery. |
+| `src/cst/leaves.rs` | Lazy, source-ordered token-ID traversal for roots, groups, and single tokens. |
+| `src/diagnostic.rs` | Lexical/grouping diagnostic data and short messages. |
+| `src/lexer.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
+
+## Maintenance boundaries
+
+- Keep this crate specific to phay syntax. Do not add name resolution, type
+  checking, semantic validation, or a dependency on `phay-typing`.
+- Keep vocabulary tables outside the scanning implementation.
+- Add fixed token variants and spelling entries in `src/token.rs`. Keep
+  operators longest-first and keywords alphabetical; preserve table invariant
+  tests and update the exhaustive test category match for new variants.
+- Preserve exact source text, including trivia and malformed input. Every scan
+  must advance across complete characters and emit a nonempty token span.
+- Recognize comments before `/`, retain line endings outside line comments and
+  unterminated strings, and track block-comment nesting iteratively.
+- Keep delimiter matching out of the lexer. Unmatched and mismatched delimiters
+  remain tokens without lexical errors; delimiters inside strings/comments stay
+  inside those tokens, including during lexical recovery.
+- Keep fixed pairs in `DELIMITERS`, with one pair per delimiter kind and distinct
+  endpoints registered in `OPERATORS`. Derive spellings from that vocabulary;
+  leave `<` and `>` out of automatic grouping.
+- Keep `Lexed` diagnostics lexical-only. Emit delimiter errors during grouping,
+  not scanning.
+- Keep source text and allocated spans immutable. IDs are source-local indices,
+  not stable identities across reparses; foreign IDs are not detected.
+- Keep the first span-table entries aligned with the token vector. Node
+  allocations append after token spans; do not reorder tokens while IDs are used.
+- Keep CST fields private. Node arena index `i` must correspond to span-table ID
+  `tokens.len() + i`. Preserve one root and an acyclic tree without shared children.
+- Store child IDs, not recursively owned nodes. Group completion metadata must
+  reference the last real closing-token child, not add another source occurrence.
+- Keep tree debug output compact and node debug output shallow and ID-based.
+- Keep leaf traversal iterative and lazy, using borrowed child iterators so
+  auxiliary storage follows nesting depth rather than sibling count. Yield only
+  real token IDs; reject out-of-range starting IDs and stay exhausted after `None`.
+- Dropping a partially consumed leaf iterator must not traverse remaining nodes.
+  Keep its debug output compact and independent of source text and tree expansion.
+- Always return a CST from grouping, preserving lexical tokens, IDs, and errors.
+  Finish intervening groups as incomplete when a closer matches an ancestor;
+  keep stray closers as leaves and finish remaining groups at EOF. Do not infer
+  intent from indentation or synthesize source tokens.
+- Use explicit stacks and keep per-kind opener indices aligned with open frames.
+  Avoid full-stack searches for each closer, including stray closers.
+- Keep incomplete group spans ending at recovery or EOF and missing-closer
+  diagnostics zero-width there, with related opener spans. Child spans must
+  cover each node contiguously, including internal trivia; roots cover the
+  complete source, and only empty roots have zero-width spans.
+- Merge lexical and grouping diagnostics by primary span start byte. Preserve
+  each stream's order and prefer lexical errors on ties; grouping ties retain
+  recovery order. Keep both streams nondecreasing so merging stays linear.
+- Keep diagnostic byte ranges outside the syntax span table so errors do not
+  consume token IDs. Preserve diagnostics when consuming `Lexed` into parts.
+- Report a dangling string escape only as an unterminated string, and report an
+  unterminated nested block comment once with its outermost opening delimiter.
+- Keep structured error data and short messages separate from terminal/editor
+  rendering. Escape control characters when displaying malformed input.
+- Keep losslessness checks separate from token-classification assertions. Build
+  generated expected streams from spelling recipes, not scanner output; bound
+  input lengths and nesting, and retain truncation and deep-comment fixtures.
+- Keep the bounded recursive grouping reference independent of the production
+  frame stack and opener indices. Check generated balanced groups against source
+  recipes, not groups inferred by the implementation being tested.
+- Add longest-match lexer regressions when introducing overlapping operator
+  spellings; the current operators are all single-byte symbols.
+- Follow the workspace rules for inline unit tests and module directories.
+- Keep implemented capabilities distinct from planned work in documentation.
+
+## Documentation and verification
+
+- [README.md](README.md): scope and current capabilities.
+- [DETAILS.md](DETAILS.md): design rationale and component boundaries.
+- [Implementation notes](../../IMPLEMENTATION.md): unfinished work.
+- [Documentation guidelines](../../DOC-GUIDELINES.md): audience and style.
+
+From the workspace root, run `cargo test`, `cargo fmt --check`, and
+`cargo clippy --all-targets`. For documentation changes, also run
+`RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --document-private-items`.

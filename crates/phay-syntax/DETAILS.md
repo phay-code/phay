@@ -1,0 +1,199 @@
+# Syntax front-end design
+
+`phay-syntax` separates token recognition from delimiter grouping while preserving
+the original source. This guide explains the representations and algorithm
+choices. Start with the [README](README.md) for usage and supported syntax;
+Rustdoc defines API contracts. The [implementation notes](../../IMPLEMENTATION.md)
+describe unfinished work.
+
+## Stages and boundaries
+
+`lex` turns UTF-8 source into a flat sequence of tokens and lexical errors.
+`group` consumes that result and organizes parentheses, brackets, and braces into
+a hierarchy. Tokens are its leaves; a group contains its delimiters and any
+nested groups. The root contains the whole source. This is a concrete syntax
+tree (CST): it retains source details rather than discarding them to represent
+only a program's meaning.
+
+For `(a [b])`, the root contains a parenthesis group, which contains the `a`
+token, a space, and a bracket group, along with its own delimiter tokens. That
+space is retained as *trivia*, the token category for whitespace and comments.
+A lossless representation must retain trivia and malformed input too, so walking
+the leaves can reconstruct the source exactly.
+
+Locations use *spans*, UTF-8 byte ranges, and IDs for looking up those ranges.
+Spans are stored separately from tokens and tree nodes.
+
+Neither stage resolves names, checks types, or performs semantic validation.
+The crate is independent of `phay-typing`; a later compiler crate will consume
+both libraries. Grammar parsing is not implemented.
+
+Tokenization and grouping are hand-written and specific to phay, rather than
+provided by a configurable parsing library.
+
+## Token vocabulary
+
+`token::Token` represents a token without its source location. Fixed symbols
+and keywords have dedicated variants. Identifiers, literals, trivia, and invalid
+input carry their original spelling as strings. Construction does not validate
+spelling: a recognizable malformed literal or comment keeps its category.
+Diagnostics report errors separately without discarding that text.
+
+`token::OPERATORS` and `token::KEYWORDS` hold spelling-to-token entries outside
+the scanning implementation. Adding a fixed token requires an enum variant and
+a table entry, not a change to scanning control flow. The operator table is
+longest-first so the scanner takes the first match without sorting at runtime.
+Keyword lookup follows scanning of a complete identifier.
+
+## Scanning
+
+The scanner advances through an immutable UTF-8 buffer one token at a time.
+Each emitted token gets its own source span and ID. All movement respects
+character boundaries, including when an unrecognized Unicode scalar (one Rust
+`char`) becomes an invalid token. Tokens retain spellings, not decoded strings
+or converted numeric values.
+
+Comment openers take priority over `/`. Line comments exclude the terminating
+CR or LF, leaving line endings to whitespace scanning. Block comments track
+nesting with a depth counter, so nested comments do not consume call-stack space.
+Whitespace runs and individual comments remain separate trivia tokens.
+
+Token recognition is not validation of a larger construct. For example, `12e3`
+becomes an integer and an identifier rather than an invalid number. Grammar
+parsing must decide whether that sequence is meaningful in its context.
+
+An escape consumes the following character as string content, preventing an
+escaped quote from ending the token. Physical CR/LF line endings are the
+exception: even after a backslash, they stop a broken string without being
+consumed. This lets scanning resume on the next line. An unterminated block
+comment instead retains all remaining text through the end of the source (EOF).
+
+The scanner does not match delimiter tokens. Delimiter text inside strings and
+comments stays in those tokens, including during lexical recovery. A broken
+string can expose delimiters on the following line; an unterminated block
+comment hides all remaining delimiter text from grouping.
+
+## Diagnostics and recovery
+
+`diagnostic::Diagnostic` stores a structured kind and a primary span, the main
+source range to highlight. Unrecognized-character spans cover one complete
+scalar, and unsupported-escape spans cover the backslash and following scalar
+inside the string token. An unterminated string or comment uses an empty primary
+span at a line ending or EOF, with its opening-delimiter span for a related
+label. A nested block comment reports only once, referring to its outermost opener.
+
+The scanner records errors in scan order and always retains malformed source.
+Unsupported escapes do not end the string. A dangling backslash at a line ending
+or EOF reports only the missing closing quote, avoiding a duplicate escape error
+for the same omission. Earlier unsupported escapes remain separate errors.
+
+Diagnostic spans are stored directly in the separate diagnostic vector, not
+allocated in the syntax span table: they describe positions and subranges, not
+syntax identities. Reporting errors therefore cannot disturb token or node IDs.
+
+`Display` supplies a short message and escapes control characters. It does not
+render source snippets, line/column positions, or terminal/editor annotations.
+Those presentation concerns are separate from scanning and recovery.
+
+The grouper emits unexpected-closing and missing-closing delimiter errors. Both
+carry the delimiter kind; a missing closer also records its opening-token span.
+The primary span covers a stray closer or marks a zero-width insertion point for
+a missing closer. Diagnostics are ordered by primary span start byte, not the
+related opener. At a shared position, lexical errors come first, and grouping
+errors retain recovery order, innermost first when groups finish together.
+Lexical error data and relative order are preserved; no errors are deduplicated.
+
+Scanning and grouping each emit errors at nondecreasing primary positions.
+`merge_diagnostics` combines these streams with a stable linear merge rather
+than sorting the result. Consuming both vectors keeps diagnostic data intact
+without allocating syntax IDs. When either stream is empty, the other vector
+is reused.
+
+## Source preservation
+
+`source::Source` owns immutable source text and an append-only span table.
+`Span` describes a UTF-8 byte range with its start included and its end excluded.
+Allocation rejects reversed or out-of-bounds ranges and endpoints inside a
+character. Empty spans are valid at character boundaries, including EOF.
+
+Each allocation wraps the next table index in a `CstId`. Repeated or overlapping
+spans get distinct IDs, allowing separate syntax nodes to cover the same text.
+An ID contains no source identifier: a valid index from another source cannot
+be detected. Repeated parsing does not preserve identity. Keeping spans outside
+tokens and nodes also keeps them out of shallow tree debug output.
+
+`Lexed` owns that source, a token vector, and lexical diagnostics. Tokens and
+their spans cover the source without gaps. EOF is a position, not a synthetic
+token, so empty input needs no token. Grouping moves these values into `Cst`
+and appends node spans without changing original token IDs. Read-only access
+prevents callers from invalidating those IDs by reordering tokens.
+
+## CST storage
+
+`cst::Cst` owns source, tokens, diagnostics, and a vector of nodes. This vector
+is an arena: nodes refer to children by `CstId` instead of owning nested nodes.
+Dropping a tree therefore does not recurse through its nesting. Tree debug output
+shows the root ID and counts; node debug output shows kind and child IDs without
+expanding descendants or spans.
+
+`CstKind` distinguishes the root from a delimiter group. The root covers all
+source text, including trivia and empty input. A group's opening delimiter is
+its first child. A present closing delimiter is its last child and is also
+referenced by completion metadata, not duplicated as a second leaf. An absent
+closer is represented by `None` and contributes no synthetic token or text.
+
+Token IDs precede node IDs, so lookups can distinguish them by index range.
+Private node fields and arena writes preserve one tree without shared children
+or cycles. The precise index and span invariants are documented beside the
+storage fields in `cst/mod.rs`.
+
+## Group construction
+
+`cst/group.rs` makes one iterative pass with a stack of open groups. Each stack
+entry, or frame, accumulates child IDs until its closer arrives. Completing a
+group allocates its node and attaches the new ID to its parent. Children are
+therefore allocated before parents, with the root last, even for empty input.
+
+A closer matching an ancestor first finishes intervening frames without closing
+tokens. These incomplete groups end at the closer's start, leaving the closer
+only in the matching group's children. A closer matching no open group remains
+a leaf in the current frame or root. EOF finishes all remaining frames as
+incomplete, retaining trailing trivia. Each incomplete frame reports one missing
+closer; each stray closer reports one unexpected closer. No synthetic leaf is
+needed, so every real token remains reachable exactly once.
+
+For `([)]`, the `)` completes the parenthesis group after finishing `[` as
+incomplete. The final `]` has no open bracket group and stays a root leaf. Group
+spans end after their real closer or at their recovery boundary; the root spans
+the complete source. No source text is added to account for a missing closer.
+
+`token::Delimiter` classifies the fixed pairs in `token::DELIMITERS`. Delimiter
+spellings come from the operator vocabulary, not a second string table. `<` and
+`>` are excluded because their role depends on grammar context.
+
+`OpenGroups` tracks a separate stack of frame indices for each delimiter kind,
+derived from `DELIMITERS`. Its last index identifies the nearest matching opener.
+Without this index, repeated stray closers inside a deeply nested group could
+repeatedly scan the entire open stack, causing quadratic work. The fixed number
+of delimiter kinds makes index lookup bounded; each frame is pushed and popped
+once, giving linear work and storage in the number of tokens and groups.
+
+Recovery follows delimiter nesting only. It does not use indentation or infer
+which opener the author intended to close. This keeps recovery deterministic
+without depending on grammar or formatting conventions.
+
+## Leaf traversal
+
+`Cst::leaves(id)` creates a lazy, source-ordered iterator, `Leaves`, implemented
+in `cst/leaves.rs`. It borrows the tree and keeps one iterator over child IDs
+per active nesting level. These iterators remember where to resume after a
+nested group instead of copying all unvisited sibling IDs onto a stack.
+
+A complete walk takes linear work in the visited nodes and tokens, with
+auxiliary memory proportional to nesting depth. A token starting ID uses a
+single pending leaf instead. Starting-ID checks happen before traversal;
+descendant references rely on the private tree invariants.
+
+Traversal neither clones tokens nor allocates source spans. Dropping a partially
+consumed iterator drops only its stack, without walking the remaining tree or
+recursively dropping nodes.

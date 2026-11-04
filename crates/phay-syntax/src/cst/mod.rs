@@ -1,0 +1,499 @@
+//! Read-only access to lossless concrete syntax trees (CSTs).
+//!
+//! A [`Cst`] organizes tokens into nested delimiter groups under one root.
+//! Tokens are its leaves, including whitespace, comments, and invalid input.
+//! Build one with [`crate::group`], then use [`Cst::node`] and
+//! [`CstNode::children`] to inspect its structure. [`Cst::source`] provides
+//! original text and source locations for token and node IDs.
+//!
+//! [`Cst::leaves`] walks token IDs in a whole tree or subtree without recursive
+//! calls. Unbalanced input still produces a tree and diagnostics; missing closers
+//! add no synthetic tokens. Groups do not identify grammar constructs such as
+//! expressions or type definitions.
+
+use std::fmt;
+
+use crate::diagnostic::Diagnostic;
+use crate::source::{CstId, Source};
+use crate::token::{Delimiter, Token};
+
+mod group;
+mod leaves;
+
+pub use group::group;
+pub use leaves::Leaves;
+
+/// The structural kind of a CST node.
+///
+/// Only roots and delimiter groups are represented. These kinds do not identify
+/// language constructs such as type definitions or expressions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CstKind {
+    /// The complete source, including leading and trailing trivia.
+    Root,
+    /// A delimiter group, possibly missing its closing token.
+    Group(Delimiter),
+}
+
+/// A node's kind, source-ordered children, and delimiter completion information.
+///
+/// Children refer to original tokens or other nodes by ID; spans live in the
+/// owning [`Cst`]'s [`Source`]. Opening and present closing delimiters are token
+/// children, not text synthesized by the node. Trivia and invalid input remain
+/// ordinary leaves in their original positions.
+///
+/// A group's span starts at its opener and ends after its real closer, or at
+/// the recovery/EOF boundary if incomplete. It includes all internal trivia,
+/// but no trivia outside the group. Only an empty root has no children and a
+/// zero-width span.
+///
+/// Node data is read-only. Its debug output contains child IDs rather than
+/// recursively expanded descendants or source spans.
+#[derive(Debug)]
+pub struct CstNode {
+    /// Root or delimiter kind. A group always starts with its opening token.
+    kind: CstKind,
+    /// Valid token/node IDs, in source order. Each child belongs to one parent;
+    /// the root reaches every node and every source token exactly once. Child
+    /// spans cover the node contiguously; only an empty root has no children.
+    children: Vec<CstId>,
+    /// `None` for the root or an incomplete group. If present, this is also the
+    /// last child and identifies the matching closing token, not another leaf.
+    closing: Option<CstId>,
+}
+
+impl CstNode {
+    /// Returns whether this is the root or a particular delimiter group.
+    pub fn kind(&self) -> CstKind {
+        self.kind
+    }
+
+    /// Returns direct child IDs in source order, including delimiter tokens,
+    /// trivia, and invalid input. This does not traverse descendants.
+    pub fn children(&self) -> &[CstId] {
+        &self.children
+    }
+
+    /// Returns the opening token's ID for a group, or `None` for the root.
+    pub fn opening_delimiter(&self) -> Option<CstId> {
+        match self.kind {
+            CstKind::Root => None,
+            CstKind::Group(_) => self.children.first().copied(),
+        }
+    }
+
+    /// Returns a group's real closing token, or `None` for an incomplete group
+    /// or the root. Inspect [`Self::kind`] to distinguish those cases.
+    ///
+    /// Missing closers contribute no token or source text. A present closer's
+    /// ID also occurs once in [`Self::children`]; this accessor only references it.
+    pub fn closing_delimiter(&self) -> Option<CstId> {
+        self.closing
+    }
+}
+
+/// A delimiter tree with its original source, tokens, locations, and errors.
+///
+/// The root covers the complete source, including empty input. Each source
+/// token is reachable exactly once through source-ordered children. All token
+/// IDs and spans remain valid after grouping. Token and node lookups accept the
+/// same ID type but return `None` when given the other kind of ID.
+///
+/// IDs are local to this tree's source, not globally unique or stable across
+/// reparses. Foreign IDs with valid indices are not detected. Spans and original
+/// text remain accessible through [`Self::source`].
+///
+/// Construct with [`crate::group`] and walk tokens with [`Self::leaves`]. Neither
+/// operation, nor dropping the tree, recurses through nesting. Debug output
+/// summarizes the root ID and counts without dumping source text or expanding
+/// the tree.
+pub struct Cst {
+    /// Owns immutable text and the side table: token spans followed by one span
+    /// per arena node. Diagnostics allocate no entries.
+    source: Source,
+    /// Original token order and payloads, unchanged from lexical output.
+    tokens: Vec<Token>,
+    /// Node `i` has span-table ID `tokens.len() + i`. Child IDs form an acyclic
+    /// tree with one root; original token IDs are never renumbered. Keeping child
+    /// IDs rather than owned child nodes also makes tree destruction nonrecursive.
+    nodes: Vec<CstNode>,
+    /// A valid node ID whose kind is `Root` and whose span is the whole source.
+    root: CstId,
+    /// Ordered by primary start byte, with lexical errors first on ties and
+    /// grouping errors at a shared position kept in recovery order.
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl Cst {
+    /// Returns the root node's ID, including for an empty source.
+    pub fn root(&self) -> CstId {
+        self.root
+    }
+
+    /// Returns the original source and the token/node span table.
+    pub fn source(&self) -> &Source {
+        &self.source
+    }
+
+    /// Returns all original tokens in source order. This is the flat lexical
+    /// stream; use [`Self::leaves`] to select tokens by subtree.
+    pub fn tokens(&self) -> &[Token] {
+        &self.tokens
+    }
+
+    /// Returns the original token's ID at `index`, or `None` past the token list.
+    /// Node entries in the span table do not extend this token index range.
+    pub fn token_id(&self, index: usize) -> Option<CstId> {
+        self.tokens.get(index)?;
+        self.source.id(index)
+    }
+
+    /// Returns the token for an ID, or `None` for node or out-of-range IDs.
+    /// Supply an ID from this tree; foreign IDs with valid indices are not detected.
+    pub fn token(&self, id: CstId) -> Option<&Token> {
+        self.tokens.get(id.index())
+    }
+
+    /// Returns the node for an ID, or `None` for token or out-of-range IDs.
+    /// Supply an ID from this tree; foreign IDs with valid indices are not detected.
+    pub fn node(&self, id: CstId) -> Option<&CstNode> {
+        let index = id.index().checked_sub(self.tokens.len())?;
+        self.nodes.get(index)
+    }
+
+    /// Iterates over the token IDs beneath `id`, in source order.
+    ///
+    /// Pass [`Self::root`] for the whole tree, a group ID for that subtree, or a
+    /// token ID to yield just that token. Includes real delimiters, trivia, and
+    /// invalid input; missing closers add no leaves. An empty root yields nothing.
+    /// Concatenating the leaves' source slices reconstructs the starting ID's text.
+    /// Unlike [`Self::tokens`], this follows the tree and can select a subtree.
+    ///
+    /// Traversal is lazy and nonrecursive, with auxiliary memory proportional to
+    /// nesting depth. Returns `None` for out-of-range IDs. Supply an ID from this
+    /// tree; foreign IDs with valid indices are not detected.
+    ///
+    /// ```
+    /// use phay_syntax::{group, lex};
+    ///
+    /// let tree = group(lex(" (a [b]) tail"));
+    /// let parens = tree.node(tree.root()).unwrap().children()[1];
+    /// let text: String = tree.leaves(parens).unwrap()
+    ///     .map(|id| tree.source().slice(id).unwrap())
+    ///     .collect();
+    /// assert_eq!(text, "(a [b])");
+    /// assert_eq!(tree.leaves(tree.root()).unwrap().count(), tree.tokens().len());
+    /// ```
+    pub fn leaves(&self, id: CstId) -> Option<Leaves<'_>> {
+        Leaves::new(self, id)
+    }
+
+    /// Returns lexical and grouping errors ordered by primary span start byte.
+    ///
+    /// At the same position, lexical errors precede grouping errors. Relative
+    /// lexical order is unchanged; grouping errors retain recovery order,
+    /// innermost first when several groups finish together. Related opening
+    /// spans do not affect ordering, and no diagnostics are deduplicated.
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+}
+
+impl fmt::Debug for Cst {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Cst")
+            .field("root", &self.root)
+            .field("token_count", &self.tokens.len())
+            .field("node_count", &self.nodes.len())
+            .field("diagnostic_count", &self.diagnostics.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cst, CstKind, CstNode};
+    use crate::diagnostic::{Diagnostic, DiagnosticKind};
+    use crate::lex;
+    use crate::source::{Source, Span};
+    use crate::token::{Delimiter, Token};
+
+    /// Assembles a root-only fixture without classifying or matching delimiters.
+    fn flat_tree(text: &str) -> Cst {
+        let lexed = lex(text);
+        let children = (0..lexed.tokens().len())
+            .map(|index| lexed.token_id(index).unwrap())
+            .collect();
+        let (mut source, tokens, diagnostics) = lexed.into_parts();
+        let root = source
+            .alloc_span(Span {
+                start: 0,
+                end: text.len(),
+            })
+            .unwrap();
+        Cst {
+            source,
+            tokens,
+            nodes: vec![CstNode {
+                kind: CstKind::Root,
+                children,
+                closing: None,
+            }],
+            root,
+            diagnostics,
+        }
+    }
+
+    /// Assembles a known complete group with trivia outside it; not a grouper.
+    fn complete_group_tree() -> Cst {
+        let lexed = lex(" (x) ");
+        let ids: Vec<_> = (0..lexed.tokens().len())
+            .map(|index| lexed.token_id(index).unwrap())
+            .collect();
+        let (mut source, tokens, diagnostics) = lexed.into_parts();
+        let group = source.alloc_span(Span { start: 1, end: 4 }).unwrap();
+        let root = source.alloc_span(Span { start: 0, end: 5 }).unwrap();
+        Cst {
+            source,
+            tokens,
+            nodes: vec![
+                CstNode {
+                    kind: CstKind::Group(Delimiter::Parenthesis),
+                    children: vec![ids[1], ids[2], ids[3]],
+                    closing: Some(ids[3]),
+                },
+                CstNode {
+                    kind: CstKind::Root,
+                    children: vec![ids[0], group, ids[4]],
+                    closing: None,
+                },
+            ],
+            root,
+            diagnostics,
+        }
+    }
+
+    #[test]
+    fn empty_source_has_a_root_but_no_source_or_eof_tokens() {
+        let tree = flat_tree("");
+        let root = tree.root();
+        let node = tree.node(root).unwrap();
+        assert_eq!(root.index(), 0);
+        assert_eq!(node.kind(), CstKind::Root);
+        assert!(node.children().is_empty());
+        assert_eq!(node.opening_delimiter(), None);
+        assert_eq!(node.closing_delimiter(), None);
+        assert!(tree.tokens().is_empty());
+        assert_eq!(tree.token_id(0), None);
+        assert_eq!(tree.token(root), None);
+        assert_eq!(tree.source().span_count(), 1);
+        assert_eq!(tree.source().span(root), Some(Span { start: 0, end: 0 }));
+        assert_eq!(tree.source().slice(root), Some(""));
+    }
+
+    #[test]
+    fn complete_group_keeps_delimiter_leaves_and_surrounding_trivia_in_order() {
+        let tree = complete_group_tree();
+        let root = tree.node(tree.root()).unwrap();
+        assert_eq!(root.kind(), CstKind::Root);
+        assert_eq!(root.opening_delimiter(), None);
+        assert_eq!(root.closing_delimiter(), None);
+        assert_eq!(root.children().len(), 3);
+        assert_eq!(
+            tree.token(root.children()[0]),
+            Some(&Token::Trivia(" ".into()))
+        );
+        assert_eq!(
+            tree.token(root.children()[2]),
+            Some(&Token::Trivia(" ".into()))
+        );
+
+        let group_id = root.children()[1];
+        let group = tree.node(group_id).unwrap();
+        assert_eq!(group.kind(), CstKind::Group(Delimiter::Parenthesis));
+        let expected: Vec<_> = (1..=3).map(|index| tree.token_id(index).unwrap()).collect();
+        assert_eq!(group.children(), expected);
+        assert_eq!(group.opening_delimiter(), Some(expected[0]));
+        assert_eq!(group.closing_delimiter(), Some(expected[2]));
+        assert_eq!(tree.token(expected[0]), Some(&Token::OpenParen));
+        assert_eq!(tree.token(expected[2]), Some(&Token::CloseParen));
+        assert_eq!(
+            tree.source().span(group_id),
+            Some(Span { start: 1, end: 4 })
+        );
+        assert_eq!(tree.source().slice(group_id), Some("(x)"));
+        assert_eq!(tree.source().slice(tree.root()), Some(" (x) "));
+    }
+
+    #[test]
+    fn token_and_node_id_ranges_are_disjoint_and_out_of_range_lookups_are_safe() {
+        let tree = complete_group_tree();
+        for index in 0..tree.tokens().len() {
+            let id = tree.token_id(index).unwrap();
+            assert_eq!(id.index(), index);
+            assert_eq!(tree.token(id), Some(&tree.tokens()[index]));
+            assert!(tree.node(id).is_none());
+        }
+        let group = tree.node(tree.root()).unwrap().children()[1];
+        assert_eq!(group.index(), tree.tokens().len());
+        assert_eq!(tree.root().index(), tree.tokens().len() + 1);
+        assert_eq!(tree.token(group), None);
+        assert_eq!(tree.token(tree.root()), None);
+        assert_eq!(tree.token_id(tree.tokens().len()), None);
+        assert_eq!(tree.token_id(usize::MAX), None);
+
+        // Manufacture only an out-of-range index, not an ownership-check fixture:
+        // foreign IDs with in-range indices are deliberately not detected.
+        let mut other = Source::new("");
+        for _ in 0..=tree.source().span_count() {
+            other.alloc_span(Span { start: 0, end: 0 }).unwrap();
+        }
+        let out_of_range = other.id(tree.source().span_count()).unwrap();
+        assert_eq!(tree.token(out_of_range), None);
+        assert!(tree.node(out_of_range).is_none());
+        assert_eq!(tree.source().span(out_of_range), None);
+    }
+
+    #[test]
+    fn original_tokens_diagnostics_and_token_spans_survive_node_allocation() {
+        let tree = flat_tree("@name");
+        assert_eq!(tree.source().text(), "@name");
+        assert_eq!(
+            tree.tokens(),
+            &[Token::Invalid("@".into()), Token::Identifier("name".into())],
+        );
+        let invalid = tree.token_id(0).unwrap();
+        let name = tree.token_id(1).unwrap();
+        assert_eq!(tree.source().span(invalid), Some(Span { start: 0, end: 1 }));
+        assert_eq!(tree.source().span(name), Some(Span { start: 1, end: 5 }));
+        assert_eq!(tree.source().slice(name), Some("name"));
+        assert_eq!(tree.source().span_count(), 3);
+        assert_eq!(
+            tree.diagnostics(),
+            &[Diagnostic {
+                kind: DiagnosticKind::UnrecognizedCharacter { character: '@' },
+                span: Span { start: 0, end: 1 },
+            }],
+        );
+    }
+
+    #[test]
+    fn incomplete_group_metadata_adds_no_synthetic_source_token() {
+        let lexed = lex("(x");
+        let opening = lexed.token_id(0).unwrap();
+        let name = lexed.token_id(1).unwrap();
+        let (mut source, tokens, mut diagnostics) = lexed.into_parts();
+        let group = source.alloc_span(Span { start: 0, end: 2 }).unwrap();
+        let root = source.alloc_span(Span { start: 0, end: 2 }).unwrap();
+        diagnostics.push(Diagnostic {
+            kind: DiagnosticKind::MissingClosingDelimiter {
+                delimiter: Delimiter::Parenthesis,
+                opening: Span { start: 0, end: 1 },
+            },
+            span: Span { start: 2, end: 2 },
+        });
+        let tree = Cst {
+            source,
+            tokens,
+            nodes: vec![
+                CstNode {
+                    kind: CstKind::Group(Delimiter::Parenthesis),
+                    children: vec![opening, name],
+                    closing: None,
+                },
+                CstNode {
+                    kind: CstKind::Root,
+                    children: vec![group],
+                    closing: None,
+                },
+            ],
+            root,
+            diagnostics,
+        };
+        let node = tree.node(group).unwrap();
+        assert_eq!(node.kind(), CstKind::Group(Delimiter::Parenthesis));
+        assert_eq!(node.opening_delimiter(), Some(opening));
+        assert_eq!(node.closing_delimiter(), None);
+        assert_eq!(node.children(), [opening, name]);
+        assert_eq!(tree.tokens().len(), 2);
+        assert_eq!(tree.source().span_count(), 4);
+        assert_eq!(tree.source().slice(group), Some("(x"));
+        assert_eq!(tree.diagnostics().len(), 1);
+        assert_eq!(tree.diagnostics()[0].span, Span { start: 2, end: 2 });
+    }
+
+    #[test]
+    fn nested_nodes_are_arena_references_not_recursively_owned_children() {
+        let lexed = lex("([])");
+        let ids: Vec<_> = (0..lexed.tokens().len())
+            .map(|index| lexed.token_id(index).unwrap())
+            .collect();
+        let (mut source, tokens, diagnostics) = lexed.into_parts();
+        let inner = source.alloc_span(Span { start: 1, end: 3 }).unwrap();
+        let outer = source.alloc_span(Span { start: 0, end: 4 }).unwrap();
+        let root = source.alloc_span(Span { start: 0, end: 4 }).unwrap();
+        let tree = Cst {
+            source,
+            tokens,
+            nodes: vec![
+                CstNode {
+                    kind: CstKind::Group(Delimiter::Bracket),
+                    children: vec![ids[1], ids[2]],
+                    closing: Some(ids[2]),
+                },
+                CstNode {
+                    kind: CstKind::Group(Delimiter::Parenthesis),
+                    children: vec![ids[0], inner, ids[3]],
+                    closing: Some(ids[3]),
+                },
+                CstNode {
+                    kind: CstKind::Root,
+                    children: vec![outer],
+                    closing: None,
+                },
+            ],
+            root,
+            diagnostics,
+        };
+        assert_eq!(tree.node(root).unwrap().children(), [outer]);
+        assert_eq!(
+            tree.node(outer).unwrap().children(),
+            [ids[0], inner, ids[3]]
+        );
+        assert_eq!(tree.node(inner).unwrap().children(), [ids[1], ids[2]]);
+        assert_eq!(tree.source().slice(inner), Some("[]"));
+        assert_eq!(tree.source().slice(outer), Some("([])"));
+        assert_eq!(tree.source().span_count(), 7);
+    }
+
+    #[test]
+    fn token_and_root_spans_share_the_original_utf8_byte_coordinates() {
+        let tree = flat_tree("\"é\"");
+        let token = tree.token_id(0).unwrap();
+        assert_ne!(token, tree.root());
+        assert_eq!(tree.source().span(token), Some(Span { start: 0, end: 4 }));
+        assert_eq!(tree.source().span(tree.root()), tree.source().span(token));
+        assert_eq!(tree.source().slice(tree.root()), Some("\"é\""));
+        assert_eq!(
+            tree.token(token),
+            Some(&Token::StringLiteral("\"é\"".into()))
+        );
+    }
+
+    #[test]
+    fn debug_output_summarizes_the_tree_and_keeps_node_children_id_based() {
+        let tree = complete_group_tree();
+        let summary = format!("{tree:?}");
+        assert!(summary.contains("root: CstId("));
+        assert!(summary.contains("token_count: 5"));
+        assert!(summary.contains("node_count: 2"));
+        assert!(!summary.contains(" (x) "));
+        assert!(!summary.contains("Span"));
+        let group = tree.node(tree.root()).unwrap().children()[1];
+        let node = format!("{:?}", tree.node(group).unwrap());
+        assert!(node.contains("Group(Parenthesis)"));
+        assert!(node.contains("CstId("));
+        assert!(!node.contains("Span"));
+        assert!(!node.contains("Identifier"));
+    }
+}

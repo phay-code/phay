@@ -1,13 +1,20 @@
 # Implementation notes
 
-Unfinished work, current limitations, and performance investigations for
-`phay-typing`. The implemented architecture, design rationale, and paper
-correspondence belong in [DETAILS.md](crates/phay-typing/DETAILS.md);
+Unfinished work, current limitations, and performance investigations for phay.
+Architecture and design rationale belong in each crate's `DETAILS.md`,
+including [phay-typing's paper correspondence](crates/phay-typing/DETAILS.md);
 API contracts and local correctness arguments belong in Rustdoc.
 Keep this note focused on work still worth pursuing, not completed changes,
 test inventories, or historical benchmark logs.
 
-## Planned work
+## Syntax front end
+
+Diagnostics in `phay-syntax` provide structured syntax errors and short messages,
+but no source excerpts, line/column conversion, or terminal/editor rendering.
+Recursive descent grammar parsing, starting with type definitions, remains planned.
+See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
+
+## Planned typing work
 
 1. Add row polymorphism later. Consider Castagna and Peyrot's *Polymorphic
    Records for Dynamic Languages* (2025), Laurent et al.'s *Revisiting Row

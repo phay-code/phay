@@ -11,9 +11,11 @@ Geometry and CAD motivate the project, including a long-term goal of a
 boundary representation (BREP) kernel, but the language is intended for
 general-purpose use.
 
-Current work focuses on [phay-typing](crates/phay-typing/README.md), the generic
-type-system library. See the [implementation notes](IMPLEMENTATION.md)
-for planned work and open investigations.
+The workspace contains [phay-typing](crates/phay-typing/README.md), the generic
+type-system library, and [phay-syntax](crates/phay-syntax/README.md), the language's
+lossless tokenizer and delimiter grouper with source locations, diagnostics, and
+error recovery. Grammar parsing is not implemented. See the
+[implementation notes](IMPLEMENTATION.md) for planned work and open investigations.
 
 ## License
 
