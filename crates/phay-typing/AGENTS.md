@@ -13,6 +13,8 @@ does not define phay's language-level types or expression-typing rules.
   extensions or optimizations; do not duplicate the roadmap here.
 - Rustdoc: API contracts and local implementation invariants. Keep these beside
   the code, following [DOC-GUIDELINES.md](../../DOC-GUIDELINES.md).
+- [TEST-CFG-POLICY.md](TEST-CFG-POLICY.md): reviewed test-dependent source
+  exceptions and the automatic allowlist check.
 
 ## Module map
 
@@ -28,6 +30,7 @@ does not define phay's language-level types or expression-typing rules.
 | `src/tally.rs` | Public solution enumeration and explicit solution postprocessing. |
 | `src/simplify.rs` | Optional semantic simplification in the existing representation. |
 | `src/testing.rs` | Shared test configurations, fixtures, and assertions. |
+| `src/test_cfg_policy/` | Test-only source-policy checker, approved conditional fragments, and checker fixture tests. |
 | `tests/public_api.rs` | Consumer-side integration target; behavioral groups in `tests/cases/`, helpers in `tests/support/`, API coverage matrix in `tests/README.md`. |
 | `fuzz/` | Standalone libFuzzer workspace reusing the consumer harness; retained seeds replay in ordinary tests. |
 
@@ -70,6 +73,9 @@ does not define phay's language-level types or expression-typing rules.
   helpers, or test-only public hooks. Their configurations and syntax belong in
   `tests/support/`; retain inline unit tests for implementation invariants. See
   `tests/README.md` for current versus planned conformance coverage.
+- Review additions or changes to test-dependent production source against
+  `TEST-CFG-POLICY.md`. Update the explicit allowlist only after review, never
+  by automatically accepting the current source. Keep checker rejection tests.
 
 ## Verification
 

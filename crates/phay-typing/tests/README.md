@@ -253,6 +253,11 @@ prerequisite for arrow contract/law coverage.
 
 ## Failure handling and boundaries
 
+The library's unit-test suite also checks its reviewed test-dependent source
+against an explicit allowlist. See [the source policy](../TEST-CFG-POLICY.md) for
+scope, exceptions, and review requirements. This does not replace consumer-side
+tests of the library compiled without `cfg(test)`.
+
 Use proptest's failure persistence, not just successful random runs. Each property
 group saves to its own `tests/proptest-regressions/<group>.txt`; Cargo runs the
 target with the package as its working directory. `PROPTEST_CASES` and

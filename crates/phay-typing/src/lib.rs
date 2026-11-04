@@ -53,3 +53,6 @@ pub mod types;
 
 #[cfg(test)]
 mod testing;
+
+#[cfg(test)]
+mod test_cfg_policy;
