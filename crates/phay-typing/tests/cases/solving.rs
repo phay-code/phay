@@ -299,6 +299,38 @@ fn shared_arrow_difference_solution_preserves_protected_parameter() {
     assert_instances(&mut ctx, &inputs, &solution, [replacement, empty]);
 }
 
+#[test]
+fn product_difference_family_instances_remain_checkable() {
+    // Seed 14872950115057103465: sampling the returned recursive family with
+    // replacement_a used to expand reference arguments during subtype checking.
+    let (mut ctx, _) = context::<Basic>();
+    let alpha = Variable::Free(0);
+    let beta = Variable::Free(1);
+    let a = ctx.var(alpha.clone());
+    let b = ctx.var(beta.clone());
+    let p = ctx.var(Variable::Bound(129));
+    let q = ctx.var(Variable::Bound(132));
+    let replacement_a = ctx.product(&p, &q);
+    let basic = ctx.basic(Basic::from_bits(10));
+    let replacement_b = ctx.product(&basic, &ctx.top());
+    let union = ctx.union(&a, &b);
+    let excluded = ctx.product(&ctx.top(), &b);
+    let original = ctx.diff(&union, &excluded);
+    let mut witness = Sigma::new();
+    witness.bind(alpha, replacement_a);
+    witness.bind(beta, replacement_b);
+    let target = ctx.substitute(&witness, &original);
+    let inputs = [c(original, target), c(target, original)];
+    assert_satisfies(&mut ctx, &inputs, &witness);
+    let solution = first(
+        &mut ctx,
+        &inputs,
+        &[Variable::Bound(129), Variable::Bound(132)],
+    );
+    assert_satisfies(&mut ctx, &inputs, solution.substitution());
+    assert_instances(&mut ctx, &inputs, &solution, [replacement_a, replacement_b]);
+}
+
 proptest! {
     #![proptest_config(config("tests/proptest-regressions/solving.txt"))]
 

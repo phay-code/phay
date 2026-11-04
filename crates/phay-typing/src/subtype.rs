@@ -278,7 +278,7 @@ pub(crate) struct Query<T: TypeConfig> {
     /// Absolute depth cutoff for this pass, checked before entering an obligation.
     /// Siblings inherit the same limit rather than consuming a shared depth budget.
     exploration_limit: usize,
-    /// Allowance for each independent recursive emptiness check or ancestor match,
+    /// Allowance for each independent emptiness check or ancestor match,
     /// not a pass-wide counter.
     /// Pending attempts are restarted with larger allowances in later passes.
     matching_steps: usize,
@@ -851,6 +851,9 @@ impl<T: TypeConfig> TypeContext<T> {
     /// Try ancestors against the original signed conjunction before Steps 4/5
     /// change variables. Otherwise install that clause for its own expansion,
     /// then pop it after Step 6 on every normal outcome, including Pending.
+    /// With constructor exclusions, first try a bounded independent emptiness
+    /// proof of the complete clause. Speculative positive-component checks can
+    /// expand recursive variable arguments before exclusions make them empty.
     /// Never retain descendant emptiness as unconditional or let a Pending path
     /// hide a later refuted path. `root` belongs to this context's product arena.
     fn products_are_empty(&mut self, q: &mut Query<T>, root: Bdd) -> Decision {
@@ -859,6 +862,17 @@ impl<T: TypeConfig> TypeContext<T> {
         while let Some(path) = self.products.next_path(&mut paths) {
             let clause = Self::product_clause(path);
             let ty = self.product_clause_type(&clause);
+            // Keep the exclusions in this independent question. Asking only
+            // whether a positive component is empty can be much harder, and its
+            // failure does not prevent the full signed clause from being empty.
+            let precheck = !clause.negative_constructors.is_empty();
+            #[cfg(test)]
+            let precheck = precheck && q.use_memo;
+            if precheck
+                && poll_subtype(self, &ty, &self.bottom(), q.matching_steps) == Poll::Ready(true)
+            {
+                continue;
+            }
             if q.assumes_product_empty(self, &ty) {
                 continue;
             }
@@ -1598,6 +1612,65 @@ mod tests {
     };
     use crate::types::TypeVar;
     use proptest::prelude::*;
+
+    #[test]
+    fn product_exclusions_prevent_speculative_recursive_argument_expansion() {
+        // Reduced from public witness seed 14872950115057103465. With B = Int x
+        // top and X(S) = top x S, R(t) = B & ((t & X(R(t))) |
+        // (~X(B) & t & ~X(R(t)))). R(t) <= B independently of t, so
+        // P & X(R(P)) & ~X(B) is empty. Testing the positive components before
+        // applying ~X(B) instead expands R's argument variables through Step 4/5.
+        let mut ctx = Ctx::new_test();
+        let parameter = Var::Bound(0);
+        let t = ctx.var(parameter.clone());
+        let int = ctx.basic(Basic::Int);
+        let basic_pair = ctx.product(&int, &ctx.top());
+        let id = ctx.new_def_id();
+        let recursive = ctx.reference(id.clone(), vec![t]);
+        let recursive_tail = ctx.product(&ctx.top(), &recursive);
+        let basic_tail = ctx.product(&ctx.top(), &basic_pair);
+        let inside = ctx.intersect(&t, &recursive_tail);
+        let outside = ctx.diff(&t, &basic_tail);
+        let outside = ctx.diff(&outside, &recursive_tail);
+        let alternatives = ctx.union(&inside, &outside);
+        let body = ctx.intersect(&basic_pair, &alternatives);
+        ctx.define(id.clone(), vec![parameter], body);
+        let p = ctx.var(Var::Bound(129));
+        let q = ctx.var(Var::Bound(132));
+        let pair = ctx.product(&p, &q);
+        let instance = ctx.reference(id.clone(), vec![pair]);
+        let tail = ctx.product(&ctx.top(), &instance);
+        let positive = ctx.intersect(&pair, &tail);
+        let clause = ctx.diff(&positive, &basic_tail);
+
+        let mut pending = Query::new();
+        pending.exploration_limit = 1;
+        pending.matching_steps = 0;
+        assert_eq!(ctx.empty_at_depth(&mut pending, &clause), Decision::Pending);
+        assert_eq!(pending.depth, 0);
+        assert!(pending.products.is_empty());
+
+        let mut query = Query::new();
+        query.exploration_limit = 1;
+        query.matching_steps = 128;
+        let before = crate::testing::type_node_count(&ctx);
+        assert_eq!(ctx.empty_at_depth(&mut query, &clause), Decision::Proven);
+        assert!(crate::testing::type_node_count(&ctx) - before <= 512);
+        assert_eq!(query.depth_cutoffs, 0);
+        assert_eq!(query.depth, 0);
+        assert!(query.products.is_empty());
+
+        // A different exclusion does not cover the recursive tail. Failure of
+        // the independent proof must leave ordinary decomposition available.
+        let str_ = ctx.basic(Basic::Str);
+        let other = ctx.product(&str_, &ctx.top());
+        let other_tail = ctx.product(&ctx.top(), &other);
+        let instance = ctx.reference(id, vec![basic_pair]);
+        let tail = ctx.product(&ctx.top(), &instance);
+        let positive = ctx.intersect(&basic_pair, &tail);
+        let nonempty = ctx.diff(&positive, &other_tail);
+        assert!(!ctx.is_subtype(&nonempty, &ctx.bottom()));
+    }
 
     #[test]
     fn recursive_product_cleanup_has_bounded_work() {
@@ -3459,13 +3532,15 @@ mod tests {
         assert!(query.arrows.is_empty());
         let positive = ctx.intersect(&first, &right);
         let ancestor = ctx.diff(&positive, &second);
-        // The expensive failed match is retained under the original handles,
-        // not either of its freshly renamed ancestor instances.
-        assert_eq!(query.containment.get(&(both_s, ancestor)), Some(&false));
+        // The independent clause precheck can settle the inequality without
+        // reaching this failed ancestor match. Exercise it directly to verify
+        // that caching still uses original handles, not freshened instances.
         query
             .products
             .push(assumption(&mut ctx, ClauseKind::Product, ancestor, 0));
         query.depth = 1;
+        assert!(!query.assumes_product_empty(&mut ctx, &both_s));
+        assert_eq!(query.containment.get(&(both_s, ancestor)), Some(&false));
         let before = node_counts(&ctx);
         assert!(!query.assumes_product_empty(&mut ctx, &both_s));
         assert_eq!(node_counts(&ctx), before);

@@ -180,13 +180,15 @@ otherwise matching could justify itself circularly.
 The normalizer isolates variables before installing constructor-only assumptions;
 it does not reuse the checker's signed clauses or proofs.
 
-After unfolding references, the checker also tries a bounded emptiness proof
-through this independent core with every variable protected and no outer
-assumptions. Success discharges the obligation directly; failure or suspension
-leaves ordinary decomposition and guarded ancestor matching available. This can
-avoid variable elimination that expands recursive arguments and makes subsequent
-matching much harder than the original query. Finite inputs without references
-continue directly to the decomposition above.
+The checker also tries bounded emptiness proofs through this independent core
+after unfolding references and before decomposing product clauses containing
+exclusions. These checks protect every variable and use no outer assumptions.
+Success discharges the obligation directly; failure or suspension leaves ordinary
+decomposition and guarded ancestor matching available. Checking a complete product
+clause keeps its exclusions available: testing only its positive components can
+expand recursive arguments unnecessarily before an exclusion makes the clause
+empty. The same expansion can make ancestor matching much harder than the original
+query.
 
 ### Fair exploration
 
