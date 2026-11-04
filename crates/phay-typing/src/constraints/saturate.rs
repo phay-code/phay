@@ -266,6 +266,36 @@ mod tests {
     }
 
     #[test]
+    fn shared_arrow_difference_has_bounded_saturation() {
+        // Seed 16685874169019072554: the known arrow-only source must expose
+        // the target conjunction alpha & ~(alpha -> beta) before isolation.
+        let mut ctx = Ctx::new_test();
+        let alpha = ctx.var(Var::Free(3));
+        let beta = ctx.var(Var::Free(0));
+        let parameter = Var::Bound(128);
+        let p = ctx.var(parameter.clone());
+        let int = ctx.basic(Basic::Int);
+        let str_ = ctx.basic(Basic::Str);
+        let empty = ctx.intersect(&int, &str_);
+        let arrow = ctx.arrow(&alpha, &beta);
+        let original = ctx.diff(&alpha, &arrow);
+        let mut witness = Substitution::new();
+        witness.bind(Var::Free(3), ctx.arrow(&p, &empty));
+        witness.bind(Var::Free(0), ctx.bottom());
+        let target = ctx.substitute(&witness, &original);
+        let inputs = [c(original, target), c(target, original)];
+        let registry = VariableRegistry::from_constraints(&ctx, &inputs, &[parameter]);
+        let mut cursor = Saturator::from_constraints(&inputs, &registry);
+        let before = crate::testing::type_node_count(&ctx);
+        let mut fuel = 512;
+        let Poll::Ready(Some(result)) = cursor.poll_next(&mut ctx, &mut fuel) else {
+            panic!("shared arrow difference exceeded its continuation budget");
+        };
+        assert!(crate::testing::type_node_count(&ctx) - before <= 1_024);
+        assert!(is_saturated(&mut ctx, &registry, &result));
+    }
+
+    #[test]
     fn record_union_witness_has_bounded_saturation() {
         use crate::types::{FieldType, RecordOpenness};
         // The empty record arm is not structurally bottom. Repeated named-field

@@ -247,11 +247,14 @@ The main implementation choices beyond the paper are:
   Input inequalities whose subtype has no substitutable variables run first,
   exposing facts about known types early. This scheduling uses the registry
   built from the original input order; it never changes IDs or protection.
-- **Conjunctive targets.** If a pair, function, or record target is a single
-  conjunction with a positive constructor, normalization splits its requirements
-  before forming differences. Constructor requirements run before variable
-  literals, avoiding large self-dependent bounds when an outer variable also
-  occurs in components. Every requirement retains the kind restriction and uses
+- **Conjunctive targets.** Normalization ignores target kinds absent from the
+  source. If the remaining target is a single pair, function, or record
+  conjunction containing a constructor or its exclusion, normalization splits
+  its requirements before forming differences. For example, an arrow-only source
+  exposes the function requirements in `A & ~(A -> B)`, even though `A` can also
+  contain other kinds. Constructor requirements run before variable literals,
+  avoiding large self-dependent bounds when an outer variable also occurs in
+  components. Every requirement retains the relevant kind restriction and uses
   the original shared registry and substitution. Recognition inspects at most
   two BDD paths; it does not expand a union into all its alternatives.
 - **Named recursive groups.** Instead of the paper's nested recursive binders

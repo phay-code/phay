@@ -266,6 +266,39 @@ fn recursive_arrow_solution_satisfies_both_constraints() {
     assert_satisfies(&mut ctx, &inputs, solution.substitution());
 }
 
+#[test]
+fn shared_arrow_difference_solution_preserves_protected_parameter() {
+    let (mut ctx, counts) = context::<Basic>();
+    let alpha = Variable::Free(3);
+    let beta = Variable::Free(0);
+    let parameter = Variable::Bound(128);
+    let a = ctx.var(alpha.clone());
+    let b = ctx.var(beta.clone());
+    let p = ctx.var(parameter.clone());
+    let arrow = ctx.arrow(&a, &b);
+    let original = ctx.diff(&a, &arrow);
+    // Keep the empty basic atom used by the generated case; do not simplify it.
+    let empty = ctx.basic(Basic::from_bits(0));
+    let replacement = ctx.arrow(&p, &empty);
+    let mut witness = Sigma::new();
+    witness.bind(alpha.clone(), replacement);
+    witness.bind(beta.clone(), ctx.bottom());
+    let target = ctx.substitute(&witness, &original);
+    let inputs = [c(original, target), c(target, original)];
+    assert_satisfies(&mut ctx, &inputs, &witness);
+    let protected = [parameter.clone()];
+    let solution = first(&mut ctx, &inputs, &protected);
+    assert_metadata(
+        &mut ctx,
+        &counts,
+        &solution,
+        &[alpha, beta, parameter],
+        &protected,
+    );
+    assert_satisfies(&mut ctx, &inputs, solution.substitution());
+    assert_instances(&mut ctx, &inputs, &solution, [replacement, empty]);
+}
+
 proptest! {
     #![proptest_config(config("tests/proptest-regressions/solving.txt"))]
 

@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 43caeccda2cf1fbbc654dc146f0dde548df1b0d584b3d08265efdf58b462ab84 # shrinks to a = Record { fields: [Field { label: Label(0), value: Variable(Free(0)), allows_absence: false }, Field { label: Label(2), value: Variable(Free(0)), allows_absence: false }, Field { label: Label(3), value: Variable(Free(0)), allows_absence: false }], open: false }, b = Record { fields: [Field { label: Label(2), value: Basic(Basic(0)), allows_absence: false }, Field { label: Label(3), value: Variable(Free(1)), allows_absence: false }], open: false }, replacements = [Product(Basic(Basic(1)), Basic(Basic(1))), Top]
+cc 74bd1d41c94cd0e47e9cce0d2a5fecd145e12e0cfeaf40f0aa9efaef6d2159d5 # shrinks to a = Variable(Free(3)), b = Arrow(Variable(Free(3)), Variable(Free(0))), replacements = [Arrow(Variable(Free(0)), Basic(Basic(0))), Bottom]

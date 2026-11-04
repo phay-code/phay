@@ -1,8 +1,9 @@
 //! Decompose subtype constraints into alternative conjunctions of variable bounds.
 //!
-//! This is constraint normalization, not BDD normalization. A structured target
-//! that is one conjunction with a positive constructor is split into conjuncts,
-//! checking constructors before variable literals with the same query registry.
+//! This is constraint normalization, not BDD normalization. After ignoring target
+//! kinds absent from the source, a single-kind target conjunction containing a
+//! constructor of either polarity is split into conjuncts. Constructor requirements
+//! run before variable literals with the same query registry.
 //! Each resulting inequality becomes an emptiness obligation, whose kind fields
 //! and streamed BDD paths must all be empty. Constructor rules may offer
 //! alternative ways to achieve that. [`Normalizer`] explores one choice at a time;
@@ -806,8 +807,10 @@ impl<V: Clone + Eq> Normalizer<V> {
     }
 }
 
-/// Splits a single-kind target conjunction, preserving its kind restriction on
-/// every conjunct. Positive constructors run before exclusions and variables,
+/// Splits a target conjunction with one relevant structured kind, preserving that
+/// kind restriction on every conjunct. Ignore target fields whose source field
+/// is exactly bottom: they cannot affect the inequality under any substitution.
+/// Positive constructors run before exclusions and variables,
 /// avoiding self-dependent bounds from isolating a shared variable too early.
 /// The caller retains the registry built from the original unsplit constraints;
 /// this changes scheduling, not variable IDs, roles, or the shared substitution.
@@ -815,8 +818,23 @@ fn factor_structured_target<T: TypeConfig>(
     context: &mut TypeContext<T>,
     constraint: Constraint,
 ) -> Option<Vec<Constraint>> {
-    let target = constraint.supertype;
+    let mut target = constraint.supertype;
     let bottom = context.bottom();
+    // Missing source kinds remain absent under every substitution. Their target
+    // fields cannot affect this inequality, but can hide a conjunction in the
+    // one relevant kind (for example, alpha & ~(alpha -> beta)).
+    if constraint.subtype.basics == bottom.basics {
+        target.basics = bottom.basics;
+    }
+    if constraint.subtype.products == bottom.products {
+        target.products = bottom.products;
+    }
+    if constraint.subtype.arrows == bottom.arrows {
+        target.arrows = bottom.arrows;
+    }
+    if constraint.subtype.records == bottom.records {
+        target.records = bottom.records;
+    }
     if target.basics != bottom.basics {
         return None;
     }
@@ -855,7 +873,7 @@ fn factor_structured_target<T: TypeConfig>(
     )
 }
 
-/// Recognizes one conjunction with a positive constructor by inspecting at most
+/// Recognizes one conjunction with a constructor of either polarity using at most
 /// two paths. Multiple paths, lone literals, and constructor-free targets stay
 /// unsplit. Returned roots are single signed literals, so they cannot split again.
 /// Preserve encounter order within constructor polarity and the remaining literals.
@@ -867,7 +885,11 @@ fn constructor_conjuncts<A: Clone + Eq>(
     let mut paths = context.paths(root);
     let path = context.next_path(&mut paths)?;
     if path.positive.len() + path.negative.len() < 2
-        || !path.positive.iter().any(&is_constructor)
+        || !path
+            .positive
+            .iter()
+            .chain(path.negative.iter())
+            .any(&is_constructor)
         || context.next_path(&mut paths).is_some()
     {
         return None;
@@ -1120,6 +1142,49 @@ mod tests {
             assert!(factor_structured_target(&mut ctx, constraint(top, union)).is_none());
         }
         assert!(factor_structured_target(&mut ctx, constraint(top, top)).is_none());
+    }
+
+    #[test]
+    fn target_factoring_ignores_absent_source_kinds_and_splits_exclusions() {
+        use crate::types::{FieldType, RecordOpenness};
+        let mut ctx = Ctx::new_test();
+        let alpha = ctx.var(Var::Free(0));
+        let beta = ctx.var(Var::Bound(0));
+        let top = ctx.top();
+        let kinds = [
+            (ctx.product(&top, &top), ctx.product(&alpha, &beta)),
+            (ctx.arrow(&ctx.bottom(), &top), ctx.arrow(&alpha, &beta)),
+            (
+                ctx.record([], RecordOpenness::Open),
+                ctx.record([("x", FieldType::required(alpha))], RecordOpenness::Closed),
+            ),
+        ];
+        for (kind, excluded) in kinds {
+            let target = ctx.diff(&alpha, &excluded);
+            let source = ctx.intersect(&kind, &beta);
+            // Without a source restriction, the other target kinds still matter.
+            assert!(factor_structured_target(&mut ctx, constraint(top, target)).is_none());
+            let int = ctx.basic(Basic::Int);
+            let mixed_source = ctx.union(&source, &int);
+            assert!(factor_structured_target(&mut ctx, constraint(mixed_source, target)).is_none());
+
+            let requirements =
+                factor_structured_target(&mut ctx, constraint(source, target)).unwrap();
+            assert_eq!(requirements.len(), 2);
+            let exclusion = ctx.diff(&kind, &excluded);
+            assert!(ctx.is_equivalent(&requirements[0].supertype, &exclusion));
+            let mut combined = top;
+            for requirement in requirements {
+                assert_eq!(requirement.subtype, source);
+                assert!(factor_structured_target(&mut ctx, requirement).is_none());
+                combined = ctx.intersect(&combined, &requirement.supertype);
+            }
+            // The conjunction need not equal the full target outside the source
+            // kind. Only the source's violation set must remain equivalent.
+            let original_difference = ctx.diff(&source, &target);
+            let factored_difference = ctx.diff(&source, &combined);
+            assert!(ctx.is_equivalent(&original_difference, &factored_difference));
+        }
     }
 
     #[test]
