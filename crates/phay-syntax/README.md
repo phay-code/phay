@@ -7,8 +7,8 @@ the tree's leaves; groups contain those leaves and any nested groups.
 
 The representation is lossless: it preserves every source byte, including
 whitespace, comments, and malformed input. Errors are reported separately,
-without discarding tokens. Grammar parsing is not implemented, so a tree without
-errors does not establish that a program is valid.
+without discarding tokens. Grammar parsing has no public entry point yet, so a
+tree without errors does not establish that a program is valid.
 
 This crate does not resolve names, check types, or perform semantic validation.
 It is independent of `phay-typing` and uses no lexer/parser library.

@@ -1,8 +1,9 @@
 # phay-syntax
 
 The phay language's tokenizer and delimiter grouper. Grouping builds a lossless
-concrete syntax tree (CST), including malformed input. Internal parser helpers
-are implemented; grammar entry points and grammar nodes are not.
+concrete syntax tree (CST), including malformed input. Internal type-reference
+parsers record grammar structure without changing that tree. Public grammar entry
+points and grammar CST nodes are not implemented.
 
 ## Module map
 
@@ -20,6 +21,7 @@ module.
 | `src/diagnostic.rs` | Lexical/grouping diagnostic data and short messages. |
 | `src/lexer.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
 | `src/parser/mod.rs` | Private trivia-aware cursor, focused parse errors, and nonempty token-delimited lists. |
+| `src/parser/types.rs` | Mutually recursive type-reference grammar parsers and flat grammar-boundary events. |
 
 ## Maintenance boundaries
 
@@ -49,8 +51,15 @@ module.
   separators; propagate failures without implicit rollback or synchronization.
 - Keep parse errors focused on one expected token or item, highlighting a group
   opener or a zero-width boundary as appropriate. Grammar entry points own
-  reporting and recovery. Remove the staged dead-code expectation when they use
-  the helpers.
+  reporting and recovery. Remove the staged dead-code expectation when public
+  entry points use the parsers and helpers.
+- Keep type-reference segments flat and use a separate parser for each grammar
+  rule. Only generic arguments recurse back into type parsing; leave name
+  resolution and generic arity checks to later compiler stages.
+- Grammar events use raw cursor positions, not source IDs or token indices.
+  Successful output must be balanced and position-ordered. Preserve punctuation
+  and trivia through the original child ranges; discard partial output on failure
+  until recovery is implemented.
 - Keep source text and allocated spans immutable. IDs are source-local indices,
   not stable identities across reparses; foreign IDs are not detected.
 - Keep the first span-table entries aligned with the token vector. Node

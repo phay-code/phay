@@ -26,11 +26,11 @@ Spans are stored separately from tokens and tree nodes.
 
 Neither stage resolves names, checks types, or performs semantic validation.
 The crate is independent of `phay-typing`; a later compiler crate will consume
-both libraries. Internal parser helpers are available, but grammar entry points
-and grammar nodes are not implemented.
+both libraries. Internal parsers recognize type references, but no public grammar
+entry point or grammar CST nodes are implemented.
 
-Tokenization and grouping are hand-written and specific to phay, rather than
-provided by a configurable parsing library.
+Tokenization, grouping, and grammar parsing are hand-written and specific to
+phay, rather than provided by a configurable parsing library.
 
 ## Token vocabulary
 
@@ -226,4 +226,42 @@ Failures carry one expected token or item category and a source span. A group
 error highlights its opener; a scope boundary uses an empty insertion span.
 The helpers return errors without rollback, recovery, or changes to the CST's
 lexical/grouping diagnostics. Grammar entry points must supply reporting and
-recovery policies; the helpers alone do not parse language-level types.
+recovery policies.
+
+## Type-reference grammar
+
+The internal type parsers recognize these rules; they do not yet provide a public
+parsing operation:
+
+```text
+Type             = TypeRef
+TypeRef          = TypeSegment { "::" TypeSegment }
+TypeSegment      = Identifier [ GenericArguments ]
+GenericArguments = "<" Type { "," Type } ">"
+```
+
+For example, `module::Outer<A, B<C>>::Inner<D>` has three path segments, and each
+segment can supply its own generic arguments. Argument lists must be nonempty
+and cannot end with a comma. This grammar recognizes spelling and structure only;
+it does not resolve names or decide how many arguments a named type accepts.
+
+Each rule has a separate recursive-descent function in `parser/types.rs`. The
+type-reference parser loops over path segments rather than building a binary
+tree for `::`. Generic arguments call back into the type parser, so nested lists
+consume their own closing brackets. Parsers consume one prefix within a cursor's
+scope; checking for extra input belongs to an entry point. Seeing `::` or `<`
+commits to completing that construct, rather than accepting the prefix before it
+when the remaining construct is malformed.
+
+The parsers record start and finish events at raw cursor positions. These events
+describe nested grammar ranges without allocating source IDs or changing the
+delimiter tree. Ranges refer to the original children, so punctuation and trivia
+remain available for CST construction. A flat event vector also avoids recursive
+ownership of parser output. Grammar-node construction is separate from recognition;
+the existing CST still contains only roots and delimiter groups.
+
+Successful events are balanced and position-ordered. Leading trivia enters the
+range of the construct that consumes it, and trailing trivia stays with the
+cursor unless subsequent punctuation consumes it. On failure the parsers return
+one private error without rewinding input or completing events. Partial output
+must be discarded; diagnostic integration and recovery are unfinished work.

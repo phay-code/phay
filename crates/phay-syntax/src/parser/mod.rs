@@ -1,4 +1,4 @@
-//! Internal primitives for grammar parsing over a grouped CST.
+//! Internal grammar parsing over a grouped CST.
 //!
 //! A cursor reads one root or group's direct children, treating nested groups as
 //! single items. Lookahead ignores trivia; consumption records raw child positions
@@ -8,10 +8,16 @@
 //! Lists with grammar-controlled token delimiters, such as `<...>`, use
 //! `delimited_nonempty`. Fixed delimiter groups instead get their own cursor;
 //! their real opener and closer are outside that cursor's input range.
+//!
+//! The `types` module recognizes type references and records grammar boundaries
+//! as a flat event stream. Constructing grammar CST nodes and reporting or
+//! recovering from grammar errors belong to the entry-point integration.
 
 use crate::cst::{Cst, CstKind};
 use crate::source::{CstId, Span};
 use crate::token::Token;
+
+mod types;
 
 /// One expectation, rather than an accumulated list of possible tokens. Item
 /// labels name grammar categories, such as "type", not semantic constraints.

@@ -14,8 +14,8 @@
 //!
 //! [`diagnostic`] provides structured errors and short messages without terminal
 //! or editor rendering. Neither tokenization nor grouping establishes grammatical
-//! or semantic validity. Grammar parsing, name resolution, type checking, and
-//! semantic validation are not provided.
+//! or semantic validity. Grammar parsing is not exposed through a public entry
+//! point. Name resolution, type checking, and semantic validation are not provided.
 
 pub mod cst;
 pub mod diagnostic;
@@ -24,7 +24,7 @@ mod lexer;
     not(test),
     expect(
         dead_code,
-        reason = "Grammar entry points will use these staged parser helpers."
+        reason = "Public grammar entry points will use these internal parsers and helpers."
     )
 )]
 mod parser;

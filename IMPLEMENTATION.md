@@ -11,12 +11,16 @@ test inventories, or historical benchmark logs.
 
 Diagnostics in `phay-syntax` provide structured syntax errors and short messages,
 but no source excerpts, line/column conversion, or terminal/editor rendering.
-Add type-reference parsing before type definitions, using the internal parser
-helpers. Type references will contain flat `::`-separated segments, each with an
-optional nonempty list of comma-separated type arguments in angle brackets.
-Trailing commas are not accepted by the planned grammar.
-Integrate grammar error reporting, diagnostic ordering, and localized recovery
-at grammar entry points; the helpers currently return private parse errors only.
+Expose type-reference parsing through a public entry point before adding type
+definitions. Build grammar CST nodes from the internal parsers' boundary events,
+retaining original tokens, punctuation, trivia, and malformed input. Define how
+the entry point handles remaining significant input after a parsed type.
+
+Integrate grammar error reporting, diagnostic ordering, and localized recovery;
+the parsers currently return private errors and leave partial events on failure.
+Guard generic-argument nesting before exposing recursive descent to untrusted
+input: recognition currently uses call-stack space proportional to nesting.
+Add broader generated grammar and recovery verification with that integration.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 
 ## Planned typing work
