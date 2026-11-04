@@ -26,7 +26,8 @@ Spans are stored separately from tokens and tree nodes.
 
 Neither stage resolves names, checks types, or performs semantic validation.
 The crate is independent of `phay-typing`; a later compiler crate will consume
-both libraries. Grammar parsing is not implemented.
+both libraries. Internal parser helpers are available, but grammar entry points
+and grammar nodes are not implemented.
 
 Tokenization and grouping are hand-written and specific to phay, rather than
 provided by a configurable parsing library.
@@ -201,3 +202,28 @@ descendant references rely on the private tree invariants.
 Traversal neither clones tokens nor allocates source spans. Dropping a partially
 consumed iterator drops only its stack, without walking the remaining tree or
 recursively dropping nodes.
+
+## Parser helpers
+
+The private `parser` module reads an existing delimiter tree without changing it.
+Its cursor stays within a root or group interior and treats nested groups as
+single items. For example, the comma in `(A, B)` cannot accidentally become a
+separator in an enclosing angle-bracketed list. A complete group's closing token
+is outside its cursor; an incomplete group ends at the recovery boundary.
+
+Lookahead ignores trivia without moving the cursor. Consumption advances over
+preceding trivia and one significant child, while raw consumed and remaining
+child ranges retain every ID. This separates recognition from decisions about
+where grammar nodes should attach whitespace and comments.
+
+The nonempty list helper consumes grammar-controlled opening, separator, and
+closing tokens, calling an item parser between them. Nested item parsers consume
+their own closers. Empty lists and trailing separators are errors, and successful
+item callbacks must advance to prevent stalled loops. Fixed delimiter groups
+are entered with another cursor rather than parsed as token-delimited lists.
+
+Failures carry one expected token or item category and a source span. A group
+error highlights its opener; a scope boundary uses an empty insertion span.
+The helpers return errors without rollback, recovery, or changes to the CST's
+lexical/grouping diagnostics. Grammar entry points must supply reporting and
+recovery policies; the helpers alone do not parse language-level types.

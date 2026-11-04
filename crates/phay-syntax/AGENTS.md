@@ -1,8 +1,8 @@
 # phay-syntax
 
 The phay language's tokenizer and delimiter grouper. Grouping builds a lossless
-concrete syntax tree (CST), including malformed input. Grammar parsing is not
-implemented.
+concrete syntax tree (CST), including malformed input. Internal parser helpers
+are implemented; grammar entry points and grammar nodes are not.
 
 ## Module map
 
@@ -19,6 +19,7 @@ module.
 | `src/cst/leaves.rs` | Lazy, source-ordered token-ID traversal for roots, groups, and single tokens. |
 | `src/diagnostic.rs` | Lexical/grouping diagnostic data and short messages. |
 | `src/lexer.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
+| `src/parser/mod.rs` | Private trivia-aware cursor, focused parse errors, and nonempty token-delimited lists. |
 
 ## Maintenance boundaries
 
@@ -40,6 +41,16 @@ module.
   leave `<` and `>` out of automatic grouping.
 - Keep `Lexed` diagnostics lexical-only. Emit delimiter errors during grouping,
   not scanning.
+- Keep parser cursors within one root or group interior; nested groups are single
+  items, and their closers are not visible as tokens in the enclosing scope.
+- Preserve raw consumed and remaining child ranges when skipping trivia for
+  recognition. Cursor helpers must not mutate tokens, spans, or CST diagnostics.
+- List-item callbacks must advance on success. Reject empty lists and trailing
+  separators; propagate failures without implicit rollback or synchronization.
+- Keep parse errors focused on one expected token or item, highlighting a group
+  opener or a zero-width boundary as appropriate. Grammar entry points own
+  reporting and recovery. Remove the staged dead-code expectation when they use
+  the helpers.
 - Keep source text and allocated spans immutable. IDs are source-local indices,
   not stable identities across reparses; foreign IDs are not detected.
 - Keep the first span-table entries aligned with the token vector. Node

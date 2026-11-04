@@ -20,6 +20,14 @@
 pub mod cst;
 pub mod diagnostic;
 mod lexer;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Grammar entry points will use these staged parser helpers."
+    )
+)]
+mod parser;
 pub mod source;
 pub mod token;
 
