@@ -11,7 +11,10 @@ test inventories, or historical benchmark logs.
 
 Diagnostics in `phay-syntax` provide structured syntax errors and short messages,
 but no source excerpts, line/column conversion, or terminal/editor rendering.
-Recursive descent grammar parsing, starting with type definitions, remains planned.
+Add parser helpers, then type-reference parsing before type definitions. Type
+references will contain flat `::`-separated segments, each with an optional
+nonempty list of comma-separated type arguments in angle brackets. Trailing
+commas are not accepted by the planned grammar.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 
 ## Planned typing work

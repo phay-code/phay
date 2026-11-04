@@ -513,7 +513,7 @@ mod tests {
         let fragment = prop_oneof![
             4 => prop::sample::select(vec![
                 "type", "name", "0", "001.25", ".", "/", "//", "/*", "*/",
-                "!", "&", "|", ",", "(", ")", "{", "}", "[", "]", "=", "<", ">",
+                "!", "&", "|", ",", "(", ")", "{", "}", "[", "]", "=", "<", ">", ":", "::",
                 "\"", "\\", "\\q", "\\\"", "\\\\", "\"café\"", "é", "🦀", "@",
                 " ", "\t", "\r", "\n", "\r\n", "\0",
             ]).prop_map(str::to_owned),
@@ -695,6 +695,7 @@ mod tests {
     fn every_utf8_boundary_prefix_of_lexical_fixtures_is_lossless() {
         for text in [
             "type Name = (Int | [123, 001.050]) // café\r\n",
+            "foo<baz::qux<A, B>>::bar<corge>",
             r#""café 🦀 \" \\ \n \r \t \0 \q"type"#,
             "/* outer\n /* nested 🦀 */ é */type",
             "@é\"bad\\q\\\r\ntype Next = Int /* unclosed",
@@ -950,6 +951,155 @@ mod tests {
         let operators: String = OPERATORS.iter().map(|(spelling, _)| *spelling).collect();
         let expected: Vec<_> = OPERATORS.iter().map(|(_, token)| token.clone()).collect();
         assert_tokens(&operators, &expected);
+    }
+
+    #[test]
+    fn colon_runs_consume_pairs_and_report_only_unpaired_colons() {
+        for count in 0..=9 {
+            let text = ":".repeat(count);
+            let mut expected = vec![Token::ColonColon; count / 2];
+            let mut diagnostics = Vec::new();
+            if count % 2 != 0 {
+                expected.push(Token::Invalid(":".into()));
+                diagnostics.push(Diagnostic {
+                    kind: DiagnosticKind::UnrecognizedCharacter { character: ':' },
+                    span: Span {
+                        start: count - 1,
+                        end: count,
+                    },
+                });
+            }
+            assert_tokens(&text, &expected);
+            assert_diagnostics(&text, &diagnostics);
+        }
+    }
+
+    #[test]
+    fn type_reference_spellings_keep_qualification_and_nested_angles_as_tokens() {
+        assert_tokens(
+            "foo::bar",
+            &[
+                Token::Identifier("foo".into()),
+                Token::ColonColon,
+                Token::Identifier("bar".into()),
+            ],
+        );
+        let text = "foo<baz::qux<A, B>>::bar<corge>";
+        assert_tokens(
+            text,
+            &[
+                Token::Identifier("foo".into()),
+                Token::LessThan,
+                Token::Identifier("baz".into()),
+                Token::ColonColon,
+                Token::Identifier("qux".into()),
+                Token::LessThan,
+                Token::Identifier("A".into()),
+                Token::Comma,
+                Token::Trivia(" ".into()),
+                Token::Identifier("B".into()),
+                Token::GreaterThan,
+                Token::GreaterThan,
+                Token::ColonColon,
+                Token::Identifier("bar".into()),
+                Token::LessThan,
+                Token::Identifier("corge".into()),
+                Token::GreaterThan,
+            ],
+        );
+        assert_diagnostics("foo::bar", &[]);
+        assert_diagnostics(text, &[]);
+    }
+
+    #[test]
+    fn path_separators_require_adjacent_colons_without_intervening_trivia() {
+        for (text, trivia, second_colon) in [
+            ("a: :b", " ", 3),
+            ("a:\r\n:b", "\r\n", 4),
+            ("a:/*::*/:b", "/*::*/", 8),
+        ] {
+            assert_tokens(
+                text,
+                &[
+                    Token::Identifier("a".into()),
+                    Token::Invalid(":".into()),
+                    Token::Trivia(trivia.into()),
+                    Token::Invalid(":".into()),
+                    Token::Identifier("b".into()),
+                ],
+            );
+            assert_diagnostics(
+                text,
+                &[
+                    Diagnostic {
+                        kind: DiagnosticKind::UnrecognizedCharacter { character: ':' },
+                        span: Span { start: 1, end: 2 },
+                    },
+                    Diagnostic {
+                        kind: DiagnosticKind::UnrecognizedCharacter { character: ':' },
+                        span: Span {
+                            start: second_colon,
+                            end: second_colon + 1,
+                        },
+                    },
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn colon_pairs_inside_strings_and_comments_stay_in_their_payloads() {
+        let text = "\"::\" /* :: */ // ::\n::";
+        assert_tokens(
+            text,
+            &[
+                Token::StringLiteral("\"::\"".into()),
+                Token::Trivia(" ".into()),
+                Token::Trivia("/* :: */".into()),
+                Token::Trivia(" ".into()),
+                Token::Trivia("// ::".into()),
+                Token::Trivia("\n".into()),
+                Token::ColonColon,
+            ],
+        );
+        assert_diagnostics(text, &[]);
+    }
+
+    #[test]
+    fn colon_pairs_keep_two_byte_spans_next_to_multibyte_invalid_characters() {
+        let text = "é::🦀::x";
+        assert_tokens(
+            text,
+            &[
+                Token::Invalid("é".into()),
+                Token::ColonColon,
+                Token::Invalid("🦀".into()),
+                Token::ColonColon,
+                Token::Identifier("x".into()),
+            ],
+        );
+        let lexed = assert_diagnostics(
+            text,
+            &[
+                Diagnostic {
+                    kind: DiagnosticKind::UnrecognizedCharacter { character: 'é' },
+                    span: Span { start: 0, end: 2 },
+                },
+                Diagnostic {
+                    kind: DiagnosticKind::UnrecognizedCharacter { character: '🦀' },
+                    span: Span { start: 4, end: 8 },
+                },
+            ],
+        );
+        for (index, span) in [
+            (1, Span { start: 2, end: 4 }),
+            (3, Span { start: 8, end: 10 }),
+        ] {
+            assert_eq!(
+                lexed.source().span(lexed.token_id(index).unwrap()),
+                Some(span)
+            );
+        }
     }
 
     #[test]

@@ -45,6 +45,10 @@ a table entry, not a change to scanning control flow. The operator table is
 longest-first so the scanner takes the first match without sorting at runtime.
 Keyword lookup follows scanning of a complete identifier.
 
+Path qualification uses a single `::` token, so whitespace or comments cannot
+split the separator. A lone `:` is unrecognized input. The token does not itself
+parse a path or change automatic delimiter grouping.
+
 ## Scanning
 
 The scanner advances through an immutable UTF-8 buffer one token at a time.

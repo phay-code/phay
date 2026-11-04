@@ -41,7 +41,10 @@ assert_eq!(reconstructed, source); // Includes the comment and line ending.
 The fixed vocabulary is:
 
 - Keyword: `type`. A longer identifier such as `type_name` is not a keyword.
-- Symbols: `/`, `!`, `&`, `|`, `,`, `(`, `)`, `{`, `}`, `[`, `]`, `=`, `<`, `>`.
+- Symbols: `::`, `/`, `!`, `&`, `|`, `,`, `(`, `)`, `{`, `}`, `[`, `]`, `=`, `<`, `>`.
+
+`::` is one token; a lone `:` is unrecognized input. Recognizing a separator
+does not parse or validate a path.
 
 Identifiers use `[A-Za-z_][A-Za-z0-9_]*`. Integers contain ASCII digits;
 decimals require digits on both sides of the dot. Signs, exponents, separators,

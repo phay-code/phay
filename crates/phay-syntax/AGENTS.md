@@ -80,7 +80,7 @@ module.
   frame stack and opener indices. Check generated balanced groups against source
   recipes, not groups inferred by the implementation being tested.
 - Add longest-match lexer regressions when introducing overlapping operator
-  spellings; the current operators are all single-byte symbols.
+  spellings. Keep `::` atomic; a lone `:` remains invalid input.
 - Follow the workspace rules for inline unit tests and module directories.
 - Keep implemented capabilities distinct from planned work in documentation.
 

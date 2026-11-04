@@ -654,6 +654,7 @@ mod tests {
     fn balanced_input() -> impl Strategy<Value = BalancedInput> {
         prop::sample::select(vec![
             "name",
+            "foo::bar",
             "type",
             "0",
             "001.25",
@@ -676,7 +677,7 @@ mod tests {
     fn malformed_source() -> impl Strategy<Value = String> {
         let fragment = prop_oneof![
             4 => prop::sample::select(vec![
-                "(", ")", "[", "]", "{", "}", "([)]", "({[)", "name", "<", ">",
+                "(", ")", "[", "]", "{", "}", "([)]", "({[)", "name", "<", ">", ":", "::",
                 "\"", "\\", "\\q", "\\\"", "\"é🦀\"", "//", "/*", "*/",
                 "@", "é", "🦀", " ", "\t", "\r", "\n", "\r\n", "\0",
             ]).prop_map(str::to_owned),
