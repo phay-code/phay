@@ -149,6 +149,22 @@ impl RecordComponents {
         next
     }
 
+    /// Whether a named-field violation leaves its accumulator exactly unchanged.
+    /// Such an assignment imposes no extra restriction; all other assignments
+    /// for this negative only narrow the fields. Handle equality is a sufficient
+    /// identity test, not a complete semantic disjointness check.
+    pub(crate) fn has_unchanged_exclusion<T: TypeConfig>(
+        &self,
+        context: &mut TypeContext<T>,
+        fields: &[FieldType],
+        index: usize,
+    ) -> bool {
+        fields.iter().enumerate().any(|(label, &current)| {
+            let excluded = field(context, &self.negative[index], self.labels[label]);
+            difference(context, current, excluded) == current
+        })
+    }
+
     /// Whether assigning this negative to an additional-field violation is
     /// impossible. Closed positives forbid that witness; open negatives accept
     /// every additional field. Either condition discharges this assignment and
@@ -162,6 +178,38 @@ impl RecordComponents {
 mod tests {
     use super::*;
     use crate::testing::{Basic, Ctx};
+
+    #[test]
+    fn unchanged_exclusions_respect_required_and_optional_presence() {
+        use crate::types::RecordAtom;
+        let mut ctx = Ctx::new_test();
+        let alpha = ctx.var(crate::testing::Var::Free(0));
+        let excluded = ctx.record([], RecordOpenness::Closed);
+        let RecordAtom::Record(excluded) = ctx.records.node_atom(excluded.records).clone() else {
+            unreachable!();
+        };
+        for optional in [false, true] {
+            let positive = ctx.record(
+                [(
+                    "x",
+                    FieldType {
+                        value_type: alpha,
+                        allows_absence: optional,
+                    },
+                )],
+                RecordOpenness::Closed,
+            );
+            let RecordAtom::Record(positive) = ctx.records.node_atom(positive.records).clone()
+            else {
+                unreachable!();
+            };
+            let components = RecordComponents::new(&mut ctx, &[positive], vec![excluded.clone()]);
+            assert_eq!(
+                components.has_unchanged_exclusion(&mut ctx, &components.fields, 0),
+                !optional
+            );
+        }
+    }
 
     #[test]
     fn field_operations_keep_absence_independent_of_present_values() {

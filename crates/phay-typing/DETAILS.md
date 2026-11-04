@@ -223,6 +223,13 @@ Protected variables remain unchanged. The stages are:
 | Build equations | Express each interval as `alpha = (L \| beta) & U`, with a fresh parameter `beta` describing its permitted choices. | [equations.rs](src/constraints/equations.rs) |
 | Solve equations | Resolve dependencies into a simultaneous substitution, creating recursive definitions where needed. | [solve.rs](src/constraints/solve.rs) |
 
+Normalization and saturation are interleaved. Before exploring another choice,
+normalization can report the bounds already selected on one branch. Saturation
+checks those bounds first, rejecting conflicts before combining more alternatives.
+The branch retains a continuation with every unfinished obligation and constructor
+assumption; consistent prefix bounds cannot yield a solution until that work
+finishes. Sibling alternatives keep their own bounds and continuations.
+
 Normalization alone does not establish consistency. Ancestor matching stops
 after finding a saturated alternative; public [`tally`](src/tally.rs) connects
 all five stages to return solution families.
@@ -237,6 +244,9 @@ The main implementation choices beyond the paper are:
   protected ones, with stable encounter order within each group. This supplies
   the paper's ordering without requiring consumer identities to implement
   hashing or ordering. Protection is independent of `TypeVar::is_free`.
+  Input inequalities whose subtype has no substitutable variables run first,
+  exposing facts about known types early. This scheduling uses the registry
+  built from the original input order; it never changes IDs or protection.
 - **Conjunctive targets.** If a pair, function, or record target is a single
   conjunction with a positive constructor, normalization splits its requirements
   before forming differences. Constructor requirements run before variable
@@ -270,6 +280,9 @@ checks only this assignment: proving it empty also proves every narrower
 named-field assignment empty. Several closed exclusions can share the extra
 field. Skipping the redundant assignments preserves the solutions while avoiding
 repeated combinations of stronger variable bounds.
+The same pruning applies when a named-field violation leaves its accumulator
+unchanged, for example when a required field is forbidden by the excluded record.
+This uses exact field-algebra results, not semantic subtyping queries.
 
 ## Substitution, generics, and optional cleanup
 

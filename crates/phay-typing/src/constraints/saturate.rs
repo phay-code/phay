@@ -1,8 +1,10 @@
 //! Establish interval consistency while retaining alternative sets of bounds.
 //!
 //! An interval `L <= alpha <= U` also requires `L <= U`. [`Saturator`] normalizes
-//! that requirement, merges one resulting conjunction into the existing rows,
-//! and repeats for any new intervals. A failed normalization rejects that branch.
+//! that requirement, merges selected bounds into the existing rows, and repeats
+//! for any new intervals. Bounds are checked at normalization choice points,
+//! before exploring further alternatives. Suspended normalization continuations
+//! must finish before a branch can yield. A failed normalization rejects that branch.
 //! With well-ordered inputs, a surviving branch admits a substitution; constructing
 //! it belongs to the equation stages, not this module.
 //!
@@ -23,27 +25,43 @@
 //! Merging and consistency checks preserve [`super::normalize`]'s finite atom/component
 //! vocabulary. Each nontrivial expansion adds a previously unprocessed exact
 //! pair to its branch, and each normalizer has finitely many alternatives.
+//! Detaching a prefix only moves selected unfinished work; it adds no choices.
 //! Thus the search is finite on supported inputs without BDD normalization.
 //!
 //! [Polymorphic Functions, Part 2]: https://www.irif.fr/~gc/papers/polydeuces-part2.pdf
 
 use super::merge::MergedConstraintSet;
-use super::normalize::Normalizer;
+use super::normalize::{Normalization, Normalizer};
 use super::{Bound, Constraint, VariableRegistry};
 use crate::types::{TypeConfig, TypeContext};
 use std::rc::Rc;
 use std::task::Poll;
 
 /// One alternative's intervals and the consistency expansions supporting them.
-#[derive(Clone, Default)]
-struct Branch {
+#[derive(Clone)]
+struct Branch<V> {
     /// Original bounds and every consequence chosen so far; never discard rows.
     merged: MergedConstraintSet,
     /// Exact pairs, not semantic-equality classes. A saved normalization base
-    /// may record a pair before its consequences are chosen; only a child that
-    /// merges one returned alternative may continue or yield a saturated result.
+    /// may record a pair before its consequences are complete. Children retain
+    /// selected prefixes and their continuations; none may yield while any
+    /// required normalization continuation is unfinished.
     /// Linear lookup needs no consumer hashing or ordering.
     processed: Vec<Constraint>,
+    /// Suspended required normalizations, newest first. They own constructor
+    /// scopes and must finish before this branch can yield. Clone with the bounds
+    /// and processed history when consistency normalization offers alternatives.
+    continuations: Vec<Normalizer<V>>,
+}
+
+impl<V> Default for Branch<V> {
+    fn default() -> Self {
+        Self {
+            merged: MergedConstraintSet::default(),
+            processed: Vec::new(),
+            continuations: Vec::new(),
+        }
+    }
 }
 
 /// A deferred stage in one branch, stored on a LIFO depth-first frontier.
@@ -51,13 +69,13 @@ enum Frame<V> {
     /// Conjoin these bounds before testing for another unprocessed interval.
     Merge {
         /// State before incorporating this frame's bounds.
-        branch: Branch,
+        branch: Branch<V>,
         bounds: Vec<Bound>,
     },
     /// Retain the unchanged base and cursor while exploring each returned
-    /// alternative in a child branch. The base is not itself ready to yield.
+    /// alternative or prefix in a child branch. The base cannot itself yield.
     Normalize {
-        branch: Branch,
+        branch: Branch<V>,
         normalizer: Normalizer<V>,
     },
 }
@@ -74,6 +92,8 @@ enum Frame<V> {
 /// Construction only saves state; it performs no BDD work or source calls.
 /// Nested normalizers share the registry without borrowing it or the context.
 /// Each result retains the original bounds and all selected consequences.
+/// Every normalization continuation must be complete, not just consistent
+/// with the bounds accumulated before its suspension.
 /// Results need not be minimal or distinct, and no substitution is extracted.
 pub(crate) struct Saturator<V> {
     /// Shared with every normalizer so IDs and isolation order cannot diverge.
@@ -183,10 +203,14 @@ impl<V: Clone + Eq> Saturator<V> {
                         .then_some(pair)
                     });
                     let Some(pair) = fresh else {
+                        if let Some(normalizer) = branch.continuations.pop() {
+                            self.pending.push(Frame::Normalize { branch, normalizer });
+                            continue;
+                        }
                         return Poll::Ready(Some(branch.merged));
                     };
-                    // Marking now is safe only because this base cannot yield:
-                    // every continuing child first merges a chosen alternative.
+                    // This base cannot yield. Every child merges its chosen
+                    // consequences and finishes all detached continuations first.
                     branch.processed.push(pair);
                     self.pending.push(Frame::Normalize {
                         branch,
@@ -196,9 +220,19 @@ impl<V: Clone + Eq> Saturator<V> {
                 Frame::Normalize {
                     branch,
                     mut normalizer,
-                } => match normalizer.poll_next(context, fuel) {
-                    Poll::Ready(Some(bounds)) => {
-                        let child = branch.clone();
+                } => match normalizer.poll_progress(context, fuel) {
+                    Poll::Ready(Some(result)) => {
+                        let mut child = branch.clone();
+                        let bounds = match result {
+                            Normalization::Complete(bounds) => bounds,
+                            Normalization::Progress {
+                                bounds,
+                                continuation,
+                            } => {
+                                child.continuations.push(continuation);
+                                bounds
+                            }
+                        };
                         // Save the base first, then explore its child. Resuming
                         // the base must not inherit this child's later bounds.
                         self.pending.push(Frame::Normalize { branch, normalizer });
@@ -229,6 +263,175 @@ mod tests {
 
     fn c(subtype: crate::types::Dnfs, supertype: crate::types::Dnfs) -> Constraint {
         Constraint { subtype, supertype }
+    }
+
+    #[test]
+    fn record_union_witness_has_bounded_saturation() {
+        use crate::types::{FieldType, RecordOpenness};
+        // The empty record arm is not structurally bottom. Repeated named-field
+        // assignments must not multiply equivalent proofs of its exclusion.
+        let mut ctx = Ctx::new_test();
+        let alpha = ctx.var(Var::Free(0));
+        let beta = ctx.var(Var::Free(1));
+        let int = ctx.basic(Basic::Int);
+        let str_ = ctx.basic(Basic::Str);
+        let impossible = ctx.intersect(&int, &str_);
+        let left = ctx.record(
+            [
+                ("x", FieldType::required(alpha)),
+                ("z", FieldType::required(alpha)),
+                ("w", FieldType::required(alpha)),
+            ],
+            RecordOpenness::Closed,
+        );
+        let right = ctx.record(
+            [
+                ("z", FieldType::required(impossible)),
+                ("w", FieldType::required(beta)),
+            ],
+            RecordOpenness::Closed,
+        );
+        let original = ctx.union(&left, &right);
+        let pair = ctx.product(&int, &int);
+        let mut witness = Substitution::new();
+        witness.bind(Var::Free(0), pair);
+        witness.bind(Var::Free(1), ctx.top());
+        let target = ctx.substitute(&witness, &original);
+        let inputs = [c(original, target), c(target, original)];
+        let registry = VariableRegistry::from_constraints(&ctx, &inputs, &[]);
+        let mut cursor = Saturator::from_constraints(&inputs, &registry);
+        let before = crate::testing::type_node_count(&ctx);
+        let mut fuel = 512;
+        let Poll::Ready(Some(result)) = cursor.poll_next(&mut ctx, &mut fuel) else {
+            panic!("record union witness exceeded its continuation budget");
+        };
+        assert!(crate::testing::type_node_count(&ctx) - before <= 2_048);
+        assert!(is_saturated(&mut ctx, &registry, &result));
+    }
+
+    #[test]
+    fn shared_record_fields_witness_has_bounded_saturation() {
+        use crate::types::{FieldType, RecordOpenness};
+        // Shape of the persisted public solver regression. Product-valued and
+        // basic-valued replacements are disjoint, but shared field variables
+        // create many conflicting partial alternatives without early saturation.
+        for difference in [false, true] {
+            let mut ctx = Ctx::new_test();
+            let variables: Vec<_> = (0..4).map(Var::Free).collect();
+            let values: Vec<_> = variables.iter().map(|var| ctx.var(var.clone())).collect();
+            let left = ctx.record(
+                [
+                    ("x", FieldType::required(values[0])),
+                    ("z", FieldType::optional(values[1])),
+                    ("w", FieldType::optional(values[2])),
+                ],
+                RecordOpenness::Closed,
+            );
+            let right = ctx.record(
+                [
+                    ("x", FieldType::required(values[3])),
+                    ("z", FieldType::optional(values[3])),
+                    ("w", FieldType::required(values[3])),
+                ],
+                RecordOpenness::Open,
+            );
+            let original = if difference {
+                ctx.diff(&left, &right)
+            } else {
+                ctx.union(&left, &right)
+            };
+            let int = ctx.basic(Basic::Int);
+            let pair = ctx.product(&int, &int);
+            let str_ = ctx.basic(Basic::Str);
+            let bool_ = ctx.basic(Basic::Bool);
+            let basic = ctx.union(&str_, &bool_);
+            let parameter = Var::Bound(128);
+            let p = ctx.var(parameter.clone());
+            let other = ctx.diff(&basic, &p);
+            let mut witness = Substitution::new();
+            for (i, variable) in variables.into_iter().enumerate() {
+                witness.bind(variable, [pair, other][i % 2]);
+            }
+            let target = ctx.substitute(&witness, &original);
+            let inputs = [c(original, target), c(target, original)];
+            let registry = VariableRegistry::from_constraints(&ctx, &inputs, &[parameter]);
+            let mut cursor = Saturator::from_constraints(&inputs, &registry);
+            let before = crate::testing::type_node_count(&ctx);
+            let mut fuel = 8_192;
+            let Poll::Ready(Some(result)) = cursor.poll_next(&mut ctx, &mut fuel) else {
+                panic!("shared record witness exceeded its continuation budget");
+            };
+            assert!(crate::testing::type_node_count(&ctx) - before <= 8_192);
+            assert!(is_saturated(&mut ctx, &registry, &result));
+        }
+    }
+
+    #[test]
+    fn normalization_prefixes_do_not_yield_before_their_required_tail() {
+        let mut ctx = Ctx::new_test();
+        let alpha = ctx.var(Var::Free(0));
+        let beta = ctx.var(Var::Free(1));
+        let gamma = ctx.var(Var::Free(2));
+        let int = ctx.basic(Basic::Int);
+        let str_ = ctx.basic(Basic::Str);
+        let pair = ctx.product(&beta, &gamma);
+        let inputs = [c(int, alpha), c(pair, ctx.bottom()), c(alpha, str_)];
+        let registry = VariableRegistry::from_constraints(&ctx, &inputs, &[]);
+        let mut cursor = Saturator::from_constraints(&inputs, &registry);
+        let mut finished = false;
+        for _ in 0..256 {
+            match cursor.poll_next(&mut ctx, &mut 1) {
+                Poll::Pending => {}
+                Poll::Ready(Some(_)) => panic!("a prefix cannot discharge the conflicting tail"),
+                Poll::Ready(None) => {
+                    finished = true;
+                    break;
+                }
+            }
+        }
+        assert!(finished);
+        assert_eq!(cursor.poll_next(&mut ctx, &mut 0), Poll::Ready(None));
+    }
+
+    #[test]
+    fn constructed_arrow_witnesses_have_bounded_saturation() {
+        use crate::types::{FieldType, RecordOpenness};
+        // The earlier arrow-only witness outlier: alpha is empty and beta is
+        // the full function kind. Exercise the compound constructor roots too.
+        let mut ctx = Ctx::new_test();
+        let alpha = ctx.var(Var::Free(0));
+        let beta = ctx.var(Var::Free(1));
+        let a = ctx.arrow(&alpha, &ctx.top());
+        let b = ctx.arrow(&beta, &alpha);
+        let int = ctx.basic(Basic::Int);
+        let str_ = ctx.basic(Basic::Str);
+        let impossible = ctx.intersect(&int, &str_);
+        let all_arrows = ctx.arrow(&ctx.top(), &ctx.top());
+        let mut witness = Substitution::new();
+        witness.bind(Var::Free(0), impossible);
+        witness.bind(Var::Free(1), all_arrows);
+        let fields = [("x", FieldType::required(a)), ("y", FieldType::optional(b))];
+        let cases = [
+            ctx.product(&a, &b),
+            ctx.arrow(&a, &b),
+            ctx.record(fields, RecordOpenness::Closed),
+            ctx.record(fields, RecordOpenness::Open),
+            ctx.union(&a, &b),
+            ctx.intersect(&a, &b),
+            ctx.not(&a),
+            ctx.diff(&a, &b),
+        ];
+        for original in cases {
+            let target = ctx.substitute(&witness, &original);
+            let inputs = [c(original, target), c(target, original)];
+            let registry = VariableRegistry::from_constraints(&ctx, &inputs, &[]);
+            let mut cursor = Saturator::from_constraints(&inputs, &registry);
+            let mut fuel = 8_192;
+            let Poll::Ready(Some(result)) = cursor.poll_next(&mut ctx, &mut fuel) else {
+                panic!("constructed arrow witness exceeded its continuation budget");
+            };
+            assert!(is_saturated(&mut ctx, &registry, &result));
+        }
     }
 
     #[test]

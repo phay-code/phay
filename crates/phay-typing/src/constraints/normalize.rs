@@ -13,6 +13,11 @@
 //! guarded constructor assumptions belong to the branch that produced them.
 //! A returned bound set can still be inconsistent: merging and saturation
 //! must check it before treating it as evidence of solvability.
+//! Saturation can also request bound prefixes at choice points. Their detached
+//! continuations retain all unfinished obligations and constructor scopes; a
+//! prefix alone is never a complete normalized alternative. Inputs with no
+//! substitutable variables in their subtype run first, without changing the
+//! registry's original variable order.
 //!
 //! This stage introduces no fresh variables and does not call semantic
 //! subtyping, semantic emptiness, or BDD normalization. Reference unfolding
@@ -86,6 +91,9 @@ struct Assumption {
 /// Splitting an AND adds tasks here; splitting an OR creates another branch.
 #[derive(Clone)]
 enum Task {
+    /// Prioritize inputs whose subtype contains no substitutable variables.
+    /// The registry still comes from the original input order.
+    Inputs(Rc<[Constraint]>),
     /// Factor a conjunctive structured target, or test emptiness of the difference.
     Constraint(Constraint),
     /// Unfold top-level aliases, then require emptiness of every kind field.
@@ -179,6 +187,7 @@ struct Branch {
 ///
 /// No context borrow is retained. Cloned tasks share immutable constructor arrays
 /// and the registry, but own their BDD cursors, bounds, and assumption stacks.
+#[derive(Clone)]
 pub(crate) struct Normalizer<V> {
     /// Fixed identities, roles, and isolation order shared with saturation.
     registry: Rc<VariableRegistry<V>>,
@@ -187,6 +196,19 @@ pub(crate) struct Normalizer<V> {
     /// Local deterministic work guard for focused regression tests only.
     #[cfg(test)]
     remaining_steps: Option<usize>,
+}
+
+/// A complete alternative or a detached prefix whose remaining proof is suspended.
+pub(crate) enum Normalization<V> {
+    /// One complete alternative; no unfinished proof remains for these bounds.
+    Complete(NormalizedConstraintSet),
+    /// A selected bound prefix, not yet an alternative. Resume the detached
+    /// branch to finish its required tasks and constructor assumption scopes.
+    /// Other alternatives remain in the original cursor under its original base.
+    Progress {
+        bounds: NormalizedConstraintSet,
+        continuation: Normalizer<V>,
+    },
 }
 
 impl<V: Clone + Eq> Normalizer<V> {
@@ -207,12 +229,11 @@ impl<V: Clone + Eq> Normalizer<V> {
             #[cfg(test)]
             remaining_steps: None,
             alternatives: vec![Branch {
-                pending: constraints
-                    .iter()
-                    .rev()
-                    .copied()
-                    .map(Task::Constraint)
-                    .collect(),
+                pending: if constraints.len() > 1 {
+                    vec![Task::Inputs(Rc::from(constraints))]
+                } else {
+                    constraints.iter().copied().map(Task::Constraint).collect()
+                },
                 bounds: Vec::new(),
                 assumptions: Vec::new(),
             }],
@@ -254,6 +275,32 @@ impl<V: Clone + Eq> Normalizer<V> {
         context: &mut TypeContext<T>,
         fuel: &mut usize,
     ) -> Poll<Option<NormalizedConstraintSet>> {
+        self.poll(context, fuel, false).map(|result| {
+            result.map(|result| match result {
+                Normalization::Complete(bounds) => bounds,
+                Normalization::Progress { .. } => unreachable!("complete normalization requested"),
+            })
+        })
+    }
+
+    /// Like `poll_next`, but detach a bound prefix before exploring another OR
+    /// choice. Saturation can reject conflicting prefixes before multiplying
+    /// later alternatives. A progress event is not a completed proof: the caller
+    /// must retain the bounds and finish its continuation before yielding.
+    pub(crate) fn poll_progress<T: TypeConfig<Var = V>>(
+        &mut self,
+        context: &mut TypeContext<T>,
+        fuel: &mut usize,
+    ) -> Poll<Option<Normalization<V>>> {
+        self.poll(context, fuel, true)
+    }
+
+    fn poll<T: TypeConfig<Var = V>>(
+        &mut self,
+        context: &mut TypeContext<T>,
+        fuel: &mut usize,
+        yield_prefixes: bool,
+    ) -> Poll<Option<Normalization<V>>> {
         while let Some(mut branch) = self.alternatives.pop() {
             let mut failed = false;
             while !branch.pending.is_empty() {
@@ -268,14 +315,34 @@ impl<V: Clone + Eq> Normalizer<V> {
                     assert!(*remaining > 0, "normalization step limit reached");
                     *remaining -= 1;
                 }
+                let alternatives = self.alternatives.len();
                 if !self.step(context, &mut branch, task) {
                     failed = true;
                     break;
                 }
+                if yield_prefixes
+                    && !branch.bounds.is_empty()
+                    && self.alternatives.len() > alternatives
+                {
+                    // The saved sibling still owns its complete prefix and
+                    // original base. Only this branch moves into the continuation;
+                    // its removed bounds will be retained by the saturation child.
+                    let bounds = std::mem::take(&mut branch.bounds);
+                    let continuation = Self {
+                        registry: self.registry.clone(),
+                        alternatives: vec![branch],
+                        #[cfg(test)]
+                        remaining_steps: self.remaining_steps,
+                    };
+                    return Poll::Ready(Some(Normalization::Progress {
+                        bounds,
+                        continuation,
+                    }));
+                }
             }
             if !failed {
                 debug_assert!(branch.assumptions.is_empty());
-                return Poll::Ready(Some(branch.bounds));
+                return Poll::Ready(Some(Normalization::Complete(branch.bounds)));
             }
         }
         Poll::Ready(None)
@@ -291,6 +358,28 @@ impl<V: Clone + Eq> Normalizer<V> {
         task: Task,
     ) -> bool {
         match task {
+            Task::Inputs(inputs) => {
+                let (fixed, other): (Vec<_>, Vec<_>) =
+                    inputs.iter().copied().partition(|constraint| {
+                        context
+                            .all_vars(&constraint.subtype)
+                            .iter()
+                            .all(|variable| {
+                                self.registry.role(
+                                    self.registry
+                                        .id(variable)
+                                        .expect("constraint variable is registered"),
+                                ) == VariableRole::Protected
+                            })
+                    });
+                branch.pending.extend(
+                    other
+                        .into_iter()
+                        .rev()
+                        .chain(fixed.into_iter().rev())
+                        .map(Task::Constraint),
+                );
+            }
             Task::Constraint(constraint) => {
                 if let Some(requirements) = factor_structured_target(context, constraint) {
                     branch
@@ -470,12 +559,13 @@ impl<V: Clone + Eq> Normalizer<V> {
                 }
                 if index == components.negative.len() {
                     branch.pending.push(Task::RecordFields { fields, index: 0 });
-                } else if !components.extra_is_covered(index) {
-                    // An additional-field violation leaves every accumulator
-                    // unchanged. Every named-field violation only narrows them,
-                    // so proving this mandatory case empty also proves all the
-                    // named-field cases. Closed exclusions can share one fresh
-                    // extra field; do not multiply stronger redundant proofs.
+                } else if !components.extra_is_covered(index)
+                    || (choice == 0 && components.has_unchanged_exclusion(context, &fields, index))
+                {
+                    // A violation can leave every accumulator unchanged: either
+                    // at an extra field, or at a named field already disjoint
+                    // from this exclusion. Other assignments only narrow them,
+                    // so this mandatory case subsumes their emptiness proofs.
                     branch.pending.push(Task::RecordPartition {
                         components,
                         fields,
@@ -902,6 +992,99 @@ mod tests {
 
     fn constraint(subtype: Dnfs, supertype: Dnfs) -> Constraint {
         Constraint { subtype, supertype }
+    }
+
+    #[test]
+    fn normalization_prefixes_preserve_alternatives_bounds_and_scopes() {
+        fn collect(
+            ctx: &mut Ctx,
+            cursor: &mut Normalizer<Var>,
+            fuel: &mut usize,
+            prefix: &mut Vec<Bound>,
+            results: &mut Vec<Vec<Bound>>,
+            prefixes: &mut usize,
+        ) {
+            loop {
+                match cursor.poll_progress(ctx, fuel) {
+                    Poll::Pending => panic!("prefix traversal exceeded its work budget"),
+                    Poll::Ready(None) => return,
+                    Poll::Ready(Some(Normalization::Complete(bounds))) => {
+                        results.push(prefix.iter().copied().chain(bounds).collect());
+                    }
+                    Poll::Ready(Some(Normalization::Progress {
+                        bounds,
+                        mut continuation,
+                    })) => {
+                        *prefixes += 1;
+                        assert!(matches!(
+                            continuation.poll_progress(ctx, &mut 0),
+                            Poll::Pending
+                        ));
+                        let length = prefix.len();
+                        prefix.extend(bounds);
+                        collect(ctx, &mut continuation, fuel, prefix, results, prefixes);
+                        prefix.truncate(length);
+                    }
+                }
+            }
+        }
+        let mut ctx = Ctx::new_test();
+        let alpha = ctx.var(Var::Free(0));
+        let beta = ctx.var(Var::Free(1));
+        let gamma = ctx.var(Var::Bound(0));
+        let int = ctx.basic(Basic::Int);
+        let pair = ctx.product(&beta, &gamma);
+        let inputs = [
+            constraint(int, alpha),
+            constraint(pair, ctx.bottom()),
+            constraint(alpha, int),
+        ];
+        let registry = VariableRegistry::from_constraints(&ctx, &inputs, &[]);
+        let expected = normalize(&mut ctx, &inputs, &[]);
+        let mut cursor = Normalizer::new(&inputs, &registry);
+        let mut results = Vec::new();
+        let mut prefixes = 0;
+        collect(
+            &mut ctx,
+            &mut cursor,
+            &mut 1_024,
+            &mut Vec::new(),
+            &mut results,
+            &mut prefixes,
+        );
+        assert!(prefixes > 0);
+        assert_eq!(results, expected);
+        assert!(matches!(
+            cursor.poll_progress(&mut ctx, &mut 0),
+            Poll::Ready(None)
+        ));
+    }
+
+    #[test]
+    fn fixed_subtypes_run_first_without_changing_query_variable_order() {
+        let mut ctx = Ctx::new_test();
+        let alpha = ctx.var(Var::Free(0));
+        let beta = ctx.var(Var::Bound(0));
+        let int = ctx.basic(Basic::Int);
+        let inputs = [constraint(beta, alpha), constraint(int, alpha)];
+        let registry = VariableRegistry::from_constraints(&ctx, &inputs, &[]);
+        let b = registry.id(&Var::Bound(0)).unwrap();
+        let a = registry.id(&Var::Free(0)).unwrap();
+        assert!(b < a);
+        let results = normalize(&mut ctx, &inputs, &[]);
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0][0],
+            Bound::Lower {
+                variable: a,
+                ty: int
+            }
+        );
+        assert!(
+            results[0][1..]
+                .iter()
+                .all(|bound| { matches!(bound, Bound::Upper { variable, .. } if *variable == b) })
+        );
     }
 
     #[test]
