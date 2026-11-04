@@ -1,9 +1,9 @@
 //! Decompose subtype constraints into alternative conjunctions of variable bounds.
 //!
 //! This is constraint normalization, not BDD normalization. After ignoring target
-//! kinds absent from the source, a single-kind target conjunction containing a
-//! constructor of either polarity is split into conjuncts. Constructor requirements
-//! run before variable literals with the same query registry.
+//! kinds absent from the source, a target conjunction confined to pairs, functions,
+//! or records is split into conjuncts, including variable-only conjunctions.
+//! Constructor requirements run before variable literals with the same query registry.
 //! Each resulting inequality becomes an emptiness obligation, whose kind fields
 //! and streamed BDD paths must all be empty. Constructor rules may offer
 //! alternative ways to achieve that. [`Normalizer`] explores one choice at a time;
@@ -812,6 +812,8 @@ impl<V: Clone + Eq> Normalizer<V> {
 /// is exactly bottom: they cannot affect the inequality under any substitution.
 /// Positive constructors run before exclusions and variables,
 /// avoiding self-dependent bounds from isolating a shared variable too early.
+/// Variable-only conjunctions also split: otherwise isolating one variable can
+/// fold the other conjuncts into circular bounds and multiply saturation proofs.
 /// The caller retains the registry built from the original unsplit constraints;
 /// this changes scheduling, not variable IDs, roles, or the shared substitution.
 fn factor_structured_target<T: TypeConfig>(
@@ -841,21 +843,21 @@ fn factor_structured_target<T: TypeConfig>(
     let (kind, roots) = if target.arrows == bottom.arrows && target.records == bottom.records {
         (
             Kind::Product,
-            constructor_conjuncts(&mut context.products, target.products, |atom| {
+            ordered_conjuncts(&mut context.products, target.products, |atom| {
                 matches!(atom, ProductAtom::Product(..))
             })?,
         )
     } else if target.products == bottom.products && target.records == bottom.records {
         (
             Kind::Arrow,
-            constructor_conjuncts(&mut context.arrows, target.arrows, |atom| {
+            ordered_conjuncts(&mut context.arrows, target.arrows, |atom| {
                 matches!(atom, ArrowAtom::Arrow(..))
             })?,
         )
     } else if target.products == bottom.products && target.arrows == bottom.arrows {
         (
             Kind::Record,
-            constructor_conjuncts(&mut context.records, target.records, |atom| {
+            ordered_conjuncts(&mut context.records, target.records, |atom| {
                 matches!(atom, RecordAtom::Record(..))
             })?,
         )
@@ -873,25 +875,18 @@ fn factor_structured_target<T: TypeConfig>(
     )
 }
 
-/// Recognizes one conjunction with a constructor of either polarity using at most
-/// two paths. Multiple paths, lone literals, and constructor-free targets stay
-/// unsplit. Returned roots are single signed literals, so they cannot split again.
+/// Recognizes one conjunction using at most two paths. Multiple paths and lone
+/// literals stay unsplit; constructors are not required. Returned roots are
+/// single signed literals, so they cannot split again.
 /// Preserve encounter order within constructor polarity and the remaining literals.
-fn constructor_conjuncts<A: Clone + Eq>(
+fn ordered_conjuncts<A: Clone + Eq>(
     context: &mut BddContext<A>,
     root: Bdd,
     is_constructor: impl Fn(&A) -> bool,
 ) -> Option<Vec<Bdd>> {
     let mut paths = context.paths(root);
     let path = context.next_path(&mut paths)?;
-    if path.positive.len() + path.negative.len() < 2
-        || !path
-            .positive
-            .iter()
-            .chain(path.negative.iter())
-            .any(&is_constructor)
-        || context.next_path(&mut paths).is_some()
-    {
+    if path.positive.len() + path.negative.len() < 2 || context.next_path(&mut paths).is_some() {
         return None;
     }
     let mut positive = Vec::new();
@@ -1188,6 +1183,49 @@ mod tests {
     }
 
     #[test]
+    fn variable_only_target_factoring_preserves_polarity_and_kind_restrictions() {
+        use crate::types::RecordOpenness;
+        let mut ctx = Ctx::new_test();
+        let alpha = ctx.var(Var::Free(0));
+        let beta = ctx.var(Var::Bound(0));
+        let top = ctx.top();
+        let int = ctx.basic(Basic::Int);
+        let kinds = [
+            ctx.product(&top, &top),
+            ctx.arrow(&ctx.bottom(), &top),
+            ctx.record([], RecordOpenness::Open),
+        ];
+        let not_alpha = ctx.not(&alpha);
+        let not_beta = ctx.not(&beta);
+        let conjunctions = [
+            ctx.intersect(&alpha, &beta),
+            ctx.diff(&alpha, &beta),
+            ctx.intersect(&not_alpha, &not_beta),
+        ];
+        for kind in kinds {
+            for conjunction in conjunctions {
+                let target = ctx.union(&conjunction, &int);
+                let requirements =
+                    factor_structured_target(&mut ctx, constraint(kind, target)).unwrap();
+                assert_eq!(requirements.len(), 2);
+                let mut combined = top;
+                for requirement in requirements {
+                    assert_eq!(requirement.subtype, kind);
+                    assert!(factor_structured_target(&mut ctx, requirement).is_none());
+                    combined = ctx.intersect(&combined, &requirement.supertype);
+                }
+                let expected = ctx.intersect(&kind, &conjunction);
+                assert!(ctx.is_equivalent(&combined, &expected));
+                // Unknown source kinds still need the full mixed-kind target.
+                assert!(factor_structured_target(&mut ctx, constraint(top, target)).is_none());
+            }
+            let union = ctx.union(&alpha, &beta);
+            assert!(factor_structured_target(&mut ctx, constraint(kind, union)).is_none());
+            assert!(factor_structured_target(&mut ctx, constraint(kind, alpha)).is_none());
+        }
+    }
+
+    #[test]
     fn target_factoring_does_not_enumerate_exponential_paths_or_allocate_bdds() {
         for size in [8, 32, 128] {
             let mut ctx = BddContext::new();
@@ -1205,7 +1243,7 @@ mod tests {
                 .fold(ctx.top(), |root, group| ctx.intersect(group, root));
             let target = ctx.intersect(constructor, conjunction);
             let before = ctx.node_count();
-            assert!(constructor_conjuncts(&mut ctx, target, |atom| *atom == 0).is_none());
+            assert!(ordered_conjuncts(&mut ctx, target, |atom| *atom == 0).is_none());
             assert_eq!(ctx.node_count(), before);
         }
     }

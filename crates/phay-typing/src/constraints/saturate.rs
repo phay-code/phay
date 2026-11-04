@@ -266,6 +266,64 @@ mod tests {
     }
 
     #[test]
+    fn variable_only_target_conjunction_has_bounded_exhaustive_saturation() {
+        // Seed 4308835528039563319: isolating a before splitting the target a & p
+        // combines circular bounds with a protected conjunct. Exhaustion must
+        // not enumerate thousands of repeated proofs of the same intervals.
+        let mut ctx = Ctx::new_test();
+        let a = ctx.var(Var::Free(2));
+        let b = ctx.var(Var::Free(0));
+        let p = ctx.var(Var::Free(1));
+        let pair = ctx.product(&a, &b);
+        let protected_pair = ctx.product(&ctx.top(), &p);
+        let left = ctx.intersect(&pair, &protected_pair);
+        let int = ctx.basic(Basic::Int);
+        let intersection = ctx.intersect(&a, &p);
+        let right = ctx.union(&intersection, &int);
+        let extra = ctx.product(&b, &a);
+        let inputs = [c(left, right), c(extra, right)];
+        let registry = VariableRegistry::from_constraints(&ctx, &inputs, &[Var::Free(1)]);
+        let mut cursor = Saturator::from_constraints(&inputs, &registry);
+        let before = crate::testing::type_node_count(&ctx);
+        let mut fuel = 1_024;
+        let mut results = Vec::new();
+        loop {
+            match cursor.poll_next(&mut ctx, &mut fuel) {
+                Poll::Pending => panic!("variable-only target exceeded its continuation budget"),
+                Poll::Ready(None) => break,
+                Poll::Ready(Some(result)) => {
+                    assert!(results.len() < 32, "redundant saturation alternatives");
+                    results.push(result);
+                }
+            }
+        }
+        assert!(!results.is_empty());
+        assert_eq!(cursor.poll_next(&mut ctx, &mut 0), Poll::Ready(None));
+        assert!(crate::testing::type_node_count(&ctx) - before <= 1_024);
+        for result in &results {
+            assert!(is_saturated(&mut ctx, &registry, result));
+        }
+        let str_ = ctx.basic(Basic::Str);
+        let pair = ctx.product(&int, &str_);
+        let choices = [ctx.bottom(), ctx.top(), int, str_, pair];
+        for first in choices {
+            for second in choices {
+                let mut sigma = Substitution::new();
+                sigma.bind(Var::Free(2), first);
+                sigma.bind(Var::Free(0), second);
+                // These replacements are ground types. With p protected, the
+                // second product can fit in a & p only when a or b is empty:
+                // otherwise assigning p = bottom supplies a counterexample.
+                let expected = first == ctx.bottom() || second == ctx.bottom();
+                let actual = results
+                    .iter()
+                    .any(|result| rows_satisfied(&mut ctx, &registry, result.rows(), &sigma));
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
     fn shared_arrow_difference_has_bounded_saturation() {
         // Seed 16685874169019072554: the known arrow-only source must expose
         // the target conjunction alpha & ~(alpha -> beta) before isolation.

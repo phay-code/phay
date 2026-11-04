@@ -251,14 +251,17 @@ The main implementation choices beyond the paper are:
   built from the original input order; it never changes IDs or protection.
 - **Conjunctive targets.** Normalization ignores target kinds absent from the
   source. If the remaining target is a single pair, function, or record
-  conjunction containing a constructor or its exclusion, normalization splits
-  its requirements before forming differences. For example, an arrow-only source
-  exposes the function requirements in `A & ~(A -> B)`, even though `A` can also
-  contain other kinds. Constructor requirements run before variable literals,
+  conjunction, normalization splits its requirements before forming differences,
+  even when every conjunct is a variable literal. For example, an arrow-only
+  source exposes the function requirements in `A & ~(A -> B)`, even though `A`
+  can also contain other kinds. Constructor requirements run before variable literals,
   avoiding large self-dependent bounds when an outer variable also occurs in
-  components. Every requirement retains the relevant kind restriction and uses
-  the original shared registry and substitution. Recognition inspects at most
-  two BDD paths; it does not expand a union into all its alternatives.
+  components. Splitting variable-only targets such as `A & P` also keeps a
+  protected conjunct separate from bounds on a substitutable variable, avoiding
+  repeated saturation proofs. Every requirement retains the relevant kind
+  restriction and uses the original shared registry and substitution. Recognition
+  inspects at most two BDD paths; it does not expand a union into all its
+  alternatives.
 - **Named recursive groups.** Instead of the paper's nested recursive binders
   in `Unify`, equation solving finds mutually dependent groups in a dependency
   graph. Acyclic bindings substitute already solved dependencies; cyclic groups

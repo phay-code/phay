@@ -331,6 +331,36 @@ fn product_difference_family_instances_remain_checkable() {
     assert_instances(&mut ctx, &inputs, &solution, [replacement_a, replacement_b]);
 }
 
+#[test]
+fn protected_variable_conjunction_has_bounded_family_enumeration() {
+    let (mut ctx, counts) = context::<Basic>();
+    let alpha = Variable::Free(2);
+    let beta = Variable::Free(0);
+    let parameter = Variable::Free(1);
+    let a = ctx.var(alpha.clone());
+    let b = ctx.var(beta.clone());
+    let p = ctx.var(parameter.clone());
+    let pair = ctx.product(&a, &b);
+    let protected_pair = ctx.product(&ctx.top(), &p);
+    let left = ctx.intersect(&pair, &protected_pair);
+    let int = ctx.basic(Basic::from_bits(1));
+    let both = ctx.intersect(&a, &p);
+    let target = ctx.union(&both, &int);
+    let extra = ctx.product(&b, &a);
+    let inputs = [c(left, target), c(extra, target)];
+    let protected = [parameter.clone()];
+    let mut cursor = ctx.tally(&inputs, &protected);
+    let solutions = drain(&mut ctx, &mut cursor);
+    assert!(!solutions.is_empty());
+    let variables = [alpha, beta, parameter];
+    let pair = ctx.product(&int, &int);
+    for solution in solutions {
+        assert_metadata(&mut ctx, &counts, &solution, &variables, &protected);
+        assert_satisfies(&mut ctx, &inputs, solution.substitution());
+        assert_instances(&mut ctx, &inputs, &solution, [int, pair]);
+    }
+}
+
 proptest! {
     #![proptest_config(config("tests/proptest-regressions/solving.txt"))]
 
