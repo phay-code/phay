@@ -18,6 +18,7 @@ module.
 | `src/cst/mod.rs` | Arena-backed root/group storage and read-only access. |
 | `src/cst/group.rs` | Iterative, bottom-up grouping and delimiter recovery. |
 | `src/cst/leaves.rs` | Lazy, source-ordered token-ID traversal for roots, groups, and single tokens. |
+| `src/cst/tree.rs` | Borrowed, streaming tree rendering with escaped token text and missing-closer annotations. |
 | `src/diagnostic.rs` | Lexical/grouping diagnostic data and short messages. |
 | `src/lexer.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
 | `src/parser/mod.rs` | Private trivia-aware cursor, focused parse errors, and nonempty token-delimited lists. |
@@ -69,6 +70,10 @@ module.
 - Store child IDs, not recursively owned nodes. Group completion metadata must
   reference the last real closing-token child, not add another source occurrence.
 - Keep tree debug output compact and node debug output shallow and ID-based.
+- Keep expanded tree rendering in `Cst::tree`'s `Display` view, not ordinary
+  `Debug`. Stream output iteratively with borrowed child iterators; auxiliary
+  memory must follow depth, not sibling count. Escape source text, include all
+  trivia and invalid input, and annotate missing closers without synthetic leaves.
 - Keep leaf traversal iterative and lazy, using borrowed child iterators so
   auxiliary storage follows nesting depth rather than sibling count. Yield only
   real token IDs; reject out-of-range starting IDs and stay exhausted after `None`.
@@ -101,6 +106,8 @@ module.
   recipes, not groups inferred by the implementation being tested.
 - Add longest-match lexer regressions when introducing overlapping operator
   spellings. Keep `::` atomic; a lone `:` remains invalid input.
+- Update the renderer's exhaustive token-label match when changing vocabulary;
+  take spellings from source slices, not a second spelling table.
 - Follow the workspace rules for inline unit tests and module directories.
 - Keep implemented capabilities distinct from planned work in documentation.
 

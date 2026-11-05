@@ -7,7 +7,8 @@
 //! original text and source locations for token and node IDs.
 //!
 //! [`Cst::leaves`] walks token IDs in a whole tree or subtree without recursive
-//! calls. Unbalanced input still produces a tree and diagnostics; missing closers
+//! calls. [`Cst::tree`] provides an indented view for inspecting its structure.
+//! Unbalanced input still produces a tree and diagnostics; missing closers
 //! add no synthetic tokens. Groups do not identify grammar constructs such as
 //! expressions or type definitions.
 
@@ -19,9 +20,11 @@ use crate::token::{Delimiter, Token};
 
 mod group;
 mod leaves;
+mod tree;
 
 pub use group::group;
 pub use leaves::Leaves;
+pub use tree::RenderedTree;
 
 /// The structural kind of a CST node.
 ///
@@ -106,7 +109,7 @@ impl CstNode {
 /// Construct with [`crate::group`] and walk tokens with [`Self::leaves`]. Neither
 /// operation, nor dropping the tree, recurses through nesting. Debug output
 /// summarizes the root ID and counts without dumping source text or expanding
-/// the tree.
+/// the tree. Use [`Self::tree`] for an expanded, indented view with token text.
 pub struct Cst {
     /// Owns immutable text and the side table: token spans followed by one span
     /// per arena node. Diagnostics allocate no entries.
@@ -186,6 +189,42 @@ impl Cst {
     /// ```
     pub fn leaves(&self, id: CstId) -> Option<Leaves<'_>> {
         Leaves::new(self, id)
+    }
+
+    /// Returns an indented view of a whole tree, subtree, or single token.
+    ///
+    /// Use with `{}` formatting or `.to_string()`. Each node or token occupies
+    /// one line, with two spaces per nesting level. Tokens show their variant
+    /// name and quoted original spelling, escaping quotes, backslashes, and
+    /// control characters. Trivia and invalid input are included; incomplete
+    /// groups are marked `(missing closer)` without adding synthetic tokens.
+    /// There is no trailing newline. IDs, spans, and diagnostics are not printed.
+    ///
+    /// Creating the view borrows the tree without traversing it. Formatting
+    /// streams output without recursive traversal or collecting an intermediate
+    /// string; auxiliary memory follows nesting depth. Deep indentation can make
+    /// output much larger than the source. This is an inspection aid, not a
+    /// serialization format; [`Self::leaves`] can reconstruct original text.
+    ///
+    /// Returns `None` for out-of-range IDs. Supply an ID from this tree; foreign
+    /// IDs with valid indices are not detected.
+    ///
+    /// ```
+    /// use phay_syntax::{group, lex};
+    ///
+    /// let cst = group(lex("([)"));
+    /// let view = cst.tree(cst.root()).unwrap();
+    /// assert_eq!(view.to_string(), concat!(
+    ///     "Root\n",
+    ///     "  Group(Parenthesis)\n",
+    ///     "    OpenParen \"(\"\n",
+    ///     "    Group(Bracket) (missing closer)\n",
+    ///     "      OpenBracket \"[\"\n",
+    ///     "    CloseParen \")\"",
+    /// ));
+    /// ```
+    pub fn tree(&self, id: CstId) -> Option<RenderedTree<'_>> {
+        RenderedTree::new(self, id)
     }
 
     /// Returns lexical and grouping errors ordered by primary span start byte.

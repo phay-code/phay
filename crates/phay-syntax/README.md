@@ -127,6 +127,35 @@ It visits leaves as requested rather than collecting them up front. Traversal
 does not use recursive calls, and its extra memory depends on nesting depth,
 not the number of siblings.
 
+## Inspecting a tree
+
+Use `Cst::tree(id)` with `{}` formatting to inspect nesting and token text:
+
+```rust
+use phay_syntax::{group, lex};
+
+let cst = group(lex("(A, B)"));
+println!("{}", cst.tree(cst.root()).unwrap());
+```
+
+```text
+Root
+  Group(Parenthesis)
+    OpenParen "("
+    Identifier "A"
+    Comma ","
+    Trivia " "
+    Identifier "B"
+    CloseParen ")"
+```
+
+Pass a group or token ID to inspect only that part, with indentation starting at
+zero. Token text is quoted and escaped, including line endings in trivia.
+Incomplete groups are marked `(missing closer)`; invalid input and stray closing
+tokens remain visible. The view does not print IDs, spans, or diagnostics.
+Formatting traverses iteratively and streams output; `.to_string()` collects it
+when needed. Ordinary `Debug` output remains compact and does not expand the tree.
+
 ## Diagnostics and recovery
 
 `Lexed::diagnostics()` reports lexical errors; `Cst::diagnostics()` includes

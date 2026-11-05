@@ -203,6 +203,21 @@ Traversal neither clones tokens nor allocates source spans. Dropping a partially
 consumed iterator drops only its stack, without walking the remaining tree or
 recursively dropping nodes.
 
+## Tree inspection
+
+`Cst::tree(id)` returns a borrowed `RenderedTree` for formatting a whole tree,
+subtree, or single token. It separates expanded inspection output from the compact
+`Debug` implementations: callers explicitly choose when to expose source text.
+Node kinds and token labels show structure, while quoted source slices preserve
+spellings and escape control characters. Incomplete groups carry a missing-closer
+annotation, not a synthetic token.
+
+The renderer in `cst/tree.rs` streams directly to the formatter with a stack of
+borrowed child iterators. It neither clones tokens nor allocates syntax IDs or an
+intermediate output string. Traversal state follows nesting depth; formatting
+work follows output size, including indentation. Deeply nested input can therefore
+produce much more output than its source length despite bounded traversal state.
+
 ## Parser helpers
 
 The private `parser` module reads an existing delimiter tree without changing it.
