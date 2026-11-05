@@ -1,9 +1,11 @@
 //! Structured syntax errors, independent of terminal or editor rendering.
 //!
 //! [`Diagnostic`] describes an error and its main source location, the primary
-//! span. Missing terminators also identify their opener for a related label.
+//! span. Missing lexical terminators and fixed-group closers also identify their
+//! opener for a related label.
 //! [`crate::lex`] reports lexical errors; [`crate::group`] retains them and adds
 //! errors for stray closers and groups missing their closing tokens.
+//! [`crate::parse_type`] adds focused grammar expectations and nesting-limit errors.
 //!
 //! Use the structured fields for editor or terminal annotations, or [`fmt::Display`]
 //! for a short message. Spans refer to the original source and are stored directly
@@ -12,7 +14,38 @@
 use std::fmt;
 
 use crate::source::Span;
-use crate::token::Delimiter;
+use crate::token::{Delimiter, KEYWORDS, OPERATORS, Token};
+
+/// One grammatical requirement at an error location, not a list of alternatives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExpectedSyntax {
+    /// A fixed vocabulary token. Parsers do not use payload-bearing variants here.
+    Token(&'static Token),
+    /// A grammar category, such as "type" or "identifier".
+    Item(&'static str),
+    /// No further significant input after a complete construct.
+    EndOfInput,
+}
+
+impl fmt::Display for ExpectedSyntax {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Token(token) => {
+                if let Some((spelling, _)) = OPERATORS
+                    .iter()
+                    .chain(KEYWORDS)
+                    .find(|(_, value)| value == *token)
+                {
+                    write!(f, "`{spelling}`")
+                } else {
+                    write!(f, "token {token:?}")
+                }
+            }
+            Self::Item(label) => write!(f, "{}", label.escape_debug()),
+            Self::EndOfInput => f.write_str("end of input"),
+        }
+    }
+}
 
 /// One syntax error with a primary source location.
 ///
@@ -21,8 +54,9 @@ use crate::token::Delimiter;
 /// and related opening-delimiter locations.
 ///
 /// Diagnostics do not change or replace the tokens containing malformed input.
-/// Diagnostics emitted by [`crate::lex`] and [`crate::group`] have valid UTF-8
-/// byte spans; constructing this struct directly does not validate its spans.
+/// Diagnostics emitted by [`crate::lex`], [`crate::group`], and
+/// [`crate::parse_type`] have valid UTF-8 byte spans; constructing this struct
+/// directly does not validate its spans.
 ///
 /// ```
 /// use phay_syntax::{diagnostic::DiagnosticKind, lex, source::Span};
@@ -38,9 +72,8 @@ use crate::token::Delimiter;
 pub struct Diagnostic {
     /// The problem and any related location needed to explain it.
     pub kind: DiagnosticKind,
-    /// The offending character, escape, or closing delimiter, or a zero-width
-    /// insertion position for a missing terminator. Offsets are UTF-8 bytes in
-    /// the owning source.
+    /// The offending token or subrange, a group opener, or a zero-width insertion
+    /// position for missing syntax. Offsets are UTF-8 bytes in the owning source.
     pub span: Span,
 }
 
@@ -48,6 +81,7 @@ pub struct Diagnostic {
 ///
 /// [`crate::lex`] emits only the character, escape, string, and comment variants.
 /// [`crate::group`] emits the delimiter variants during recovery.
+/// [`crate::parse_type`] also emits grammar expectations and nesting-limit errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiagnosticKind {
     /// A character outside any recognized token category.
@@ -87,6 +121,16 @@ pub enum DiagnosticKind {
         /// span is a zero-width insertion position at recovery or EOF.
         opening: Span,
     },
+    /// A grammar rule needs one token, item category, or end of input.
+    ExpectedSyntax {
+        /// The single requirement at the primary span.
+        expected: ExpectedSyntax,
+    },
+    /// Generic arguments would exceed the supported recursive-descent depth.
+    TypeNestingLimitExceeded {
+        /// Maximum simultaneously nested generic argument lists.
+        limit: usize,
+    },
 }
 
 impl fmt::Display for Diagnostic {
@@ -118,15 +162,103 @@ impl fmt::Display for Diagnostic {
                 "missing `{}` to close this group",
                 delimiter.closing_spelling()
             ),
+            DiagnosticKind::ExpectedSyntax { expected } => write!(f, "expected {expected}"),
+            DiagnosticKind::TypeNestingLimitExceeded { limit } => {
+                write!(f, "type argument nesting exceeds limit of {limit}")
+            }
         }
     }
 }
 
+/// Stably merges primary-position-ordered streams, preferring the earlier stage
+/// on ties. Neither input is reordered internally and no diagnostics are removed.
+pub(crate) fn merge_diagnostics(
+    earlier: Vec<Diagnostic>,
+    later: Vec<Diagnostic>,
+) -> Vec<Diagnostic> {
+    debug_assert!(
+        earlier
+            .windows(2)
+            .all(|pair| pair[0].span.start <= pair[1].span.start)
+    );
+    debug_assert!(
+        later
+            .windows(2)
+            .all(|pair| pair[0].span.start <= pair[1].span.start)
+    );
+    if earlier.is_empty() {
+        return later;
+    }
+    if later.is_empty() {
+        return earlier;
+    }
+    let mut merged = Vec::with_capacity(earlier.len() + later.len());
+    let mut earlier = earlier.into_iter().peekable();
+    let mut later = later.into_iter().peekable();
+    while let (Some(left), Some(right)) = (earlier.peek(), later.peek()) {
+        if left.span.start <= right.span.start {
+            merged.push(earlier.next().unwrap());
+        } else {
+            merged.push(later.next().unwrap());
+        }
+    }
+    merged.extend(earlier);
+    merged.extend(later);
+    merged
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Diagnostic, DiagnosticKind};
+    use super::{Diagnostic, DiagnosticKind, ExpectedSyntax};
     use crate::source::Span;
     use crate::token::Delimiter;
+
+    #[test]
+    fn grammar_messages_name_one_expectation_or_the_nesting_limit() {
+        use crate::token::Token;
+        for (kind, message) in [
+            (
+                DiagnosticKind::ExpectedSyntax {
+                    expected: ExpectedSyntax::Item("type"),
+                },
+                "expected type",
+            ),
+            (
+                DiagnosticKind::ExpectedSyntax {
+                    expected: ExpectedSyntax::Token(&Token::Comma),
+                },
+                "expected `,`",
+            ),
+            (
+                DiagnosticKind::ExpectedSyntax {
+                    expected: ExpectedSyntax::Token(&Token::Type),
+                },
+                "expected `type`",
+            ),
+            (
+                DiagnosticKind::ExpectedSyntax {
+                    expected: ExpectedSyntax::EndOfInput,
+                },
+                "expected end of input",
+            ),
+            (
+                DiagnosticKind::TypeNestingLimitExceeded { limit: 64 },
+                "type argument nesting exceeds limit of 64",
+            ),
+            (
+                DiagnosticKind::ExpectedSyntax {
+                    expected: ExpectedSyntax::Item("item\ncategory"),
+                },
+                "expected item\\ncategory",
+            ),
+        ] {
+            let diagnostic = Diagnostic {
+                kind,
+                span: Span { start: 0, end: 0 },
+            };
+            assert_eq!(diagnostic.to_string(), message);
+        }
+    }
 
     #[test]
     fn delimiter_messages_use_the_registered_closing_spelling() {

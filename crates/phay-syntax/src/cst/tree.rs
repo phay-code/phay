@@ -13,8 +13,9 @@ use crate::token::Token;
 /// A borrowed tree view, returned by [`Cst::tree`].
 ///
 /// Format with `{}` to inspect nodes and escaped token text in source order, or
-/// use `.to_string()` for owned output. The view can start at a root, group, or
-/// token. See [`Cst::tree`] for the layout and missing-closer annotations.
+/// use `.to_string()` for owned output. The view can start at the root, any
+/// subtree, or a single token. See [`Cst::tree`] for the layout and
+/// missing-closer annotations.
 ///
 /// Formatting traverses iteratively and does not change the tree or allocate
 /// syntax IDs. Its `Debug` implementation remains a compact description of the
@@ -57,7 +58,9 @@ impl fmt::Display for RenderedTree<'_> {
             }
             if let Some(node) = self.cst.node(id) {
                 write!(f, "{:?}", node.kind())?;
-                if matches!(node.kind(), CstKind::Group(_)) && node.closing_delimiter().is_none() {
+                if matches!(node.kind(), CstKind::Group(_) | CstKind::GenericArguments)
+                    && node.closing_delimiter().is_none()
+                {
                     f.write_str(" (missing closer)")?;
                 }
                 pending.push(node.children().iter());

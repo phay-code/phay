@@ -10,7 +10,7 @@ use std::slice;
 use super::Cst;
 use crate::source::CstId;
 
-/// Source-ordered token IDs for a tree, group, or token, from [`Cst::leaves`].
+/// Source-ordered token IDs for a tree, subtree, or token, from [`Cst::leaves`].
 ///
 /// Includes real delimiter tokens, trivia, and invalid input, but never node IDs
 /// or synthesized missing closers. Starting at a token yields that token once;

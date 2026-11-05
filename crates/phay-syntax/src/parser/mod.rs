@@ -9,35 +9,108 @@
 //! `delimited_nonempty`. Fixed delimiter groups instead get their own cursor;
 //! their real opener and closer are outside that cursor's input range.
 //!
-//! The `types` module recognizes type references and records grammar boundaries
-//! as a flat event stream. Constructing grammar CST nodes and reporting or
-//! recovering from grammar errors belong to the entry-point integration.
+//! `parse_type` groups lexical input, invokes the recovering `types` rules, and
+//! passes balanced grammar-boundary events to `build`. Recognition borrows the
+//! delimiter tree; the sink appends grammar nodes only after the cursor drops.
 
 use crate::cst::{Cst, CstKind};
+use crate::diagnostic::{Diagnostic, DiagnosticKind, ExpectedSyntax as Expected};
 use crate::source::{CstId, Span};
 use crate::token::Token;
 
+mod build;
 mod types;
 
-/// One expectation, rather than an accumulated list of possible tokens. Item
-/// labels name grammar categories, such as "type", not semantic constraints.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Expected {
-    /// A fixed token from the language vocabulary.
-    Token(&'static Token),
-    /// One grammar category whose parser must supply its own recognition rules.
-    Item(&'static str),
+/// Maximum simultaneously nested generic argument lists accepted by [`parse_type`].
+///
+/// Deeper input is preserved in an error node and skipped iteratively, rather
+/// than descending further on the call stack. Paths do not consume this budget.
+pub const MAX_TYPE_NESTING: usize = 64;
+
+/// Parses one complete type reference, including qualification and generic arguments.
+///
+/// Consumes lexical output, groups fixed delimiters, and always returns a lossless
+/// CST. Original tokens, IDs, text, and lexical diagnostics are retained. Grammar
+/// nodes describe types, flat `::` paths, segments, and nonempty angle-bracketed
+/// argument lists. Empty lists and trailing commas are errors. No name resolution,
+/// generic arity checking, or other semantic validation is performed.
+///
+/// Errors are available through [`Cst::diagnostics`]. Recovery retains skipped
+/// input in [`CstKind::Error`] nodes and resumes at local path/list boundaries.
+/// Missing syntax adds no synthetic tokens or empty placeholder nodes. Additional
+/// significant input after the type is an error, not a second parsed type.
+/// Leading trivia is attached to the construct consuming it; trailing trivia is
+/// retained under the root unless consumed during recovery. An argument list
+/// begins at its `<`, leaving preceding trivia with the segment.
+///
+/// Recursive descent is bounded by [`MAX_TYPE_NESTING`]. Beyond that limit, an
+/// iterative skip retains the rejected list. CST construction, traversal, and
+/// destruction do not recurse through node ownership.
+///
+/// ```
+/// use phay_syntax::{parse_type, lex, cst::CstKind};
+///
+/// let cst = parse_type(lex("module::Outer<A, B<C>>::Inner<D>"));
+/// assert!(cst.diagnostics().is_empty());
+/// let ty = cst.node(cst.root()).unwrap().children()[0];
+/// assert_eq!(cst.node(ty).unwrap().kind(), CstKind::Type);
+/// assert_eq!(cst.leaves(cst.root()).unwrap().count(), cst.tokens().len());
+///
+/// let broken = parse_type(lex("Outer<A,>"));
+/// assert_eq!(broken.diagnostics().len(), 1);
+/// assert_eq!(broken.source().text(), "Outer<A,>");
+/// ```
+pub fn parse_type(lexed: crate::Lexed) -> Cst {
+    let mut cst = crate::group(lexed);
+    let mut events = Vec::new();
+    let mut recovery = types::Recovery::default();
+    {
+        let mut cursor = Cursor::new(&cst, cst.root()).unwrap();
+        if let Err(error) = types::parse_type(&mut cursor, &mut events, &mut recovery) {
+            recovery.report(error);
+            types::skip_unexpected(&mut cursor, &mut events, |token| {
+                matches!(token, Some(Token::Identifier(_)))
+            });
+            if cursor.peek().is_some() {
+                types::parse_type(&mut cursor, &mut events, &mut recovery).unwrap();
+            }
+        }
+        if cursor.peek().is_some() {
+            let error = cursor.error(Expected::EndOfInput);
+            if recovery
+                .diagnostics
+                .last()
+                .is_none_or(|diagnostic| diagnostic.span != error.span)
+            {
+                recovery.report(error);
+            }
+            types::skip_unexpected(&mut cursor, &mut events, |_| false);
+        }
+    }
+    build::apply(&mut cst, &events, recovery.diagnostics);
+    cst
 }
 
-/// A focused parsing failure. Ranges are UTF-8 bytes in the cursor's source and
-/// allocate no CST identity. Reporting, merging, and recovery belong to grammar
-/// entry points; these helpers return the first error without changing the tree.
+/// A focused recognition failure from a rule or strict helper. Ranges are UTF-8
+/// bytes and allocate no CST identity. Recovery converts this into a public
+/// diagnostic; strict helpers themselves do not rewind or synchronize input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ParseError {
     /// The single token or item category needed at this point.
     expected: Expected,
     /// The next token's span, a nested group's opener, or an empty boundary span.
     span: Span,
+}
+
+impl From<ParseError> for Diagnostic {
+    fn from(error: ParseError) -> Self {
+        Self {
+            kind: DiagnosticKind::ExpectedSyntax {
+                expected: error.expected,
+            },
+            span: error.span,
+        }
+    }
 }
 
 /// A parsed token-delimited list. Punctuation IDs refer only to real tokens;
@@ -53,8 +126,9 @@ struct Delimited<T> {
 }
 
 /// Reads a root or group interior without flattening nested groups. Position is
-/// a raw child index, not a count of significant items. It advances monotonically
-/// only after consuming an item; lookahead and failed expectations do not move it.
+/// a raw child index, not a count of significant items. Token helpers advance
+/// after consuming an item; recovery can also consume trailing trivia at a scope
+/// boundary. Position stays monotone; lookahead and failed expectations do not move it.
 struct Cursor<'a> {
     /// The immutable delimiter tree that owns all child IDs and source spans.
     cst: &'a Cst,
@@ -68,8 +142,9 @@ struct Cursor<'a> {
 }
 
 impl<'a> Cursor<'a> {
-    /// Creates a cursor for a node from `cst`. Returns `None` for token or
-    /// out-of-range IDs; as elsewhere, valid foreign indices cannot be detected.
+    /// Creates a cursor for a root or fixed group from `cst`. Returns `None` for
+    /// tokens, grammar nodes, and out-of-range IDs; valid foreign indices cannot
+    /// be detected.
     fn new(cst: &'a Cst, parent: CstId) -> Option<Self> {
         let node = cst.node(parent)?;
         let span = cst.source().span(parent).unwrap();
@@ -83,6 +158,7 @@ impl<'a> Cursor<'a> {
                     .unwrap_or(span.end);
                 (&node.children()[1..end], boundary)
             }
+            _ => return None,
         };
         Some(Self {
             cst,
@@ -226,9 +302,538 @@ impl<'a> Cursor<'a> {
 #[cfg(test)]
 mod tests {
     use super::{Cursor, Delimited, Expected, ParseError};
+    use crate::cst::CstKind;
+    use crate::diagnostic::DiagnosticKind;
     use crate::source::{CstId, Source, Span};
     use crate::token::Token;
     use crate::{Cst, group, lex};
+    use proptest::prelude::*;
+
+    /// Checks the public parser against lexical output and independent structural
+    /// invariants, without depending on event construction or recovery internals.
+    fn assert_parse(source: &str) -> Cst {
+        let lexed = lex(source);
+        let tokens = lexed.tokens().to_vec();
+        let spans: Vec<_> = (0..tokens.len())
+            .map(|index| lexed.source().span(lexed.token_id(index).unwrap()).unwrap())
+            .collect();
+        let grouped = group(lex(source));
+        let cst = super::parse_type(lexed);
+        assert_eq!(cst.tokens(), tokens);
+        assert_eq!(cst.source().text(), source);
+        for (index, span) in spans.iter().enumerate() {
+            assert_eq!(cst.source().span(cst.token_id(index).unwrap()), Some(*span));
+        }
+        // Previously allocated group/root IDs and spans remain source-local and
+        // valid even though the root receives new edges to grammar nodes.
+        for index in tokens.len()..grouped.source().span_count() {
+            let id = grouped.source().id(index).unwrap();
+            assert_eq!(cst.source().span(id), grouped.source().span(id));
+            assert_eq!(
+                cst.node(id).unwrap().kind(),
+                grouped.node(id).unwrap().kind()
+            );
+        }
+        let mut seen = vec![false; cst.source().span_count()];
+        let mut stack = vec![cst.root()];
+        let mut leaves = Vec::new();
+        let mut roots = 0;
+        while let Some(id) = stack.pop() {
+            assert!(!seen[id.index()], "repeated source occurrence or cycle");
+            seen[id.index()] = true;
+            let span = cst.source().span(id).unwrap();
+            assert!(source.get(span.range()).is_some());
+            if let Some(node) = cst.node(id) {
+                let mut end = span.start;
+                for child in node.children() {
+                    let span = cst.source().span(*child).unwrap();
+                    assert_eq!(span.start, end, "child ranges must be contiguous");
+                    end = span.end;
+                }
+                assert_eq!(end, span.end);
+                if node.kind() == CstKind::Root {
+                    roots += 1;
+                    assert_eq!(id, cst.root());
+                    assert_eq!(
+                        span,
+                        Span {
+                            start: 0,
+                            end: source.len()
+                        }
+                    );
+                } else {
+                    assert!(!node.children().is_empty());
+                    assert!(span.start < span.end);
+                }
+                match node.kind() {
+                    CstKind::Group(delimiter) => {
+                        assert_eq!(
+                            cst.token(node.opening_delimiter().unwrap()),
+                            Some(delimiter.opening_token())
+                        );
+                        if let Some(closing) = node.closing_delimiter() {
+                            assert_eq!(cst.token(closing), Some(delimiter.closing_token()));
+                            assert_eq!(node.children().last(), Some(&closing));
+                        }
+                    }
+                    CstKind::GenericArguments => {
+                        assert_eq!(
+                            cst.token(node.opening_delimiter().unwrap()),
+                            Some(&Token::LessThan)
+                        );
+                        if let Some(closing) = node.closing_delimiter() {
+                            assert_eq!(cst.token(closing), Some(&Token::GreaterThan));
+                            assert_eq!(node.children().last(), Some(&closing));
+                        }
+                    }
+                    _ => {
+                        assert_eq!(node.opening_delimiter(), None);
+                        assert_eq!(node.closing_delimiter(), None);
+                    }
+                }
+                if node.kind() == CstKind::Type {
+                    assert_eq!(node.children().len(), 1);
+                    assert_eq!(
+                        cst.node(node.children()[0]).unwrap().kind(),
+                        CstKind::TypeRef
+                    );
+                }
+                stack.extend(node.children().iter().rev().copied());
+            } else {
+                assert!(cst.token(id).is_some());
+                leaves.push(id);
+            }
+        }
+        assert_eq!(roots, 1);
+        assert!(
+            seen.into_iter().all(|seen| seen),
+            "no detached arena entries"
+        );
+        let expected: Vec<_> = (0..tokens.len())
+            .map(|index| cst.token_id(index).unwrap())
+            .collect();
+        assert_eq!(leaves, expected);
+        assert_eq!(
+            cst.leaves(cst.root()).unwrap().collect::<Vec<_>>(),
+            expected
+        );
+        let reconstructed: String = leaves
+            .iter()
+            .map(|id| cst.source().slice(*id).unwrap())
+            .collect();
+        assert_eq!(reconstructed, source);
+        assert!(
+            cst.diagnostics()
+                .windows(2)
+                .all(|pair| pair[0].span.start <= pair[1].span.start)
+        );
+        for diagnostic in cst.diagnostics() {
+            assert!(source.get(diagnostic.span.range()).is_some());
+            assert!(diagnostic.to_string().chars().all(|ch| !ch.is_control()));
+        }
+        let retained: Vec<_> = cst
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| {
+                !matches!(
+                    diagnostic.kind,
+                    DiagnosticKind::ExpectedSyntax { .. }
+                        | DiagnosticKind::TypeNestingLimitExceeded { .. }
+                )
+            })
+            .copied()
+            .collect();
+        assert_eq!(retained, grouped.diagnostics());
+        cst
+    }
+
+    /// Selects grammar nodes in source preorder, independently of arena order.
+    fn grammar_nodes(cst: &Cst) -> Vec<CstId> {
+        let mut result = Vec::new();
+        let mut stack = vec![cst.root()];
+        while let Some(id) = stack.pop() {
+            if let Some(node) = cst.node(id) {
+                if !matches!(node.kind(), CstKind::Root | CstKind::Group(_)) {
+                    result.push(id);
+                }
+                stack.extend(node.children().iter().rev().copied());
+            }
+        }
+        result
+    }
+
+    #[test]
+    fn public_type_parsing_builds_flat_paths_and_real_generic_delimiters() {
+        let cst = assert_parse(" /*é*/ module::Outer<A, B<C>>::Inner<D> //tail");
+        assert!(cst.diagnostics().is_empty());
+        let root = cst.node(cst.root()).unwrap();
+        assert_eq!(root.children().len(), 3); // Type, whitespace, line comment.
+        let reference = cst
+            .node(cst.node(root.children()[0]).unwrap().children()[0])
+            .unwrap();
+        let segments: Vec<_> = reference
+            .children()
+            .iter()
+            .filter_map(|id| {
+                (cst.node(*id)
+                    .is_some_and(|node| node.kind() == CstKind::TypeSegment))
+                .then_some(cst.source().slice(*id).unwrap())
+            })
+            .collect();
+        assert_eq!(segments, [" /*é*/ module", "Outer<A, B<C>>", "Inner<D>"]);
+        let dump = cst.tree(cst.root()).unwrap().to_string();
+        assert!(dump.contains("GenericArguments"));
+        assert!(!dump.contains("missing closer"));
+    }
+
+    #[test]
+    fn argument_recovery_retains_later_items_without_cascading() {
+        for (source, expected, item_names) in [
+            ("A<>", Expected::Item("type"), vec![]),
+            ("A<B,>", Expected::Item("type"), vec!["B"]),
+            ("A<B,,C,D>", Expected::Item("type"), vec!["B", "C", "D"]),
+            (
+                "A<B C,D>",
+                Expected::Token(&Token::Comma),
+                vec!["B", " C", "D"],
+            ),
+            ("A<(B, C), D>", Expected::Item("type"), vec![" D"]),
+            (
+                "A<B [C, D], E>",
+                Expected::Token(&Token::Comma),
+                vec!["B", " E"],
+            ),
+            (
+                "A<B = <X,Y>, C>",
+                Expected::Token(&Token::Comma),
+                vec!["B", " C"],
+            ),
+            ("A<::B,C>", Expected::Item("type"), vec!["B", "C"]),
+            ("A<\"x,y>\",B>", Expected::Item("type"), vec!["B"]),
+        ] {
+            let cst = assert_parse(source);
+            assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
+            assert_eq!(
+                cst.diagnostics()[0].kind,
+                DiagnosticKind::ExpectedSyntax { expected }
+            );
+            let list = grammar_nodes(&cst)
+                .into_iter()
+                .find(|id| cst.node(*id).unwrap().kind() == CstKind::GenericArguments)
+                .unwrap();
+            let arguments: Vec<_> = cst
+                .node(list)
+                .unwrap()
+                .children()
+                .iter()
+                .filter_map(|id| {
+                    (cst.node(*id)
+                        .is_some_and(|node| node.kind() == CstKind::Type))
+                    .then_some(cst.source().slice(*id).unwrap())
+                })
+                .collect();
+            assert_eq!(arguments, item_names, "{source:?}");
+            assert!(cst.node(list).unwrap().closing_delimiter().is_some());
+        }
+    }
+
+    #[test]
+    fn path_recovery_and_extra_input_do_not_parse_a_second_root_type() {
+        for source in [
+            "A::",
+            "A::::B",
+            "A::, B",
+            "A B<C>",
+            "@ A::B",
+            "A<B<C,>,D>",
+            "A<B /*tail*/",
+            "",
+            " /*é*/ ",
+        ] {
+            let cst = assert_parse(source);
+            assert!(!cst.diagnostics().is_empty(), "{source:?}");
+        }
+        let cst = assert_parse("A B<C>");
+        assert_eq!(cst.diagnostics().len(), 1);
+        assert_eq!(
+            cst.diagnostics()[0].kind,
+            DiagnosticKind::ExpectedSyntax {
+                expected: Expected::EndOfInput
+            }
+        );
+        let root = cst.node(cst.root()).unwrap();
+        assert_eq!(cst.node(root.children()[1]).unwrap().kind(), CstKind::Error);
+        assert_eq!(cst.source().slice(root.children()[1]), Some(" B<C>"));
+        let cst = assert_parse("A::, B");
+        assert_eq!(cst.diagnostics().len(), 1); // Missing segment already explains the comma.
+        let cst = assert_parse("A<B /*tail*/");
+        assert!(
+            cst.tree(cst.root())
+                .unwrap()
+                .to_string()
+                .contains("GenericArguments (missing closer)")
+        );
+    }
+
+    #[test]
+    fn earlier_stage_diagnostics_win_ties_without_losing_duplicates() {
+        let cst = assert_parse("A<@>");
+        assert!(matches!(
+            cst.diagnostics()[0].kind,
+            DiagnosticKind::UnrecognizedCharacter { .. }
+        ));
+        assert!(matches!(
+            cst.diagnostics()[1].kind,
+            DiagnosticKind::ExpectedSyntax { .. }
+        ));
+        assert_eq!(cst.diagnostics()[0].span, cst.diagnostics()[1].span);
+        let cst = assert_parse("]");
+        assert!(matches!(
+            cst.diagnostics()[0].kind,
+            DiagnosticKind::UnexpectedClosingDelimiter { .. }
+        ));
+        assert!(matches!(
+            cst.diagnostics()[1].kind,
+            DiagnosticKind::ExpectedSyntax { .. }
+        ));
+        let cst = assert_parse("A<B<C");
+        assert_eq!(cst.diagnostics().len(), 2);
+        assert_eq!(cst.diagnostics()[0], cst.diagnostics()[1]);
+        let cst = assert_parse("A<B<( /*");
+        let at_eof: Vec<_> = cst
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.span.start == cst.source().text().len())
+            .collect();
+        assert_eq!(at_eof.len(), 3);
+        assert!(matches!(
+            at_eof[0].kind,
+            DiagnosticKind::UnterminatedBlockComment { .. }
+        ));
+        assert!(matches!(
+            at_eof[1].kind,
+            DiagnosticKind::MissingClosingDelimiter { .. }
+        ));
+        assert!(matches!(
+            at_eof[2].kind,
+            DiagnosticKind::ExpectedSyntax { .. }
+        ));
+    }
+
+    #[test]
+    fn the_nesting_guard_skips_rejected_lists_and_restores_its_budget() {
+        for nesting in [
+            super::MAX_TYPE_NESTING - 1,
+            super::MAX_TYPE_NESTING,
+            super::MAX_TYPE_NESTING + 1,
+            4096,
+        ] {
+            let source = format!("{}X{}", "A<".repeat(nesting), ">".repeat(nesting));
+            let cst = assert_parse(&source);
+            if nesting <= super::MAX_TYPE_NESTING {
+                assert!(cst.diagnostics().is_empty());
+            } else {
+                assert_eq!(cst.diagnostics().len(), 1);
+                assert_eq!(
+                    cst.diagnostics()[0].kind,
+                    DiagnosticKind::TypeNestingLimitExceeded {
+                        limit: super::MAX_TYPE_NESTING
+                    }
+                );
+            }
+        }
+        let chain = format!(
+            "{}X{}",
+            "A<".repeat(super::MAX_TYPE_NESTING),
+            ">".repeat(super::MAX_TYPE_NESTING)
+        );
+        let cst = assert_parse(&format!("Root<{chain}, {chain}>"));
+        assert_eq!(cst.diagnostics().len(), 2);
+        assert!(cst.diagnostics().iter().all(|diagnostic| matches!(
+            diagnostic.kind,
+            DiagnosticKind::TypeNestingLimitExceeded { .. }
+        )));
+        let rejected = 2 * (super::MAX_TYPE_NESTING - 1) + 1;
+        assert_eq!(cst.diagnostics()[0].span.start, "Root<".len() + rejected);
+        assert_eq!(
+            cst.diagnostics()[1].span.start,
+            "Root<".len() + chain.len() + 2 + rejected
+        );
+        let incomplete = assert_parse(&format!("{}X", "A<".repeat(4096)));
+        assert_eq!(incomplete.diagnostics().len(), super::MAX_TYPE_NESTING + 1);
+        assert!(matches!(
+            incomplete.diagnostics()[0].kind,
+            DiagnosticKind::TypeNestingLimitExceeded { .. }
+        ));
+    }
+
+    #[test]
+    fn wide_paths_and_argument_lists_materialize_without_recursive_ownership() {
+        let path = std::iter::repeat_n("A", 4096)
+            .collect::<Vec<_>>()
+            .join("::");
+        let arguments = std::iter::repeat_n("A", 4096).collect::<Vec<_>>().join(",");
+        for source in [path, format!("Outer<{arguments}>")] {
+            let cst = assert_parse(&source);
+            assert!(cst.diagnostics().is_empty());
+            drop(cst);
+        }
+    }
+
+    #[test]
+    fn every_utf8_truncation_of_representative_inputs_stays_lossless() {
+        for source in [
+            " /*é🦀*/ Outer<A::B<C>, D>::Tail //end\r\n",
+            "A<B,,[C), D<@>>::E /*unterminated",
+            "@ \"broken\\q\" A<B<C>>::D extra",
+        ] {
+            for end in 0..=source.len() {
+                if source.is_char_boundary(end) {
+                    assert_parse(&source[..end]);
+                }
+            }
+        }
+    }
+
+    /// Bounded independent recognizer for an alphabet of identifiers and type
+    /// punctuation. It has no recovery and accepts only a complete input sequence.
+    fn reference_type(tokens: &[&str], position: &mut usize) -> bool {
+        loop {
+            if tokens.get(*position) != Some(&"A") {
+                return false;
+            }
+            *position += 1;
+            if tokens.get(*position) == Some(&"<") {
+                *position += 1;
+                if !reference_type(tokens, position) {
+                    return false;
+                }
+                while tokens.get(*position) == Some(&",") {
+                    *position += 1;
+                    if !reference_type(tokens, position) {
+                        return false;
+                    }
+                }
+                if tokens.get(*position) != Some(&">") {
+                    return false;
+                }
+                *position += 1;
+            }
+            if tokens.get(*position) != Some(&"::") {
+                return true;
+            }
+            *position += 1;
+        }
+    }
+
+    #[test]
+    fn all_short_punctuation_sequences_agree_with_an_independent_recognizer() {
+        let alphabet = ["A", "::", "<", ">", ","];
+        for length in 0..=5 {
+            for mut code in 0..5usize.pow(length) {
+                let tokens: Vec<_> = (0..length)
+                    .map(|_| {
+                        let token = alphabet[code % 5];
+                        code /= 5;
+                        token
+                    })
+                    .collect();
+                let mut position = 0;
+                let valid = reference_type(&tokens, &mut position) && position == tokens.len();
+                let source = tokens.join(" ");
+                let cst = assert_parse(&source);
+                assert_eq!(cst.diagnostics().is_empty(), valid, "{source:?}");
+            }
+        }
+    }
+
+    /// A bounded test recipe supplies expected grammar independently of parsing.
+    #[derive(Clone, Debug)]
+    struct TypeRecipe(Vec<(String, Option<Vec<TypeRecipe>>)>);
+
+    impl TypeRecipe {
+        fn source(&self) -> String {
+            self.0
+                .iter()
+                .map(|(name, arguments)| match arguments {
+                    Some(arguments) => format!(
+                        "{name} /*é*/ < {} >",
+                        arguments
+                            .iter()
+                            .map(Self::source)
+                            .collect::<Vec<_>>()
+                            .join(" , ")
+                    ),
+                    None => name.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(" :: ")
+        }
+
+        fn outline(&self, output: &mut Vec<(CstKind, Option<String>)>) {
+            output.push((CstKind::Type, None));
+            output.push((CstKind::TypeRef, None));
+            for (name, arguments) in &self.0 {
+                output.push((CstKind::TypeSegment, Some(name.clone())));
+                if let Some(arguments) = arguments {
+                    output.push((CstKind::GenericArguments, None));
+                    for argument in arguments {
+                        argument.outline(output);
+                    }
+                }
+            }
+        }
+    }
+
+    fn type_recipes() -> BoxedStrategy<TypeRecipe> {
+        let name =
+            prop::sample::select(vec!["A", "B", "_X", "module", "Type"]).prop_map(str::to_owned);
+        prop::collection::vec(name.clone().prop_map(|name| (name, None)), 1..4)
+            .prop_map(TypeRecipe)
+            .prop_recursive(3, 48, 6, move |inner| {
+                prop::collection::vec(
+                    (
+                        name.clone(),
+                        prop::option::of(prop::collection::vec(inner, 1..4)),
+                    ),
+                    1..4,
+                )
+                .prop_map(TypeRecipe)
+            })
+            .boxed()
+    }
+
+    proptest! {
+        #[test]
+        fn generated_type_recipes_preserve_their_grammar(recipe in type_recipes()) {
+            let source = recipe.source();
+            let cst = assert_parse(&source);
+            prop_assert!(cst.diagnostics().is_empty());
+            let mut expected = Vec::new();
+            recipe.outline(&mut expected);
+            let actual: Vec<_> = grammar_nodes(&cst).into_iter().map(|id| {
+                let node = cst.node(id).unwrap();
+                let name = if node.kind() == CstKind::TypeSegment {
+                    node.children().iter().find_map(|id| match cst.token(*id) {
+                        Some(Token::Identifier(name)) => Some(name.clone()), _ => None,
+                    })
+                } else { None };
+                (node.kind(), name)
+            }).collect();
+            prop_assert_eq!(actual, expected);
+        }
+
+        #[test]
+        fn arbitrary_utf8_parsing_preserves_every_source_occurrence(chars in prop::collection::vec(any::<char>(), 0..128)) {
+            assert_parse(&chars.into_iter().collect::<String>());
+        }
+
+        #[test]
+        fn malformed_fragment_streams_recover_without_losing_text(parts in prop::collection::vec(
+            prop::sample::select(vec!["A", "::", "<", ">", ",", "(", ")", "[", "]", "{", "}", "/*é*/", "\n", "@", "\"x\"", "type"]), 0..80)) {
+            assert_parse(&parts.join(" "));
+        }
+    }
 
     /// Recognizes identifiers only, isolating list-helper tests from type grammar.
     fn identifier(cursor: &mut Cursor<'_>) -> Result<CstId, ParseError> {

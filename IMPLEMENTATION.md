@@ -11,16 +11,14 @@ test inventories, or historical benchmark logs.
 
 Diagnostics in `phay-syntax` provide structured syntax errors and short messages,
 but no source excerpts, line/column conversion, or terminal/editor rendering.
-Expose type-reference parsing through a public entry point before adding type
-definitions. Build grammar CST nodes from the internal parsers' boundary events,
-retaining original tokens, punctuation, trivia, and malformed input. Define how
-the entry point handles remaining significant input after a parsed type.
+Add type definitions and the remaining type and expression grammar beyond type
+references. Keep parser recovery local as more grammatical contexts become
+available; the standalone type entry point currently rejects additional
+significant input rather than parsing another construct.
 
-Integrate grammar error reporting, diagnostic ordering, and localized recovery;
-the parsers currently return private errors and leave partial events on failure.
-Guard generic-argument nesting before exposing recursive descent to untrusted
-input: recognition currently uses call-stack space proportional to nesting.
-Add broader generated grammar and recovery verification with that integration.
+Type parsing limits generic nesting to 64 lists to bound recursive-descent stack
+use. Supporting deeper valid types requires revisiting that limit or replacing
+recursive recognition; rejected text is retained and skipped iteratively.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 
 ## Planned typing work

@@ -5,7 +5,7 @@
 
 use super::{Cst, CstKind, CstNode};
 use crate::Lexed;
-use crate::diagnostic::{Diagnostic, DiagnosticKind};
+use crate::diagnostic::{Diagnostic, DiagnosticKind, merge_diagnostics};
 use crate::source::{CstId, Source, Span};
 use crate::token::{DELIMITERS, Delimiter};
 
@@ -139,43 +139,6 @@ pub fn group(lexed: Lexed) -> Cst {
         root,
         diagnostics: merge_diagnostics(lexical_diagnostics, grouping_diagnostics),
     }
-}
-
-/// Stably merges streams ordered by primary start byte, choosing lexical errors
-/// first on ties. Scanning and recovery each emit nondecreasing positions, so no
-/// sort is needed. Consumes both streams without changing diagnostic data or
-/// allocating syntax IDs; when either is empty, reuses the other vector.
-fn merge_diagnostics(lexical: Vec<Diagnostic>, grouping: Vec<Diagnostic>) -> Vec<Diagnostic> {
-    debug_assert!(
-        lexical
-            .windows(2)
-            .all(|pair| pair[0].span.start <= pair[1].span.start)
-    );
-    debug_assert!(
-        grouping
-            .windows(2)
-            .all(|pair| pair[0].span.start <= pair[1].span.start)
-    );
-    if lexical.is_empty() {
-        return grouping;
-    }
-    if grouping.is_empty() {
-        return lexical;
-    }
-
-    let mut merged = Vec::with_capacity(lexical.len() + grouping.len());
-    let mut lexical = lexical.into_iter().peekable();
-    let mut grouping = grouping.into_iter().peekable();
-    while let (Some(left), Some(right)) = (lexical.peek(), grouping.peek()) {
-        if left.span.start <= right.span.start {
-            merged.push(lexical.next().unwrap());
-        } else {
-            merged.push(grouping.next().unwrap());
-        }
-    }
-    merged.extend(lexical);
-    merged.extend(grouping);
-    merged
 }
 
 /// An open group. Its first child is the real opener; nested groups and ordinary
@@ -376,6 +339,7 @@ mod tests {
                             assert_eq!(node.children().last(), Some(&closing));
                         }
                     }
+                    _ => panic!("delimiter grouping must not construct grammar nodes"),
                 }
                 stack.extend(node.children().iter().rev().copied());
             } else {
@@ -420,6 +384,7 @@ mod tests {
                 }
                 DiagnosticKind::UnrecognizedCharacter { .. }
                 | DiagnosticKind::UnsupportedEscape { .. } => {}
+                _ => panic!("delimiter grouping must not emit grammar diagnostics"),
             }
         }
     }

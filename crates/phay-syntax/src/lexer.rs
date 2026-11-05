@@ -488,6 +488,10 @@ mod tests {
                 | DiagnosticKind::MissingClosingDelimiter { .. } => {
                     panic!("the lexer must not emit grouping diagnostics");
                 }
+                DiagnosticKind::ExpectedSyntax { .. }
+                | DiagnosticKind::TypeNestingLimitExceeded { .. } => {
+                    panic!("the lexer must not emit grammar diagnostics");
+                }
             }
         }
     }

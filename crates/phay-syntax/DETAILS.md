@@ -1,10 +1,10 @@
 # Syntax front-end design
 
-`phay-syntax` separates token recognition from delimiter grouping while preserving
-the original source. This guide explains the representations and algorithm
-choices. Start with the [README](README.md) for usage and supported syntax;
-Rustdoc defines API contracts. The [implementation notes](../../IMPLEMENTATION.md)
-describe unfinished work.
+`phay-syntax` separates token recognition, delimiter grouping, and type parsing
+while preserving the original source. This guide explains the representations
+and algorithm choices. Start with the [README](README.md) for usage and supported
+syntax; Rustdoc defines API contracts. The
+[implementation notes](../../IMPLEMENTATION.md) describe unfinished work.
 
 ## Stages and boundaries
 
@@ -24,10 +24,11 @@ the leaves can reconstruct the source exactly.
 Locations use *spans*, UTF-8 byte ranges, and IDs for looking up those ranges.
 Spans are stored separately from tokens and tree nodes.
 
-Neither stage resolves names, checks types, or performs semantic validation.
+No stage resolves names, checks types, or performs semantic validation.
 The crate is independent of `phay-typing`; a later compiler crate will consume
-both libraries. Internal parsers recognize type references, but no public grammar
-entry point or grammar CST nodes are implemented.
+both libraries. `parse_type` groups lexical output and then recognizes one type
+reference, adding grammar nodes and recovering locally. Type definitions and the
+remaining type and expression grammar are not implemented.
 
 Tokenization, grouping, and grammar parsing are hand-written and specific to
 phay, rather than provided by a configurable parsing library.
@@ -107,8 +108,10 @@ a missing closer. Diagnostics are ordered by primary span start byte, not the
 related opener. At a shared position, lexical errors come first, and grouping
 errors retain recovery order, innermost first when groups finish together.
 Lexical error data and relative order are preserved; no errors are deduplicated.
+Type parsing merges a third stream after grouping, with grammar errors following
+both earlier stages on ties. Grammar errors retain their emission order too.
 
-Scanning and grouping each emit errors at nondecreasing primary positions.
+Scanning, grouping, and type parsing emit errors at nondecreasing primary positions.
 `merge_diagnostics` combines these streams with a stable linear merge rather
 than sorting the result. Consuming both vectors keeps diagnostic data intact
 without allocating syntax IDs. When either stream is empty, the other vector
@@ -141,11 +144,15 @@ Dropping a tree therefore does not recurse through its nesting. Tree debug outpu
 shows the root ID and counts; node debug output shows kind and child IDs without
 expanding descendants or spans.
 
-`CstKind` distinguishes the root from a delimiter group. The root covers all
-source text, including trivia and empty input. A group's opening delimiter is
-its first child. A present closing delimiter is its last child and is also
-referenced by completion metadata, not duplicated as a second leaf. An absent
+`CstKind` distinguishes the root, delimiter groups, and type grammar/error nodes.
+The root covers all source text, including trivia and empty input. A group's
+opening delimiter is its first child. A present closing delimiter is its last
+child and is also referenced by completion metadata, not duplicated as a second
+leaf. An absent
 closer is represented by `None` and contributes no synthetic token or text.
+Generic argument lists use the same real-delimiter accessors; their `<` is the
+first child, with any preceding trivia attached to the type segment instead.
+Other grammar nodes expose their structure through source-ordered children.
 
 Token IDs precede node IDs, so lookups can distinguish them by index range.
 Private node fields and arena writes preserve one tree without shared children
@@ -210,7 +217,8 @@ subtree, or single token. It separates expanded inspection output from the compa
 `Debug` implementations: callers explicitly choose when to expose source text.
 Node kinds and token labels show structure, while quoted source slices preserve
 spellings and escape control characters. Incomplete groups carry a missing-closer
-annotation, not a synthetic token.
+annotation, not a synthetic token. This also applies to incomplete generic lists
+in a type-parsed CST.
 
 The renderer in `cst/tree.rs` streams directly to the formatter with a stack of
 borrowed child iterators. It neither clones tokens nor allocates syntax IDs or an
@@ -220,9 +228,9 @@ produce much more output than its source length despite bounded traversal state.
 
 ## Parser helpers
 
-The private `parser` module reads an existing delimiter tree without changing it.
-Its cursor stays within a root or group interior and treats nested groups as
-single items. For example, the comma in `(A, B)` cannot accidentally become a
+Recognition in the private `parser` module reads a delimiter tree without
+changing it. Its cursor stays within a root or group interior and treats nested
+groups as single items. For example, the comma in `(A, B)` cannot accidentally become a
 separator in an enclosing angle-bracketed list. A complete group's closing token
 is outside its cursor; an incomplete group ends at the recovery boundary.
 
@@ -240,13 +248,12 @@ are entered with another cursor rather than parsed as token-delimited lists.
 Failures carry one expected token or item category and a source span. A group
 error highlights its opener; a scope boundary uses an empty insertion span.
 The helpers return errors without rollback, recovery, or changes to the CST's
-lexical/grouping diagnostics. Grammar entry points must supply reporting and
-recovery policies.
+lexical/grouping diagnostics. The grammar rules supply reporting and recovery
+policies around these strict helpers.
 
 ## Type-reference grammar
 
-The internal type parsers recognize these rules; they do not yet provide a public
-parsing operation:
+`parse_type(lexed)` groups input and recognizes these rules:
 
 ```text
 Type             = TypeRef
@@ -264,19 +271,49 @@ Each rule has a separate recursive-descent function in `parser/types.rs`. The
 type-reference parser loops over path segments rather than building a binary
 tree for `::`. Generic arguments call back into the type parser, so nested lists
 consume their own closing brackets. Parsers consume one prefix within a cursor's
-scope; checking for extra input belongs to an entry point. Seeing `::` or `<`
-commits to completing that construct, rather than accepting the prefix before it
-when the remaining construct is malformed.
+scope; the public entry point diagnoses extra significant input after the type
+and retains it in an error node. Seeing `::` or `<` commits to completing that
+construct, rather than accepting the prefix before it when the remaining
+construct is malformed.
 
 The parsers record start and finish events at raw cursor positions. These events
 describe nested grammar ranges without allocating source IDs or changing the
 delimiter tree. Ranges refer to the original children, so punctuation and trivia
 remain available for CST construction. A flat event vector also avoids recursive
-ownership of parser output. Grammar-node construction is separate from recognition;
-the existing CST still contains only roots and delimiter groups.
+ownership of parser output. After the cursor drops, `parser/build.rs` consumes
+the events with an explicit stack. Each gap between boundaries supplies raw
+children to exactly one node; completed grammar children attach by ID. The sink
+appends nodes and spans together, then replaces the original root's child edges.
+The root ID and all previously allocated spans stay valid, with no detached arena
+nodes or duplicated token occurrences. Grammar nodes can be allocated after the
+root, unlike the grouping pass's child-before-parent allocation order.
 
-Successful events are balanced and position-ordered. Leading trivia enters the
-range of the construct that consumes it, and trailing trivia stays with the
-cursor unless subsequent punctuation consumes it. On failure the parsers return
-one private error without rewinding input or completing events. Partial output
-must be discarded; diagnostic integration and recovery are unfinished work.
+Events remain balanced and position-ordered even during recovery. Leading trivia
+enters the range of the construct that consumes it, and trailing trivia stays
+with the cursor unless subsequent punctuation or recovery consumes it. Argument-list
+events begin at `<`, so the real opener is their first child. Empty placeholder
+nodes are never emitted; a missing segment, argument, or closer is represented
+by a diagnostic, not synthesized syntax.
+
+### Recovery and depth limits
+
+Rules report one expected token or item category at a time. Path recovery resumes
+at an identifier or `::`, without consuming an enclosing comma or `>`. List
+recovery resumes at an identifier, comma, or `>`; a missing comma can therefore
+retain the next argument rather than discarding it. Skipped fixed groups stay
+atomic, and skipped angle lists use an iterative depth counter so their internal
+commas cannot become outer synchronization points. Skipped ranges become `Error`
+nodes. Initial recognition errors change no events, while committed constructs
+complete their events after local recovery. The root suppresses an extra
+end-of-input error at a token already explained by a missing path segment.
+
+Generic argument recognition uses the call stack, bounded by `MAX_TYPE_NESTING`
+(64 simultaneously active lists). A rejected list is preserved and skipped
+iteratively before another recursive call. The budget is restored for following
+arguments, and path length does not consume it. CST construction, leaf traversal,
+rendering, and destruction remain iterative regardless of rejected input depth.
+
+Focused grammar errors use the next token's span, only a fixed group's opener,
+or a zero-width boundary at EOF. Nesting-limit errors highlight the rejected `<`.
+Monotone consumption keeps grammar diagnostics ordered, allowing a stable linear
+merge with existing lexical/grouping errors without sorting or deduplication.

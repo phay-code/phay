@@ -1,20 +1,22 @@
 //! Read-only access to lossless concrete syntax trees (CSTs).
 //!
-//! A [`Cst`] organizes tokens into nested delimiter groups under one root.
+//! A [`Cst`] preserves tokens under one root, with delimiter groups and optional
+//! grammar nodes.
 //! Tokens are its leaves, including whitespace, comments, and invalid input.
-//! Build one with [`crate::group`], then use [`Cst::node`] and
-//! [`CstNode::children`] to inspect its structure. [`Cst::source`] provides
+//! Build one with [`crate::group`] for delimiters or [`crate::parse_type`] for type
+//! grammar structure, then use [`Cst::node`] and [`CstNode::children`] to inspect
+//! its structure. [`Cst::source`] provides
 //! original text and source locations for token and node IDs.
 //!
 //! [`Cst::leaves`] walks token IDs in a whole tree or subtree without recursive
 //! calls. [`Cst::tree`] provides an indented view for inspecting its structure.
 //! Unbalanced input still produces a tree and diagnostics; missing closers
-//! add no synthetic tokens. Groups do not identify grammar constructs such as
-//! expressions or type definitions.
+//! add no synthetic tokens. Delimiter groups alone do not identify grammar
+//! constructs; type parsing adds explicit grammar nodes and recovery error nodes.
 
 use std::fmt;
 
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, merge_diagnostics};
 use crate::source::{CstId, Source};
 use crate::token::{Delimiter, Token};
 
@@ -28,14 +30,28 @@ pub use tree::RenderedTree;
 
 /// The structural kind of a CST node.
 ///
-/// Only roots and delimiter groups are represented. These kinds do not identify
-/// language constructs such as type definitions or expressions.
+/// [`crate::group`] produces only roots and fixed delimiter groups.
+/// [`crate::parse_type`] also identifies type grammar and skipped error regions.
+/// Type definitions and expression grammar are not represented.
+/// Kinds do not guarantee valid grammar: recovery can leave required items or
+/// punctuation missing. Inspect children and diagnostics rather than assuming
+/// every grammar node has a complete, valid shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CstKind {
     /// The complete source, including leading and trailing trivia.
     Root,
     /// A delimiter group, possibly missing its closing token.
     Group(Delimiter),
+    /// A type expression, currently containing one type reference.
+    Type,
+    /// A flat, source-ordered sequence of qualified type segments.
+    TypeRef,
+    /// An identifier with optional generic arguments.
+    TypeSegment,
+    /// An angle-bracketed argument list; recovery can leave items or a closer missing.
+    GenericArguments,
+    /// Source retained while skipping malformed or extra input during recovery.
+    Error,
 }
 
 /// A node's kind, source-ordered children, and delimiter completion information.
@@ -50,23 +66,30 @@ pub enum CstKind {
 /// but no trivia outside the group. Only an empty root has no children and a
 /// zero-width span.
 ///
+/// Grammar node spans cover their consumed children, including attached trivia;
+/// missing syntax contributes no empty placeholder nodes. Generic argument lists
+/// start at their real `<` token and expose any real closing `>` through the
+/// delimiter accessors, even when their contents required recovery.
+///
 /// Node data is read-only. Its debug output contains child IDs rather than
 /// recursively expanded descendants or source spans.
 #[derive(Debug)]
 pub struct CstNode {
-    /// Root or delimiter kind. A group always starts with its opening token.
+    /// Structural or grammar kind. A fixed group or generic argument list always
+    /// starts with its real opening token, with preceding trivia outside it.
     kind: CstKind,
     /// Valid token/node IDs, in source order. Each child belongs to one parent;
     /// the root reaches every node and every source token exactly once. Child
     /// spans cover the node contiguously; only an empty root has no children.
     children: Vec<CstId>,
-    /// `None` for the root or an incomplete group. If present, this is also the
-    /// last child and identifies the matching closing token, not another leaf.
+    /// `None` except for a completed group or generic argument list. If present,
+    /// this is also the last child and identifies the matching closing token,
+    /// not another leaf.
     closing: Option<CstId>,
 }
 
 impl CstNode {
-    /// Returns whether this is the root or a particular delimiter group.
+    /// Returns the node's structural or grammar category.
     pub fn kind(&self) -> CstKind {
         self.kind
     }
@@ -77,16 +100,18 @@ impl CstNode {
         &self.children
     }
 
-    /// Returns the opening token's ID for a group, or `None` for the root.
+    /// Returns the real opener for a fixed group or generic argument list.
+    /// Other node kinds return `None`.
     pub fn opening_delimiter(&self) -> Option<CstId> {
         match self.kind {
-            CstKind::Root => None,
-            CstKind::Group(_) => self.children.first().copied(),
+            CstKind::Group(_) | CstKind::GenericArguments => self.children.first().copied(),
+            _ => None,
         }
     }
 
-    /// Returns a group's real closing token, or `None` for an incomplete group
-    /// or the root. Inspect [`Self::kind`] to distinguish those cases.
+    /// Returns a fixed group's or generic argument list's real closing token.
+    /// Incomplete groups/lists and other node kinds return `None`.
+    /// Inspect [`Self::kind`] to distinguish those cases.
     ///
     /// Missing closers contribute no token or source text. A present closer's
     /// ID also occurs once in [`Self::children`]; this accessor only references it.
@@ -95,19 +120,20 @@ impl CstNode {
     }
 }
 
-/// A delimiter tree with its original source, tokens, locations, and errors.
+/// A lossless syntax tree with its original source, tokens, locations, and errors.
 ///
 /// The root covers the complete source, including empty input. Each source
 /// token is reachable exactly once through source-ordered children. All token
-/// IDs and spans remain valid after grouping. Token and node lookups accept the
-/// same ID type but return `None` when given the other kind of ID.
+/// IDs and spans remain valid after grouping or type parsing. Token and node
+/// lookups accept the same ID type but return `None` for the other kind of ID.
 ///
 /// IDs are local to this tree's source, not globally unique or stable across
 /// reparses. Foreign IDs with valid indices are not detected. Spans and original
 /// text remain accessible through [`Self::source`].
 ///
-/// Construct with [`crate::group`] and walk tokens with [`Self::leaves`]. Neither
-/// operation, nor dropping the tree, recurses through nesting. Debug output
+/// Construct with [`crate::group`] or [`crate::parse_type`] and walk tokens with
+/// [`Self::leaves`]. Grouping, traversal, and destruction do not recurse through
+/// nesting; type recognition uses bounded recursive descent. Debug output
 /// summarizes the root ID and counts without dumping source text or expanding
 /// the tree. Use [`Self::tree`] for an expanded, indented view with token text.
 pub struct Cst {
@@ -122,8 +148,8 @@ pub struct Cst {
     nodes: Vec<CstNode>,
     /// A valid node ID whose kind is `Root` and whose span is the whole source.
     root: CstId,
-    /// Ordered by primary start byte, with lexical errors first on ties and
-    /// grouping errors at a shared position kept in recovery order.
+    /// Ordered by primary start byte. Stage order breaks ties: lexical, grouping,
+    /// then grammar. Each stage retains its emission order.
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -166,7 +192,7 @@ impl Cst {
 
     /// Iterates over the token IDs beneath `id`, in source order.
     ///
-    /// Pass [`Self::root`] for the whole tree, a group ID for that subtree, or a
+    /// Pass [`Self::root`] for the whole tree, any node ID for its subtree, or a
     /// token ID to yield just that token. Includes real delimiters, trivia, and
     /// invalid input; missing closers add no leaves. An empty root yields nothing.
     /// Concatenating the leaves' source slices reconstructs the starting ID's text.
@@ -197,7 +223,8 @@ impl Cst {
     /// one line, with two spaces per nesting level. Tokens show their variant
     /// name and quoted original spelling, escaping quotes, backslashes, and
     /// control characters. Trivia and invalid input are included; incomplete
-    /// groups are marked `(missing closer)` without adding synthetic tokens.
+    /// groups and argument lists are marked `(missing closer)` without adding
+    /// synthetic tokens.
     /// There is no trailing newline. IDs, spans, and diagnostics are not printed.
     ///
     /// Creating the view borrows the tree without traversing it. Formatting
@@ -227,14 +254,54 @@ impl Cst {
         RenderedTree::new(self, id)
     }
 
-    /// Returns lexical and grouping errors ordered by primary span start byte.
+    /// Returns lexical, grouping, and grammar errors ordered by primary start byte.
     ///
-    /// At the same position, lexical errors precede grouping errors. Relative
-    /// lexical order is unchanged; grouping errors retain recovery order,
-    /// innermost first when several groups finish together. Related opening
+    /// At the same position, lexical errors precede grouping errors, followed by
+    /// grammar errors. Each stage retains emission order; missing closers follow
+    /// innermost-first when several constructs finish together. Related opening
     /// spans do not affect ordering, and no diagnostics are deduplicated.
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
+    }
+
+    /// Appends a nonempty grammar node after recognition. Children must be disjoint
+    /// source-ordered ranges from the original root or completed grammar nodes.
+    /// Root edges are replaced after allocation; transient duplicate edges are
+    /// private to construction. Each allocation appends a node and its span.
+    pub(crate) fn append_grammar_node(&mut self, kind: CstKind, children: Vec<CstId>) -> CstId {
+        debug_assert!(!matches!(kind, CstKind::Root | CstKind::Group(_)));
+        let first = self.source.span(children[0]).unwrap();
+        let last_id = *children.last().unwrap();
+        let last = self.source.span(last_id).unwrap();
+        let closing = (kind == CstKind::GenericArguments
+            && self.token(last_id) == Some(&Token::GreaterThan))
+        .then_some(last_id);
+        debug_assert_eq!(
+            self.source.span_count(),
+            self.tokens.len() + self.nodes.len()
+        );
+        let id = self
+            .source
+            .alloc_span(crate::source::Span {
+                start: first.start,
+                end: last.end,
+            })
+            .unwrap();
+        self.nodes.push(CstNode {
+            kind,
+            children,
+            closing,
+        });
+        id
+    }
+
+    /// Replaces only root edges after all grammar events are materialized. The
+    /// root ID and span stay valid; every original child must occur exactly once
+    /// beneath these new edges. Transient duplicate edges must not escape parsing.
+    pub(crate) fn finish_type_parse(&mut self, children: Vec<CstId>, diagnostics: Vec<Diagnostic>) {
+        let root = self.root.index() - self.tokens.len();
+        self.nodes[root].children = children;
+        self.diagnostics = merge_diagnostics(std::mem::take(&mut self.diagnostics), diagnostics);
     }
 }
 

@@ -1,28 +1,29 @@
 # phay-syntax
 
-The phay language's tokenizer and delimiter grouper. Grouping builds a lossless
-concrete syntax tree (CST), including malformed input. Internal type-reference
-parsers record grammar structure without changing that tree. Public grammar entry
-points and grammar CST nodes are not implemented.
+The phay language's tokenizer, delimiter grouper, and type-reference parser.
+Grouping and type parsing build lossless concrete syntax trees (CSTs), including
+malformed input. Type definitions and the remaining language grammar are not
+implemented.
 
 ## Module map
 
 The token, source, diagnostic, and CST modules are public. `Cst` and `group` are
-re-exported at the crate root, alongside `lex` and `Lexed` from the private lexer
-module.
+re-exported at the crate root, alongside `lex`, `Lexed`, `parse_type`, and
+`MAX_TYPE_NESTING` from the private lexer and parser modules.
 
 | Module | Responsibility |
 | --- | --- |
 | `src/token.rs` | Token and delimiter definitions; static vocabulary and delimiter-pair tables. |
 | `src/source.rs` | Immutable source text, UTF-8 byte spans, and append-only CST ID allocation. |
-| `src/cst/mod.rs` | Arena-backed root/group storage and read-only access. |
+| `src/cst/mod.rs` | Arena-backed node storage, grammar-node allocation, and read-only access. |
 | `src/cst/group.rs` | Iterative, bottom-up grouping and delimiter recovery. |
-| `src/cst/leaves.rs` | Lazy, source-ordered token-ID traversal for roots, groups, and single tokens. |
+| `src/cst/leaves.rs` | Lazy, source-ordered token-ID traversal for whole trees, subtrees, or single tokens. |
 | `src/cst/tree.rs` | Borrowed, streaming tree rendering with escaped token text and missing-closer annotations. |
-| `src/diagnostic.rs` | Lexical/grouping diagnostic data and short messages. |
+| `src/diagnostic.rs` | Lexical/grouping/grammar diagnostic data, short messages, and stable merging. |
 | `src/lexer.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
-| `src/parser/mod.rs` | Private trivia-aware cursor, focused parse errors, and nonempty token-delimited lists. |
-| `src/parser/types.rs` | Mutually recursive type-reference grammar parsers and flat grammar-boundary events. |
+| `src/parser/mod.rs` | Public complete-type entry point, private cursor/list helpers, and end-to-end verification. |
+| `src/parser/types.rs` | Mutually recursive type-reference rules, local recovery, nesting guard, and boundary events. |
+| `src/parser/build.rs` | Iterative grammar-node construction from balanced events. |
 
 ## Maintenance boundaries
 
@@ -50,17 +51,25 @@ module.
   recognition. Cursor helpers must not mutate tokens, spans, or CST diagnostics.
 - List-item callbacks must advance on success. Reject empty lists and trailing
   separators; propagate failures without implicit rollback or synchronization.
-- Keep parse errors focused on one expected token or item, highlighting a group
-  opener or a zero-width boundary as appropriate. Grammar entry points own
-  reporting and recovery. Remove the staged dead-code expectation when public
-  entry points use the parsers and helpers.
+- Keep parse errors focused on one expected token, item, or end of input,
+  highlighting a group opener or a zero-width boundary as appropriate. Grammar
+  entry points own reporting; grammar rules recover within their own boundaries. Do not repeat an
+  end-of-input error at a token already explained by a missing path segment.
 - Keep type-reference segments flat and use a separate parser for each grammar
   rule. Only generic arguments recurse back into type parsing; leave name
   resolution and generic arity checks to later compiler stages.
 - Grammar events use raw cursor positions, not source IDs or token indices.
-  Successful output must be balanced and position-ordered. Preserve punctuation
-  and trivia through the original child ranges; discard partial output on failure
-  until recovery is implemented.
+  All emitted output must be balanced and position-ordered, including recovery.
+  Preserve punctuation and trivia through original child ranges. Emit only
+  nonempty nodes, and leave trivia before `<` outside the argument-list node.
+- Keep recovery synchronization local to path/list punctuation and identifiers.
+  Skip nested angle lists iteratively and fixed groups atomically; preserve
+  skipped ranges as error nodes. Strict list helpers themselves do not recover.
+- Check `MAX_TYPE_NESTING` before descending into another generic list; skip the
+  rejected list iteratively and restore the depth budget for following arguments.
+- Materialize events only after immutable cursors drop. Retain the existing root
+  ID/span, replace its edges, and keep every old and new arena entry reachable
+  exactly once. Grammar nodes may be allocated after the root.
 - Keep source text and allocated spans immutable. IDs are source-local indices,
   not stable identities across reparses; foreign IDs are not detected.
 - Keep the first span-table entries aligned with the token vector. Node
@@ -89,9 +98,9 @@ module.
   diagnostics zero-width there, with related opener spans. Child spans must
   cover each node contiguously, including internal trivia; roots cover the
   complete source, and only empty roots have zero-width spans.
-- Merge lexical and grouping diagnostics by primary span start byte. Preserve
-  each stream's order and prefer lexical errors on ties; grouping ties retain
-  recovery order. Keep both streams nondecreasing so merging stays linear.
+- Merge diagnostics by primary span start byte. Preserve each stream's order and
+  prefer lexical, then grouping, then grammar errors on ties. Keep each stream
+  nondecreasing so both merges stay linear; missing closers retain recovery order.
 - Keep diagnostic byte ranges outside the syntax span table so errors do not
   consume token IDs. Preserve diagnostics when consuming `Lexed` into parts.
 - Report a dangling string escape only as an unterminated string, and report an

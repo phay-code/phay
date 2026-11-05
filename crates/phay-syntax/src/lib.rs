@@ -1,10 +1,13 @@
-//! Tokenization and delimiter grouping with error recovery for the phay language.
+//! Lossless tokenization, delimiter grouping, and type parsing for phay.
 //!
 //! [`lex`] recognizes symbols, keywords, identifiers, strings, numbers, whitespace,
 //! and comments while preserving every source byte. [`group`] organizes them
 //! into a concrete syntax tree ([`Cst`]) of nested delimiter groups. Unbalanced
 //! input still produces a tree. Tokens remain its leaves, including whitespace,
 //! comments, and malformed text. Literals retain spellings rather than decoded values.
+//! [`parse_type`] also groups its input, then recognizes one qualified type
+//! reference with optional generic arguments on each segment. Grammar errors
+//! recover locally while preserving all original tokens.
 //!
 //! Inspect [`Lexed::tokens`] for the flat stream, or pass the result to [`group`]
 //! and use [`Cst::node`] and [`Cst::leaves`] to inspect groups and their tokens.
@@ -14,23 +17,18 @@
 //! interchangeable.
 //!
 //! [`diagnostic`] provides structured errors and short messages without terminal
-//! or editor rendering. Neither tokenization nor grouping establishes grammatical
-//! or semantic validity. Grammar parsing is not exposed through a public entry
-//! point. Name resolution, type checking, and semantic validation are not provided.
+//! or editor rendering. Tokenization and grouping alone do not establish grammar
+//! validity; type parsing supports type references, not complete programs or type
+//! definitions. Name resolution, type checking, and semantic validation are not
+//! provided. Generic nesting is bounded by [`MAX_TYPE_NESTING`].
 
 pub mod cst;
 pub mod diagnostic;
 mod lexer;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Public grammar entry points will use these internal parsers and helpers."
-    )
-)]
 mod parser;
 pub mod source;
 pub mod token;
 
 pub use cst::{Cst, group};
 pub use lexer::{Lexed, lex};
+pub use parser::{MAX_TYPE_NESTING, parse_type};

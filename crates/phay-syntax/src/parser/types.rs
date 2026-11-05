@@ -6,14 +6,15 @@
 //!
 //! Output records nested grammar boundaries at raw cursor positions, not owned
 //! syntax nodes. This leaves source IDs and the grouped CST untouched and avoids
-//! recursively owned parser output. On failure, consumption and partial events
-//! remain; callers must discard that output until recovery is implemented.
+//! recursively owned parser output. Recovery completes balanced events, retaining
+//! skipped ranges as error nodes and leaving enclosing punctuation to its owner.
 
-use super::{Cursor, Expected, ParseError};
+use super::{Cursor, Expected, MAX_TYPE_NESTING, ParseError};
+use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::token::Token;
 
-/// Grammar categories recognized here, separate from the delimiter-only CST's
-/// node kinds. A reference's segments are direct children, not a binary path tree.
+/// Grammar categories emitted by recognition and mapped to CST kinds by the
+/// sink. A reference's segments are siblings, not a binary path tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum GrammarKind {
     /// A type expression, currently containing exactly one type reference.
@@ -22,8 +23,28 @@ pub(super) enum GrammarKind {
     TypeRef,
     /// An identifier with optional generic arguments.
     TypeSegment,
-    /// Angle brackets containing one or more comma-separated types.
+    /// An angle-bracketed type list, possibly missing required items after recovery.
     GenericArguments,
+    /// Nonempty input skipped during recovery, including intact delimiter groups.
+    Error,
+}
+
+/// Per-parse grammar diagnostics and the active generic-list depth. Recognition
+/// borrows the CST; diagnostics do not allocate syntax IDs or mutate that tree.
+#[derive(Default)]
+pub(super) struct Recovery {
+    /// Emission-ordered errors; monotone cursor movement keeps primary positions
+    /// nondecreasing, including innermost-first missing closers at a shared EOF.
+    pub(super) diagnostics: Vec<Diagnostic>,
+    /// Simultaneously active supported lists; checked before another recursion.
+    depth: usize,
+}
+
+impl Recovery {
+    /// Records a focused expectation at the current monotonically advancing cursor.
+    pub(super) fn report(&mut self, error: ParseError) {
+        self.diagnostics.push(error.into());
+    }
 }
 
 /// One boundary in a flat grammar description. Positions are raw child indices
@@ -42,46 +63,76 @@ pub(super) enum Event {
 }
 
 /// Parses one `Type`, currently a type reference. Other significant input fails
-/// with one "type" expectation without consumption. Success leaves trailing
-/// trivia and any enclosing punctuation unconsumed; it is not an EOF check.
+/// with one "type" expectation without consumption. Valid recognition leaves
+/// trailing trivia and enclosing punctuation unconsumed; recovery can consume
+/// trailing trivia at a scope boundary. This rule is not an EOF check.
 /// Appends events without replacing earlier output from the same cursor scope.
-/// On failure, discard the appended events; the cursor is not rewound.
+/// Initial recognition failure changes neither input nor events. Once an
+/// identifier commits to a type, local recovery always completes its events.
 pub(super) fn parse_type(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
+    recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
     if !matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
         return Err(cursor.error(Expected::Item("type")));
     }
-    parse_node(GrammarKind::Type, cursor, events, parse_type_ref)
+    parse_node(GrammarKind::Type, cursor, events, |cursor, events| {
+        parse_type_ref(cursor, events, recovery)
+    })
 }
 
 /// Parses one or more flat path segments. Consuming `::` commits to another
-/// segment: a missing identifier is an error, not the end of a valid prefix.
-fn parse_type_ref(cursor: &mut Cursor<'_>, events: &mut Vec<Event>) -> Result<(), ParseError> {
+/// segment: a missing identifier is diagnosed and synchronized locally, not
+/// silently accepted as the end of a valid prefix.
+fn parse_type_ref(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+) -> Result<(), ParseError> {
     parse_node(GrammarKind::TypeRef, cursor, events, |cursor, events| {
-        parse_type_segment(cursor, events)?;
+        parse_type_segment(cursor, events, recovery)?;
         while cursor.eat(&Token::ColonColon).is_some() {
-            parse_type_segment(cursor, events)?;
+            if let Err(error) = parse_type_segment(cursor, events, recovery) {
+                recovery.report(error);
+                skip_unexpected(cursor, events, |token| {
+                    matches!(
+                        token,
+                        Some(
+                            Token::Identifier(_)
+                                | Token::ColonColon
+                                | Token::Comma
+                                | Token::GreaterThan
+                        )
+                    )
+                });
+                if matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
+                    parse_type_segment(cursor, events, recovery)?;
+                }
+            }
         }
         Ok(())
     })
 }
 
 /// Parses an identifier and optional generic arguments. Once `<` is seen, a
-/// malformed argument list fails rather than falling back to the identifier.
-fn parse_type_segment(cursor: &mut Cursor<'_>, events: &mut Vec<Event>) -> Result<(), ParseError> {
+/// malformed argument list is recovered rather than falling back to the identifier.
+fn parse_type_segment(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+) -> Result<(), ParseError> {
+    if !matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
+        return Err(cursor.error(Expected::Item("identifier")));
+    }
     parse_node(
         GrammarKind::TypeSegment,
         cursor,
         events,
         |cursor, events| {
-            if !matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
-                return Err(cursor.error(Expected::Item("identifier")));
-            }
             cursor.bump();
             if cursor.at(&Token::LessThan) {
-                parse_generic_arguments(cursor, events)?;
+                parse_generic_arguments(cursor, events, recovery)?;
             }
             Ok(())
         },
@@ -89,32 +140,181 @@ fn parse_type_segment(cursor: &mut Cursor<'_>, events: &mut Vec<Event>) -> Resul
 }
 
 /// Parses a nonempty comma-separated list of types in angle brackets. The list
-/// helper owns these delimiters; recursive type parsers leave them for it.
+/// helper owns these delimiters on the valid path; recovery continues from its
+/// first failure. Recursive type parsers leave list punctuation for this rule.
 fn parse_generic_arguments(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
+    recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
+    if recovery.depth == MAX_TYPE_NESTING {
+        recovery.diagnostics.push(Diagnostic {
+            kind: DiagnosticKind::TypeNestingLimitExceeded {
+                limit: MAX_TYPE_NESTING,
+            },
+            span: cursor.error(Expected::Token(&Token::LessThan)).span,
+        });
+        // Skip exactly this rejected list. The stop predicate is called only at
+        // angle depth zero, before the first opener and after its matching closer.
+        let mut first = true;
+        skip_unexpected(cursor, events, |_| {
+            let stop = !first;
+            first = false;
+            stop
+        });
+        return Ok(());
+    }
     parse_node(
         GrammarKind::GenericArguments,
         cursor,
         events,
         |cursor, events| {
-            cursor.delimited_nonempty(
+            recovery.depth += 1;
+            let result = cursor.delimited_nonempty(
                 &Token::LessThan,
                 &Token::Comma,
                 &Token::GreaterThan,
                 "type",
-                |cursor| parse_type(cursor, events),
-            )?;
+                |cursor| parse_type(cursor, events, recovery),
+            );
+            if let Err(error) = result {
+                recovery.report(error);
+                recover_arguments(cursor, events, recovery, error.expected);
+            }
+            recovery.depth -= 1;
             Ok(())
         },
     )
 }
 
+/// Continues a list after the strict helper's first error. `reported` suppresses
+/// repeats while synchronizing the same failed item/separator; a completed item
+/// resets it. Every iteration consumes input, changes the expected slot, or ends.
+fn recover_arguments(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+    expected: Expected,
+) {
+    let mut need_item = matches!(expected, Expected::Item(_));
+    let mut reported = true;
+    loop {
+        if cursor.at(&Token::GreaterThan) {
+            if need_item && !reported {
+                recovery.report(cursor.error(Expected::Item("type")));
+            }
+            cursor.bump();
+            return;
+        }
+        if cursor.peek().is_none() {
+            if !reported {
+                let expected = if need_item {
+                    Expected::Item("type")
+                } else {
+                    Expected::Token(&Token::GreaterThan)
+                };
+                recovery.report(cursor.error(expected));
+            }
+            cursor.position += cursor.remaining().len();
+            return;
+        }
+        if need_item {
+            if cursor.at(&Token::Comma) {
+                if !reported {
+                    recovery.report(cursor.error(Expected::Item("type")));
+                }
+                // A comma in an item slot is malformed source, not a separator
+                // between two items. Consume it under an error node to advance.
+                let start = cursor.position();
+                cursor.bump();
+                record_error(cursor, events, start);
+                reported = true;
+            } else if let Err(error) = parse_type(cursor, events, recovery) {
+                if !reported {
+                    recovery.report(error);
+                }
+                skip_unexpected(cursor, events, argument_boundary);
+                reported = true;
+            } else {
+                need_item = false;
+                reported = false;
+            }
+        } else if cursor.eat(&Token::Comma).is_some() {
+            need_item = true;
+            reported = false;
+        } else {
+            if !reported {
+                recovery.report(cursor.error(Expected::Token(&Token::Comma)));
+            }
+            skip_unexpected(cursor, events, argument_boundary);
+            // An identifier can start the next item even when its comma is
+            // missing. Other synchronization points are handled by the loop.
+            need_item = matches!(cursor.peek_token(), Some(Token::Identifier(_)));
+            reported = true;
+        }
+    }
+}
+
+/// Local list synchronization points; fixed groups remain indivisible items.
+fn argument_boundary(token: Option<&Token>) -> bool {
+    matches!(
+        token,
+        Some(Token::Identifier(_) | Token::Comma | Token::GreaterThan)
+    )
+}
+
+/// Skips a nonempty malformed range to a caller-selected significant token.
+/// Nested angle lists are skipped as units with an iterative depth counter;
+/// fixed groups are already atomic CST children. A stop at the current item
+/// consumes nothing and emits no empty error node. EOF absorbs trailing trivia
+/// only when some unexpected significant input was consumed.
+pub(super) fn skip_unexpected(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    mut stop: impl FnMut(Option<&Token>) -> bool,
+) {
+    let start = cursor.position();
+    let mut depth = 0;
+    let mut consumed = false;
+    while cursor.peek().is_some() {
+        let token = cursor.peek_token();
+        if depth == 0 && stop(token) {
+            break;
+        }
+        match token {
+            Some(Token::LessThan) => depth += 1,
+            Some(Token::GreaterThan) if depth > 0 => depth -= 1,
+            _ => {}
+        }
+        cursor.bump();
+        consumed = true;
+    }
+    if consumed {
+        if cursor.peek().is_none() {
+            cursor.position += cursor.remaining().len();
+        }
+        record_error(cursor, events, start);
+    }
+}
+
+/// Records only real consumed children; missing syntax never gets an identity.
+fn record_error(cursor: &Cursor<'_>, events: &mut Vec<Event>, start: usize) {
+    assert!(!cursor.consumed_from(start).is_empty());
+    events.push(Event::Start {
+        kind: GrammarKind::Error,
+        position: start,
+    });
+    events.push(Event::Finish {
+        position: cursor.position(),
+    });
+}
+
 /// Records one rule's raw input range around its nested rule calls. Leading
 /// trivia consumed by the first child belongs inside this range; trailing trivia
-/// stays outside unless punctuation in the rule consumes it. A failure leaves an
-/// unfinished start event and propagates the original error without rollback.
+/// stays outside unless punctuation or recovery consumes it. A generic list
+/// starts at its real opener, leaving any preceding trivia with the segment.
+/// Callers check recognition before starting a node and recover committed errors
+/// internally, so propagated recognition errors never leave partial events.
 fn parse_node(
     kind: GrammarKind,
     cursor: &mut Cursor<'_>,
@@ -123,7 +323,11 @@ fn parse_node(
 ) -> Result<(), ParseError> {
     events.push(Event::Start {
         kind,
-        position: cursor.position(),
+        position: if kind == GrammarKind::GenericArguments {
+            cursor.significant_index().unwrap()
+        } else {
+            cursor.position()
+        },
     });
     parse(cursor, events)?;
     events.push(Event::Finish {
@@ -136,11 +340,24 @@ fn parse_node(
 mod tests {
     use std::ops::Range;
 
-    use super::{Event, GrammarKind, parse_type};
+    use super::{Event, GrammarKind, Recovery};
     use crate::parser::{Cursor, Expected, ParseError};
     use crate::source::Span;
     use crate::token::Token;
     use crate::{Cst, group, lex};
+
+    /// Runs structure fixtures through production recovery, asserting that their
+    /// successful recognition did not silently repair supposedly valid syntax.
+    fn parse_type(cursor: &mut Cursor<'_>, events: &mut Vec<Event>) -> Result<(), ParseError> {
+        let mut recovery = Recovery::default();
+        let result = super::parse_type(cursor, events, &mut recovery);
+        assert!(
+            recovery.diagnostics.is_empty(),
+            "{:?}",
+            recovery.diagnostics
+        );
+        result
+    }
 
     /// Validates successful output independently of the rule implementations and
     /// returns completed nodes in postorder with their nesting depths and ranges.
@@ -316,7 +533,7 @@ mod tests {
             .collect();
         assert_eq!(
             arguments,
-            [" /*a*/ < /*b*/ B /*c*/ :: /*d*/ C /*e*/, /*f*/ D /*g*/ >"]
+            ["< /*b*/ B /*c*/ :: /*d*/ C /*e*/, /*f*/ D /*g*/ >"]
         );
     }
 
@@ -367,30 +584,37 @@ mod tests {
 
     #[test]
     fn committed_path_and_argument_failures_report_the_first_local_error() {
-        for (source, expected, focus, remaining) in [
-            ("A::", Expected::Item("identifier"), "", ""),
-            ("A::type", Expected::Item("identifier"), "type", "type"),
-            ("A::::B", Expected::Item("identifier"), "::", "::B"),
-            ("A<>", Expected::Item("type"), ">", ">"),
-            ("A<B,>", Expected::Item("type"), ">", ">"),
-            ("A<B,,C>", Expected::Item("type"), ",", ",C>"),
-            ("A<B C>", Expected::Token(&Token::Comma), "C", " C>"),
-            ("A<", Expected::Item("type"), "", ""),
-            ("A<B", Expected::Token(&Token::GreaterThan), "", ""),
-            ("A<B,", Expected::Item("type"), "", ""),
-            ("A<B::>", Expected::Item("identifier"), ">", ">"),
-            ("A<B<C,>, D>", Expected::Item("type"), ">", ">, D>"),
-            ("A<@>", Expected::Item("type"), "@", "@>"),
-            ("A<é>", Expected::Item("type"), "é", "é>"),
-            ("A<B> :: /*é*/", Expected::Item("identifier"), "", " /*é*/"),
+        for (source, expected, focus) in [
+            ("A::", Expected::Item("identifier"), ""),
+            ("A::type", Expected::Item("identifier"), "type"),
+            ("A::::B", Expected::Item("identifier"), "::"),
+            ("A<>", Expected::Item("type"), ">"),
+            ("A<B,>", Expected::Item("type"), ">"),
+            ("A<B,,C>", Expected::Item("type"), ","),
+            ("A<B C>", Expected::Token(&Token::Comma), "C"),
+            ("A<", Expected::Item("type"), ""),
+            ("A<B", Expected::Token(&Token::GreaterThan), ""),
+            ("A<B,", Expected::Item("type"), ""),
+            ("A<B::>", Expected::Item("identifier"), ">"),
+            ("A<B<C,>, D>", Expected::Item("type"), ">"),
+            ("A<@>", Expected::Item("type"), "@"),
+            ("A<é>", Expected::Item("type"), "é"),
+            ("A<B> :: /*é*/", Expected::Item("identifier"), ""),
         ] {
             let tree = group(lex(source));
             let diagnostics = tree.diagnostics().to_vec();
             let spans = tree.source().span_count();
             let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
             let mut events = Vec::new();
-            let error = parse_type(&mut cursor, &mut events).unwrap_err();
-            assert_eq!(error.expected, expected, "{source:?}");
+            let mut recovery = Recovery::default();
+            super::parse_type(&mut cursor, &mut events, &mut recovery).unwrap();
+            nodes(&events, cursor.position());
+            let error = recovery.diagnostics[0];
+            assert_eq!(
+                error.kind,
+                crate::diagnostic::DiagnosticKind::ExpectedSyntax { expected },
+                "{source:?}"
+            );
             assert_eq!(&source[error.span.range()], focus, "{source:?}");
             if focus.is_empty() {
                 assert_eq!(
@@ -401,11 +625,6 @@ mod tests {
                     }
                 );
             }
-            assert_eq!(
-                text(&tree, &cursor, cursor.position()..cursor.children.len()),
-                remaining,
-                "{source:?}"
-            );
             assert_eq!(tree.diagnostics(), diagnostics);
             assert_eq!(tree.source().span_count(), spans);
         }
@@ -421,23 +640,22 @@ mod tests {
             let tree = group(lex(source));
             let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
             let mut events = Vec::new();
+            let mut recovery = Recovery::default();
+            super::parse_type(&mut cursor, &mut events, &mut recovery).unwrap();
+            let error = recovery.diagnostics[0];
             assert_eq!(
-                parse_type(&mut cursor, &mut events),
-                Err(ParseError {
+                error,
+                ParseError {
                     expected: Expected::Item("type"),
                     span: Span {
                         start: offset,
                         end: offset + 1
                     },
-                })
+                }
+                .into()
             );
-            assert_eq!(
-                tree.source()
-                    .slice(cursor.peek().unwrap())
-                    .unwrap()
-                    .get(..1),
-                Some(opening)
-            );
+            assert_eq!(&source[error.span.range()], opening);
+            nodes(&events, cursor.position());
         }
     }
 
@@ -458,13 +676,17 @@ mod tests {
             let parent = tree.node(tree.root()).unwrap().children()[0];
             let mut cursor = Cursor::new(&tree, parent).unwrap();
             let mut events = Vec::new();
+            let mut recovery = Recovery::default();
+            super::parse_type(&mut cursor, &mut events, &mut recovery).unwrap();
             assert_eq!(
-                parse_type(&mut cursor, &mut events),
-                Err(ParseError {
+                recovery.diagnostics,
+                [ParseError {
                     expected: Expected::Token(&Token::GreaterThan),
                     span: Span { start: 4, end: 4 },
-                })
+                }
+                .into()]
             );
+            nodes(&events, cursor.position());
             assert_eq!(cursor.peek(), None);
         }
     }
@@ -492,15 +714,21 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_keeps_prior_output_but_leaves_its_own_events_unfinished() {
+    fn recovery_keeps_prior_output_and_completes_its_own_events() {
         let tree = group(lex("A, B<C,>"));
         let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
         let mut events = Vec::new();
         parse_type(&mut cursor, &mut events).unwrap();
         let completed = events.clone();
         cursor.expect(&Token::Comma).unwrap();
-        let error = parse_type(&mut cursor, &mut events).unwrap_err();
-        assert_eq!(error.expected, Expected::Item("type"));
+        let mut recovery = Recovery::default();
+        super::parse_type(&mut cursor, &mut events, &mut recovery).unwrap();
+        assert_eq!(
+            recovery.diagnostics[0].kind,
+            crate::diagnostic::DiagnosticKind::ExpectedSyntax {
+                expected: Expected::Item("type")
+            }
+        );
         assert_eq!(events[..completed.len()], completed);
         let appended = &events[completed.len()..];
         let starts = appended
@@ -511,8 +739,9 @@ mod tests {
             .iter()
             .filter(|event| matches!(event, Event::Finish { .. }))
             .count();
-        assert_eq!(starts - finishes, 4);
-        assert!(cursor.at(&Token::GreaterThan));
+        assert_eq!(starts, finishes);
+        nodes(appended, cursor.position());
+        assert_eq!(cursor.peek(), None);
     }
 
     #[test]
