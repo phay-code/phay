@@ -27,7 +27,7 @@ Spans are stored separately from tokens and tree nodes.
 No stage resolves names, checks types, or performs semantic validation.
 The crate is independent of `phay-typing`; a later compiler crate will consume
 both libraries. `parse_type` and `parse_type_definition` group lexical output and
-recognize one type or definition, including unions and tuples,
+recognize one type or definition, including unions, intersections, and tuples,
 adding grammar nodes and recovering locally. Other type forms, expression
 grammar, and whole programs are not implemented.
 
@@ -259,7 +259,8 @@ policies around these strict helpers.
 
 ```text
 Type             = Union
-Union            = TypeAtom { "|" TypeAtom }
+Union            = Intersection { "|" Intersection }
+Intersection     = TypeAtom { "&" TypeAtom }
 TypeAtom         = TypeRef | TypeDefinition | Tuple
 Tuple            = "(" Type { "," Type } ")"
 TypeRef          = TypeSegment { "::" TypeSegment }
@@ -301,23 +302,32 @@ operands everywhere, including generic arguments. Thus `type boolean = type true
 | type false` is parsed without adding syntax restrictions for enum variants or
 declarations in inappropriate contexts; those checks and scoping are deferred.
 
-Unions keep operands as siblings, not a binary operator tree. The `Union` CST
-kind is emitted only when a pipe occurs. A definition's explicit body is a
-complete `Type`, so `A | type B = C | D` has two outer operands: `A` and a
+Unions and intersections keep operands as siblings, not binary operator trees.
+Their `Union` and `Intersection` CST kinds are emitted only when the corresponding
+operator occurs. Intersections bind more tightly than unions: `A | B & C` means
+`A | (B & C)`. This matches TypeScript's `parseUnionTypeOrHigher`, which calls
+`parseIntersectionTypeOrHigher` for each operand (see the
+[TypeScript 5.9.3 compiler](https://unpkg.com/typescript@5.9.3/lib/typescript.js)).
+Singleton tuples can override that precedence: `(A | B) & C`.
+
+A definition's explicit body is a complete `Type`, so `A | type B = C | D` has
+two outer operands: `A` and a
 definition whose body is `C | D`. Parentheses change the association:
 `A | (type B = C) | D` has three outer operands. Parenthesis interiors get their
 own cursors, so commas, pipes, or definitions inside them cannot leak into an
 enclosing list or union. The standalone definition entry point permits wrappers
-around one definition, not a general union of definitions.
+around one definition, not a union or intersection of definitions.
 Those wrappers are singleton tuples, with the same `Tuple` CST kind used by the
 type parser. Multi-element tuples require the type entry point. A comma ends a
 definition body within a tuple: `(type A = B | C, D)` has two elements, with
 `B | C` as the first element's body.
+An explicit body also remains greedy inside an intersection: `A & type B = C | D`
+means `A & (type B = (C | D))`.
 
 Type rules have separate recursive-descent functions in `parser/types.rs`;
 definition and parameter rules live in `parser/definitions.rs`. The
-type-reference and union parsers loop over siblings rather than building binary
-trees. Generic arguments, tuple elements, and definition bodies call back into the
+type-reference, union, and intersection parsers loop over siblings rather than
+building binary trees. Generic arguments, tuple elements, and definition bodies call back into the
 type parser. Lists own their angle delimiters, while parenthesis interiors use
 separate cursor scopes. Parsers consume one prefix within a cursor's
 scope; each public entry point diagnoses extra significant input after its construct
@@ -350,10 +360,11 @@ therefore follow one representation and parsing path.
 The root ID and all previously allocated spans stay valid, with no detached arena
 nodes or duplicated token occurrences. Grammar nodes can be allocated after the
 root or enclosing group, unlike grouping's child-before-parent allocation order.
-Union recognition reserves a provisional event before its first operand and
-activates it only if a pipe follows. Otherwise the sink ignores the marker.
+Union and intersection rules share an infix-chain helper. Each reserves a
+provisional event before its first operand and activates it only if its operator
+follows. Otherwise the sink ignores the marker.
 This avoids moving previously emitted events or allocating redundant singleton
-union nodes.
+union or intersection nodes.
 
 Events and scope switches remain balanced during recovery. Leading trivia
 enters the range of the construct that consumes it, and trailing trivia stays
@@ -365,9 +376,10 @@ is represented by a diagnostic, not synthesized syntax.
 ### Recovery and depth limits
 
 Rules report one expected token or item category at a time. Path recovery resumes
-at an identifier or `::`, without consuming an enclosing pipe, comma, or `>`.
-Union recovery leaves list punctuation and parenthesis boundaries for their
-owners. Tuple recovery resumes at a type start or comma, and its group's closer
+at an identifier or `::`, without consuming an enclosing `|`, `&`, comma, or `>`.
+Intersection recovery leaves union pipes for the union rule. Both infix rules
+leave list punctuation and parenthesis boundaries for their owners. Tuple
+recovery resumes at a type start or comma, and its group's closer
 is outside the cursor. Stray `>` tokens are skipped rather than treated as tuple
 boundaries. Argument recovery resumes at any type start, comma, or `>`; a missing
 comma can therefore retain the next argument rather than discarding it. Skipped
@@ -384,13 +396,13 @@ Fixed groups remain atomic. Header recovery avoids repeated expectations at one
 boundary; missing fields still produce no empty placeholder nodes. Parameter
 recognition loops over identifiers and never invokes the type parser; only the
 body does, so parameter declarations do not consume the recursive nesting budget.
-Header recovery also preserves a pipe, allowing an incomplete declaration in a
-union to finish before the next operand.
+Header recovery also preserves `|` and `&`, allowing an incomplete declaration in
+a union or intersection to finish before the next operand.
 
 Recursive recognition is bounded by `MAX_TYPE_NESTING` (64 active constructs).
 Argument lists, tuple interiors, and definition bodies share this budget;
-flat unions, paths, and parameter declarations do not consume it. Rejected lists
-and bodies are skipped iteratively, while rejected parenthesis groups stay
+flat unions and intersections, paths, and parameter declarations do not consume
+it. Rejected lists and bodies are skipped iteratively, while rejected parenthesis groups stay
 atomic under an error node. The budget is restored for following operands and
 arguments. CST construction, leaf traversal, rendering, and destruction remain
 iterative regardless of rejected input depth.

@@ -1,9 +1,11 @@
-//! Recursive-descent recognition of unions, references, definitions, and tuples.
+//! Recursive-descent recognition of unions, intersections, references, definitions,
+//! and tuples.
 //!
 //! Each grammar rule has its own parser. Type references keep path segments as
-//! siblings, as do union operands. Generic arguments, tuple interiors, and definition
-//! bodies recurse under one shared depth limit. Parsers consume a prefix of one
-//! scope, leaving enclosing punctuation to callers.
+//! siblings, as do operands within a union or intersection. Intersections bind
+//! tighter than unions. Generic arguments, tuple interiors, and definition bodies
+//! recurse under one shared depth limit. Parsers consume a prefix of one scope,
+//! leaving enclosing punctuation to callers.
 //!
 //! Output records nested grammar boundaries at raw cursor positions, not owned
 //! syntax nodes. This leaves source IDs and the grouped CST untouched and avoids
@@ -38,7 +40,7 @@ pub(super) fn parse_type(
 }
 
 /// Types can begin with a reference, a declaration, or a parenthesis group.
-/// This deliberately permits declarations in generic arguments as well as unions.
+/// This deliberately permits declarations in generic arguments and both infix forms.
 pub(super) fn starts_type(cursor: &Cursor<'_>) -> bool {
     matches!(
         cursor.peek_token(),
@@ -46,32 +48,72 @@ pub(super) fn starts_type(cursor: &Cursor<'_>) -> bool {
     ) || at_parentheses(cursor)
 }
 
-/// Parses a flat sequence without recursive ownership or binary operator folds.
-/// A provisional event is activated only when a pipe occurs, so single operands
-/// keep their existing shape without shifting or copying previously emitted events.
+/// Parses a union of intersections, giving `&` higher precedence than `|`.
 fn parse_union(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
+    parse_infix_chain(
+        cursor,
+        events,
+        recovery,
+        GrammarKind::Union,
+        &Token::Pipe,
+        parse_intersection,
+    )
+}
+
+/// Parses an intersection of atoms; any unconsumed pipe belongs to the union rule.
+fn parse_intersection(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+) -> Result<(), ParseError> {
+    parse_infix_chain(
+        cursor,
+        events,
+        recovery,
+        GrammarKind::Intersection,
+        &Token::Ampersand,
+        parse_atom,
+    )
+}
+
+/// Records a flat infix chain, activating a provisional marker only when its
+/// operator occurs. Initial failure changes no events; recognized operands must
+/// recover internally. Recovery resumes at another operand or operator, leaving
+/// lower-precedence pipes, list punctuation, and scope boundaries to their owner.
+/// The loop, not recursive folding, handles arbitrarily long same-operator chains.
+/// `kind` and `operator` must describe either a union with intersection operands
+/// or an intersection with atom operands.
+fn parse_infix_chain(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+    kind: GrammarKind,
+    operator: &Token,
+    parse_operand: impl Fn(&mut Cursor<'_>, &mut Vec<Event>, &mut Recovery) -> Result<(), ParseError>,
+) -> Result<(), ParseError> {
+    if !starts_type(cursor) {
+        return Err(cursor.error(Expected::Item("type")));
+    }
     let marker = events.len();
     let position = cursor.position();
     events.push(Event::Placeholder);
-    parse_atom(cursor, events, recovery)?;
-    let mut union = false;
-    while cursor.eat(&Token::Pipe).is_some() {
-        union = true;
-        events[marker] = Event::Start {
-            kind: GrammarKind::Union,
-            position,
-        };
-        if let Err(error) = parse_atom(cursor, events, recovery) {
+    parse_operand(cursor, events, recovery)?;
+    let mut infix = false;
+    while cursor.eat(operator).is_some() {
+        infix = true;
+        events[marker] = Event::Start { kind, position };
+        if let Err(error) = parse_operand(cursor, events, recovery) {
             recovery.report_once(error);
             skip_to(
                 cursor,
                 events,
                 |cursor| {
                     starts_type(cursor)
+                        || cursor.at(operator)
                         || matches!(
                             cursor.peek_token(),
                             Some(Token::Pipe | Token::Comma | Token::GreaterThan)
@@ -80,11 +122,11 @@ fn parse_union(
                 |_| false,
             );
             if starts_type(cursor) {
-                parse_atom(cursor, events, recovery)?;
+                parse_operand(cursor, events, recovery)?;
             }
         }
     }
-    if union {
+    if infix {
         events.push(Event::Finish {
             position: cursor.position(),
         });
@@ -197,6 +239,7 @@ fn parse_type_ref(
                                 | Token::Comma
                                 | Token::GreaterThan
                                 | Token::Pipe
+                                | Token::Ampersand
                         )
                     )
                 });
@@ -397,6 +440,161 @@ mod tests {
                 CstKind::Group(crate::token::Delimiter::Parenthesis),
             ),
         )
+    }
+
+    #[test]
+    fn intersections_bind_tighter_than_unions_and_keep_operands_flat() {
+        for (source, kind, members) in [
+            ("A & B & C", CstKind::Intersection, vec!["A", " B", " C"]),
+            ("A | B & C", CstKind::Union, vec!["A", " B & C"]),
+            ("A & B | C", CstKind::Union, vec!["A & B", " C"]),
+            ("A & B | C & D", CstKind::Union, vec!["A & B", " C & D"]),
+            (
+                "A | B & C | D & E & F",
+                CstKind::Union,
+                vec!["A", " B & C", " D & E & F"],
+            ),
+            ("(A | B) & C", CstKind::Intersection, vec!["(A | B)", " C"]),
+            ("A & (B | C)", CstKind::Intersection, vec!["A", "(B | C)"]),
+        ] {
+            let cst = checked(source);
+            assert!(cst.diagnostics().is_empty(), "{source:?}");
+            let ty = child(&cst, cst.root(), CstKind::Type);
+            let infix = child(&cst, ty, kind);
+            assert_eq!(
+                operands(&cst, infix)
+                    .iter()
+                    .map(|id| cst.source().slice(*id).unwrap())
+                    .collect::<Vec<_>>(),
+                members,
+                "{source:?}"
+            );
+        }
+        let cst = checked("A | B & C & D");
+        let ty = child(&cst, cst.root(), CstKind::Type);
+        let union = child(&cst, ty, CstKind::Union);
+        let intersection = child(&cst, union, CstKind::Intersection);
+        assert_eq!(operands(&cst, intersection).len(), 3);
+        let dump = cst.tree(cst.root()).unwrap().to_string();
+        assert_eq!(dump.matches("Intersection").count(), 1);
+        assert_eq!(dump.matches("Union").count(), 1);
+        assert!(dump.contains("Ampersand \"&\""));
+        for source in ["A", "A | B", "(A)"] {
+            let cst = checked(source);
+            assert!(
+                !cst.tree(cst.root())
+                    .unwrap()
+                    .to_string()
+                    .contains("Intersection")
+            );
+        }
+    }
+
+    #[test]
+    fn intersections_accept_declarations_and_preserve_greedy_definition_bodies() {
+        for (source, body) in [
+            ("A & type B = C | D & E", " C | D & E"),
+            ("A & type B = C & D | E", " C & D | E"),
+            ("A & (type B = C) & D", " C"),
+        ] {
+            let cst = checked(source);
+            assert!(cst.diagnostics().is_empty());
+            let ty = child(&cst, cst.root(), CstKind::Type);
+            let intersection = child(&cst, ty, CstKind::Intersection);
+            let mut definition = operands(&cst, intersection)[1];
+            if cst.node(definition).unwrap().kind() == CstKind::Tuple {
+                definition = child(&cst, elements(&cst, definition)[0], CstKind::TypeDefinition);
+            }
+            let rhs = child(&cst, definition, CstKind::Type);
+            assert_eq!(cst.source().slice(rhs), Some(body));
+        }
+        for source in [
+            "type A & type B | type C",
+            "Box<type A & B, C | D & E>",
+            "(A & B | C, type D = E | F & G)",
+            "(A, B) & (C, D)",
+        ] {
+            assert!(checked(source).diagnostics().is_empty(), "{source:?}");
+        }
+        let cst = assert_parse_with("type T<A> = A & B | C", parse_type_definition);
+        assert!(cst.diagnostics().is_empty());
+        let definition = child(&cst, cst.root(), CstKind::TypeDefinition);
+        let rhs = child(&cst, definition, CstKind::Type);
+        let union = child(&cst, rhs, CstKind::Union);
+        child(&cst, union, CstKind::Intersection);
+        assert!(
+            !assert_parse_with("type A & type B", parse_type_definition)
+                .diagnostics()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn missing_intersection_operands_preserve_unions_and_enclosing_list_boundaries() {
+        for (source, expected) in [
+            ("A &", Expected::Item("type")),
+            ("A && B", Expected::Item("type")),
+            ("Box<A &, B>", Expected::Item("type")),
+            ("(A &, B)", Expected::Item("type")),
+            ("(A &)", Expected::Item("type")),
+            ("A & | B", Expected::Item("type")),
+            ("A | B & | C", Expected::Item("type")),
+            ("A | & B & C", Expected::Item("type")),
+            ("A:: & B", Expected::Item("identifier")),
+            ("A & type", Expected::Item("identifier")),
+            (
+                "A & type Bad<T & type Good",
+                Expected::Token(&Token::GreaterThan),
+            ),
+        ] {
+            let cst = checked(source);
+            assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
+            assert_eq!(
+                cst.diagnostics()[0].kind,
+                crate::diagnostic::DiagnosticKind::ExpectedSyntax { expected }
+            );
+        }
+        let cst = checked("A & | B");
+        let ty = child(&cst, cst.root(), CstKind::Type);
+        let union = child(&cst, ty, CstKind::Union);
+        let members = operands(&cst, union);
+        assert_eq!(cst.node(members[0]).unwrap().kind(), CstKind::Intersection);
+        assert_eq!(cst.source().slice(members[1]), Some(" B"));
+        let cst = checked("(A &, B)");
+        let ty = child(&cst, cst.root(), CstKind::Type);
+        let tuple = child(&cst, ty, CstKind::Tuple);
+        let items = elements(&cst, tuple);
+        assert_eq!(items.len(), 2);
+        assert_eq!(cst.source().slice(items[1]), Some(" B"));
+        for source in [
+            "& A",
+            "A & [B]",
+            "A & @ & B",
+            "(A &",
+            "A & type Bad<@ <X & type Good",
+        ] {
+            assert!(!checked(source).diagnostics().is_empty());
+        }
+    }
+
+    #[test]
+    fn long_intersections_and_mixed_chains_do_not_consume_the_nesting_budget() {
+        for (separator, kind) in [(" & ", CstKind::Intersection), (" & B | ", CstKind::Union)] {
+            let source = (0..4096)
+                .map(|index| format!("type T{index}"))
+                .collect::<Vec<_>>()
+                .join(separator);
+            let cst = checked(&source);
+            assert!(cst.diagnostics().is_empty());
+            let ty = child(&cst, cst.root(), CstKind::Type);
+            assert_eq!(operands(&cst, child(&cst, ty, kind)).len(), 4096);
+        }
+        let source = format!(
+            "{}A & B | C{}",
+            "Box<".repeat(crate::MAX_TYPE_NESTING),
+            ">".repeat(crate::MAX_TYPE_NESTING)
+        );
+        assert!(checked(&source).diagnostics().is_empty());
     }
 
     #[test]
@@ -845,6 +1043,8 @@ mod tests {
             "(A | type B<T | (type C = D)",
             " /*é🦀*/ (Foo, type Bar<A>, Baz | Qux) //tail",
             "Box<(type A = B | C, (D, E)), type F>",
+            " /*é🦀*/ A & (type B<T> = C | D & E) | F //tail",
+            "Box<(A & type B = C | D, E & F), G & H>",
         ] {
             for end in 0..=source.len() {
                 if source.is_char_boundary(end) {
@@ -855,7 +1055,7 @@ mod tests {
     }
 
     /// Independent bounded recognizer with no recovery or CST dependencies.
-    fn reference_union(tokens: &[&str]) -> bool {
+    fn reference_type(tokens: &[&str]) -> bool {
         fn eat(tokens: &[&str], position: &mut usize, token: &str) -> bool {
             if tokens.get(*position) == Some(&token) {
                 *position += 1;
@@ -883,12 +1083,23 @@ mod tests {
                 false
             }
         }
-        fn ty(tokens: &[&str], position: &mut usize) -> bool {
+        fn intersection(tokens: &[&str], position: &mut usize) -> bool {
             if !atom(tokens, position) {
                 return false;
             }
-            while eat(tokens, position, "|") {
+            while eat(tokens, position, "&") {
                 if !atom(tokens, position) {
+                    return false;
+                }
+            }
+            true
+        }
+        fn ty(tokens: &[&str], position: &mut usize) -> bool {
+            if !intersection(tokens, position) {
+                return false;
+            }
+            while eat(tokens, position, "|") {
+                if !intersection(tokens, position) {
                     return false;
                 }
             }
@@ -899,8 +1110,8 @@ mod tests {
     }
 
     #[test]
-    fn short_union_and_tuple_sequences_match_an_independent_recognizer() {
-        let alphabet = ["A", "|", "type", "=", "(", ")", ","];
+    fn short_infix_and_tuple_sequences_match_an_independent_recognizer() {
+        let alphabet = ["A", "|", "&", "type", "=", "(", ")", ","];
         for length in 0..=6 {
             for mut code in 0..alphabet.len().pow(length) {
                 let tokens: Vec<_> = (0..length)
@@ -913,7 +1124,7 @@ mod tests {
                 let source = tokens.join(" ");
                 assert_eq!(
                     checked(&source).diagnostics().is_empty(),
-                    reference_union(&tokens),
+                    reference_type(&tokens),
                     "{source:?}"
                 );
             }
@@ -921,11 +1132,12 @@ mod tests {
     }
 
     /// Test recipes normalize singleton tuples away but retain multi-element
-    /// tuples and union/declaration association. CST output lowers independently.
+    /// tuples and infix/declaration association. CST output lowers independently.
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum Shape {
         Ref(Vec<Shape>),
         Union(Vec<Shape>),
+        Intersection(Vec<Shape>),
         Declaration(Option<Box<Shape>>),
         Tuple(Vec<Shape>),
     }
@@ -947,6 +1159,11 @@ mod tests {
                     .map(|member| format!("({})", member.source()))
                     .collect::<Vec<_>>()
                     .join(" /*é*/ | "),
+                Self::Intersection(members) => members
+                    .iter()
+                    .map(|member| format!("({})", member.source()))
+                    .collect::<Vec<_>>()
+                    .join(" /*é*/ & "),
                 Self::Declaration(None) => "type tag".into(),
                 Self::Declaration(Some(body)) => format!("type tag = {}", body.source()),
                 Self::Tuple(elements) => format!(
@@ -968,6 +1185,9 @@ mod tests {
                 }
                 Self::Ref(args) => Self::Ref(args.iter().map(Self::normalized).collect()),
                 Self::Union(members) => Self::Union(members.iter().map(Self::normalized).collect()),
+                Self::Intersection(members) => {
+                    Self::Intersection(members.iter().map(Self::normalized).collect())
+                }
                 Self::Declaration(body) => {
                     Self::Declaration(body.as_ref().map(|body| Box::new(body.normalized())))
                 }
@@ -1000,6 +1220,12 @@ mod tests {
                     .unwrap(),
             ),
             CstKind::Union => Shape::Union(
+                operands(cst, id)
+                    .into_iter()
+                    .map(|id| lowered(cst, id))
+                    .collect(),
+            ),
+            CstKind::Intersection => Shape::Intersection(
                 operands(cst, id)
                     .into_iter()
                     .map(|id| lowered(cst, id))
@@ -1040,6 +1266,7 @@ mod tests {
             .prop_recursive(4, 48, 6, |inner| {
                 prop_oneof![
                     prop::collection::vec(inner.clone(), 2..5).prop_map(Shape::Union),
+                    prop::collection::vec(inner.clone(), 2..5).prop_map(Shape::Intersection),
                     prop::collection::vec(inner.clone(), 1..5).prop_map(Shape::Tuple),
                     inner
                         .clone()
@@ -1052,14 +1279,30 @@ mod tests {
 
     proptest! {
         #[test]
-        fn generated_unions_definitions_and_tuples_preserve_association(shape in shapes()) {
+        fn unparenthesized_mixed_chains_follow_intersection_precedence(operators in prop::collection::vec(any::<bool>(), 0..100)) {
+            let mut source = "A".to_owned();
+            let mut groups = vec![1usize];
+            for intersection in operators {
+                source.push_str(if intersection { " & A" } else { " | A" });
+                if intersection { *groups.last_mut().unwrap() += 1; }
+                else { groups.push(1); }
+            }
+            let members: Vec<_> = groups.into_iter().map(|count| if count == 1 { Shape::Ref(vec![]) } else { Shape::Intersection(vec![Shape::Ref(vec![]); count]) }).collect();
+            let expected = if members.len() == 1 { members.into_iter().next().unwrap() } else { Shape::Union(members) };
+            let cst = checked(&source);
+            prop_assert!(cst.diagnostics().is_empty());
+            prop_assert_eq!(lowered(&cst, child(&cst, cst.root(), CstKind::Type)), expected);
+        }
+
+        #[test]
+        fn generated_infix_forms_definitions_and_tuples_preserve_association(shape in shapes()) {
             let cst = checked(&shape.source());
             prop_assert!(cst.diagnostics().is_empty());
             prop_assert_eq!(lowered(&cst, child(&cst, cst.root(), CstKind::Type)), shape.normalized());
         }
 
         #[test]
-        fn malformed_union_streams_preserve_all_scopes(parts in prop::collection::vec(prop::sample::select(vec!["A", "type", "=", "|", "::", "<", ">", ",", "(", ")", "[", "]", "/*é*/", "@", "\"|)\""]), 0..100)) {
+        fn malformed_infix_streams_preserve_all_scopes(parts in prop::collection::vec(prop::sample::select(vec!["A", "type", "=", "|", "&", "::", "<", ">", ",", "(", ")", "[", "]", "/*é*/", "@", "\"|&)\""]), 0..100)) {
             checked(&parts.join(" "));
         }
     }
@@ -1130,6 +1373,7 @@ mod tests {
                     kind: GrammarKind::Type,
                     position: 0
                 },
+                Event::Placeholder,
                 Event::Placeholder,
                 Event::Start {
                     kind: GrammarKind::TypeRef,

@@ -11,7 +11,7 @@ test inventories, or historical benchmark logs.
 
 Diagnostics in `phay-syntax` provide structured syntax errors and short messages,
 but no source excerpts, line/column conversion, or terminal/editor rendering.
-Add the remaining type and expression grammar beyond references, unions,
+Add the remaining type and expression grammar beyond references, unions, intersections,
 definitions, and tuples, and a program-level parser for multiple definitions.
 Keep recovery local as more grammatical contexts become available; the standalone
 type and definition entry points reject additional significant input rather than

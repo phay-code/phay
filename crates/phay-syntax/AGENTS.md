@@ -23,7 +23,7 @@ modules.
 | `src/diagnostic.rs` | Lexical/grouping/grammar diagnostic data, short messages, and stable merging. |
 | `src/lexer.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
 | `src/parser/mod.rs` | Public single-construct entry points, private cursor/list helpers, and shared end-to-end verification. |
-| `src/parser/types.rs` | Union/reference/tuple rules, permissive definition operands, and local recovery. |
+| `src/parser/types.rs` | Union/intersection/reference/tuple rules, permissive definition operands, and local recovery. |
 | `src/parser/definitions.rs` | Definition headers, possibly empty identifier parameter lists, and declaration recovery. |
 | `src/parser/grammar.rs` | Shared grammar events, recovery state, and iterative synchronization helpers. |
 | `src/parser/build.rs` | Iterative grammar-node construction from balanced events. |
@@ -59,8 +59,9 @@ modules.
   highlighting a group opener or a zero-width boundary as appropriate. Grammar
   entry points own reporting; grammar rules recover within their own boundaries. Do not repeat an
   end-of-input error at a token already explained by a missing path segment.
-- Keep type-reference segments and union operands flat, with separate parsers for
-  grammar rules. Generic arguments, tuple interiors, and definition bodies recurse
+- Keep type-reference segments and operands within unions/intersections flat, with
+  separate parsers for grammar rules. Intersections bind tighter than unions.
+  Generic arguments, tuple interiors, and definition bodies recurse
   back into type parsing; leave name resolution and generic arity checks to later
   compiler stages.
 - Parse every recognized parenthesis type group as a tuple, including singletons.
@@ -72,7 +73,7 @@ modules.
   single identifiers only, with an optional empty list; trailing commas remain
   errors. Do not resolve parameter references or reject duplicates in syntax.
 - Preserve a visible `=` or following `type` while recovering definition headers,
-  even inside unbalanced skipped angle text. Preserve union pipes as well.
+  even inside unbalanced skipped angle text. Preserve `|` and `&` as well.
 - Accept definitions in every type position, with optional bodies everywhere.
   Explicit bodies consume a full following union; only an enclosing boundary
   ends them. Leave enum scoping and contextual declaration restrictions to later
@@ -80,13 +81,14 @@ modules.
 - Grammar events use raw cursor positions, not source IDs or token indices.
   All emitted output must be balanced, with positions ordered within each scope.
   Group-entry/exit events explicitly switch scopes; unused provisional markers
-  allocate no nodes. Emit a union node only when at least one pipe occurs.
+  allocate no nodes. Emit union/intersection nodes only when their operator occurs.
   Preserve punctuation and trivia through original child ranges. Emit only
   nonempty nodes, and leave trivia before `<` outside argument/parameter-list nodes.
-- Keep recovery synchronization local to path/list/union punctuation and type
+- Keep recovery synchronization local to path/list/infix punctuation and type
   starts. Explicitly enter parenthesis groups for recognized types or definitions;
   skip other fixed groups atomically. Skip malformed angle lists iteratively; preserve
   skipped ranges as error nodes. Strict list helpers themselves do not recover.
+  Intersection recovery must leave union pipes to the enclosing union parser.
 - Check `MAX_TYPE_NESTING` before entering an argument list, tuple interior,
   or definition body. All share one budget; restore it for following elements.
   Skip rejected lists/bodies iteratively and rejected groups atomically.

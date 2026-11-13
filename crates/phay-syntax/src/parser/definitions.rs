@@ -1,8 +1,8 @@
 //! Optional-body type definitions and identifier-only parameter declarations.
 //!
 //! The body delegates to the type parser. Header recovery preserves visible `=`
-//! and `type` tokens, even inside unbalanced angle text; fixed groups remain
-//! atomic. No binding or name checks occur.
+//! and `type` tokens, as well as `|` and `&`, even inside unbalanced angle text;
+//! fixed groups remain atomic. No binding or name checks occur.
 
 use super::grammar::{
     Event, GrammarKind, Recovery, at_parentheses, can_descend, parse_node, parse_tuple_group,
@@ -14,7 +14,7 @@ use crate::token::Token;
 /// Recognizes one definition, including singleton tuple wrappers. Initial failure is
 /// non-consuming; once committed, all emitted events finish even with missing
 /// header fields or explicit body syntax. Without `=`, the declaration is
-/// bodyless and leaves following union/list punctuation to its owner. With `=`,
+/// bodyless and leaves following infix/list punctuation to its owner. With `=`,
 /// its body consumes a complete type under the shared recursion budget.
 pub(super) fn parse_definition(
     cursor: &mut Cursor<'_>,
@@ -55,6 +55,7 @@ pub(super) fn parse_definition(
                                     | Token::Equals
                                     | Token::Type
                                     | Token::Pipe
+                                    | Token::Ampersand
                                     | Token::Comma
                                     | Token::GreaterThan
                             )
@@ -115,7 +116,7 @@ pub(super) fn starts_definition(cursor: &Cursor<'_>) -> bool {
 /// Parses a possibly empty list of single identifier declarations, not types.
 /// `need_name` distinguishes a comma's required successor from a valid empty list.
 /// Recovery skips nested angle text iteratively and leaves `=` or a following
-/// `type` or union pipe unconsumed when a closer is missing. No parameter nesting is legal.
+/// `type`, `|`, or `&` unconsumed when a closer is missing. No parameter nesting is legal.
 fn parse_parameters(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
@@ -204,6 +205,7 @@ fn parameter_boundary(token: Option<&Token>) -> bool {
                 | Token::Equals
                 | Token::Type
                 | Token::Pipe
+                | Token::Ampersand
         )
     )
 }
@@ -211,7 +213,10 @@ fn parameter_boundary(token: Option<&Token>) -> bool {
 /// These tokens cannot occur within a parameter declaration or nested malformed
 /// parameter text; preserve it even when skipped angle brackets are unbalanced.
 fn header_boundary(token: Option<&Token>) -> bool {
-    matches!(token, Some(Token::Equals | Token::Type | Token::Pipe))
+    matches!(
+        token,
+        Some(Token::Equals | Token::Type | Token::Pipe | Token::Ampersand)
+    )
 }
 
 #[cfg(test)]

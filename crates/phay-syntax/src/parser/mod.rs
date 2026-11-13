@@ -28,25 +28,30 @@ mod types;
 ///
 /// Deeper input is preserved in an error node and skipped iteratively, rather
 /// than descending further on the call stack. Generic argument lists,
-/// tuple interiors, and definition bodies share this budget. Flat unions,
-/// paths, and parameter declarations do not consume it.
+/// tuple interiors, and definition bodies share this budget. Flat unions and
+/// intersections, paths, and parameter declarations do not consume it.
 pub const MAX_TYPE_NESTING: usize = 64;
 
-/// Parses one complete type, including references, unions, declarations, and tuples.
+/// Parses one complete type, including references, unions, intersections, definitions,
+/// and tuples.
 ///
 /// Consumes lexical output, groups fixed delimiters, and always returns a lossless
-/// CST. Original tokens, IDs, text, and lexical diagnostics are retained. Grammar
-/// nodes describe flat unions, `::` paths, definitions, tuples, and generic arguments.
+/// CST. Original tokens, IDs, text, and lexical diagnostics are retained.
+///
+/// Both `|` unions and `&` intersections retain flat operand lists. As in
+/// TypeScript, `&` binds tighter: `A | B & C` means `A | (B & C)`. A singleton
+/// tuple changes grouping: `(A | B) & C`.
+///
 /// Tuple and argument lists are nonempty and reject trailing commas. A tuple is
 /// a parenthesized list of full types: `(Foo, type Bar<A>, Baz | Qux)`. A
 /// one-element tuple `(Foo)` denotes the same type as `Foo`, while retaining its
 /// own [`CstKind::Tuple`] node in the CST. Definitions, including bodyless
 /// `type Name`, are accepted in every type position; context restrictions,
-/// enum scoping, name resolution, and other
-/// semantic validation belong to later compiler stages.
+/// enum scoping, name resolution, and other semantic validation belong to later
+/// compiler stages.
 ///
 /// Errors are available through [`Cst::diagnostics`]. Recovery retains skipped
-/// input in [`CstKind::Error`] nodes and resumes at local path/list/union boundaries.
+/// input in [`CstKind::Error`] nodes and resumes at local path/list/infix boundaries.
 /// Missing syntax adds no synthetic tokens or empty placeholder nodes. Additional
 /// significant input after the type is an error, not a second parsed type.
 /// Leading trivia is attached to the construct consuming it; trailing trivia is
@@ -94,10 +99,10 @@ pub fn parse_type(lexed: crate::Lexed) -> Cst {
 /// is diagnosed without synthetic tokens or empty placeholder nodes. Skipped
 /// source is retained under [`CstKind::Error`]; recovery stops parameter lists at
 /// `=` so a missing `>` does not discard the body. Additional significant input,
-/// including a second definition, is an error. A bare union of definitions is a
-/// type expression, not one definition; use [`parse_type`] for that input or for
-/// multi-element tuples. Singleton wrappers use [`CstKind::Tuple`] just as in
-/// [`parse_type`], but their interiors must contain one definition.
+/// including a second definition, is an error. A union or intersection of
+/// definitions is a type expression, not one definition; use [`parse_type`] for
+/// that input or for multi-element tuples. Singleton wrappers use [`CstKind::Tuple`]
+/// just as in [`parse_type`], but their interiors must contain one definition.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_type_definition};
@@ -490,6 +495,7 @@ mod tests {
                         constructs[0],
                         CstKind::TypeRef
                             | CstKind::Union
+                            | CstKind::Intersection
                             | CstKind::TypeDefinition
                             | CstKind::Tuple
                             | CstKind::Error

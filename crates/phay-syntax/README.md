@@ -128,18 +128,22 @@ It visits leaves as requested rather than collecting them up front. Traversal
 does not use recursive calls, and its extra memory depends on nesting depth,
 not the number of siblings.
 
-## Types, tuples, and unions
+## Type expressions
 
 `parse_type(lexed)` groups fixed delimiters and parses one type, returning a `Cst`
 even when input is malformed. A type reference is a flat `::`-separated path;
 each segment is an identifier with optional generic arguments. Arguments are
 themselves types, separated by commas inside `<` and `>`. Lists must be nonempty
-and cannot have trailing commas. Types can be combined with `|` or collected in
-parenthesized, comma-separated tuples: `(Foo, type Bar<A>, Baz | Qux)`.
-Tuple elements are full types, including definitions and unions. A one-element
-tuple `(Foo)` denotes the same type as `Foo`, so it also makes grouping explicit.
+and cannot have trailing commas. Types can be combined with union `|` and
+intersection `&` operators, or collected in parenthesized, comma-separated tuples:
+`(Foo, type Bar<A>, Baz | Qux)`. Tuple elements are full types, including
+definitions, unions, and intersections. A one-element tuple `(Foo)` denotes the
+same type as `Foo`, so it also makes grouping explicit.
 Empty tuples and trailing commas are errors. Brackets, braces, and literals are
 not type forms yet.
+
+As in TypeScript, `&` binds more tightly than `|`: `A | B & C` means
+`A | (B & C)`. A singleton tuple overrides precedence: `(A | B) & C`.
 
 ```rust
 use phay_syntax::{cst::CstKind, lex, parse_type};
@@ -166,14 +170,23 @@ let tuple_node = tuple.node(ty).unwrap().children()[0];
 assert_eq!(tuple.node(tuple_node).unwrap().kind(), CstKind::Tuple);
 assert!(parse_type(lex("(Foo)")).diagnostics().is_empty());
 assert!(!parse_type(lex("(Foo,)")).diagnostics().is_empty());
+
+let mixed = parse_type(lex("A | B & C"));
+assert!(mixed.diagnostics().is_empty());
+let ty = mixed.node(mixed.root()).unwrap().children()[0];
+let union = mixed.node(mixed.node(ty).unwrap().children()[0]).unwrap();
+assert_eq!(union.kind(), CstKind::Union);
+assert!(union.children().iter().any(|id|
+    mixed.node(*id).is_some_and(|node| node.kind() == CstKind::Intersection)));
 ```
 
 Grammar nodes have kinds `Type`, `TypeRef`, `TypeSegment`, and `GenericArguments`.
-Two or more union operands form one flat `Union` node. A single operand does not
-get a redundant union node. Every tuple, including a singleton, has a `Tuple`
-node whose sole child is the original `Group(Parenthesis)`. The group retains its
-real delimiters and contains the parsed elements, commas, and trivia. Use the
-group's delimiter accessors to inspect its opener and closer.
+Union operands form one flat `Union` node; intersection operands form a flat
+`Intersection` node. Each is emitted only when its operator occurs, so single
+operands get no redundant infix node. Every tuple, including a singleton, has a
+`Tuple` node whose sole child is the original `Group(Parenthesis)`. The group
+retains its real delimiters and contains the parsed elements, commas, and trivia.
+Use the group's delimiter accessors to inspect its opener and closer.
 Skipped malformed input appears under `Error` nodes without losing tokens.
 Recovered nodes can be incomplete or contain invalid grammar; their kinds do not
 guarantee validity. Argument lists expose real opening and closing tokens through
@@ -186,9 +199,9 @@ empty placeholder nodes are synthesized.
 
 Recursive nesting is limited to `MAX_TYPE_NESTING` (64 active constructs).
 Generic argument lists, tuple interiors, and definition bodies share the
-budget; flat unions and paths do not consume it. Deeper input receives an error
-and is retained without further recursive recognition. Names and generic
-argument counts are not resolved or semantically checked.
+budget; flat unions, intersections, and paths do not consume it. Deeper input
+receives an error and is retained without further recursive recognition. Names
+and generic argument counts are not resolved or semantically checked.
 
 ## Declarations inside types
 
@@ -211,6 +224,8 @@ itself gives a different grouping: `A | (type B = C) | D` has three outer union
 operands. Parentheses around only the body do not end the surrounding definition.
 In a tuple, a comma also ends an explicit body: `(type B = C | D, E)` has two
 elements, a definition with body `C | D`, followed by `E`.
+The same body rule applies inside intersections: `A & type B = C | D` means
+`A & (type B = (C | D))`, not `(A & (type B = C)) | D`.
 Enum variant scoping and rejection of declarations in inappropriate contexts
 belong to later compiler stages; this parser preserves their syntax for those
 checks. Function syntax itself is not implemented.
@@ -223,7 +238,8 @@ definition. If `=` is present, a body is required. The parameter
 list may be absent, empty (`<>`), or contain comma-separated identifier names.
 Parameters are declarations, not types: `T` is allowed, but `module::T` and
 `Box<T>` are not. Trailing commas are errors. The body uses the type
-grammar described above, including unions, declarations, and its shared depth limit.
+grammar described above, including unions, intersections, declarations, and its
+shared depth limit.
 
 ```rust
 use phay_syntax::{cst::CstKind, lex, parse_type_definition};
@@ -248,9 +264,9 @@ lists expose their real delimiters through the same accessors as argument lists.
 Malformed input remains in the CST, with local recovery and no synthetic tokens.
 An incomplete parameter list can stop at `=` so the body is still parsed.
 Extra significant input, including a second definition, is an error.
-Use `parse_type` for a bare union of definitions or a multi-element tuple; neither
-is one standalone definition. Singleton wrappers around definitions use the same
-`Tuple` nodes as all other tuples.
+Use `parse_type` for a union or intersection of definitions or a multi-element
+tuple. These are type expressions, not single definitions. Singleton wrappers
+around definitions use the same `Tuple` nodes as all other tuples.
 
 These are the definition's generic type parameters (the intended "forall"
 parameters). The syntax parser does not bind references to them, reject

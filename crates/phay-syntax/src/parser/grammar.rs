@@ -16,12 +16,14 @@ pub(super) enum GrammarKind {
     TypeDefinition,
     /// Identifier-only parameter declarations; an empty list is valid.
     TypeParameters,
-    /// A type expression containing a reference, union, definition, or tuple.
+    /// A type expression containing a reference, infix form, definition, or tuple.
     Type,
     /// A tuple around one original parenthesis group, including singleton tuples.
     Tuple,
     /// Two or more union operands, retained as a flat sequence with real pipes.
     Union,
+    /// Two or more intersection operands, retained as flat siblings with real `&`.
+    Intersection,
     /// A nonempty flat sequence of qualified segments.
     TypeRef,
     /// An identifier with optional generic arguments.

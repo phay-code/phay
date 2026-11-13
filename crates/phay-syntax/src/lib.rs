@@ -6,8 +6,8 @@
 //! input still produces a tree. Tokens remain its leaves, including whitespace,
 //! comments, and malformed text. Literals retain spellings rather than decoded values.
 //! [`parse_type`] also groups its input, then recognizes one type: references,
-//! unions, definitions, and tuples (including singleton grouping). Grammar errors
-//! recover locally while preserving all original tokens.
+//! unions, intersections, definitions, and tuples (including singleton grouping).
+//! Grammar errors recover locally while preserving all original tokens.
 //! [`parse_type_definition`] recognizes `type Name [<Parameters>] [= Type]`,
 //! optionally inside singleton tuples, with identifier-only parameter declarations.
 //!
