@@ -23,7 +23,7 @@ modules.
 | `src/diagnostic.rs` | Lexical/grouping/grammar diagnostic data, short messages, and stable merging. |
 | `src/lexer.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
 | `src/parser/mod.rs` | Public single-construct entry points, private cursor/list helpers, and shared end-to-end verification. |
-| `src/parser/types.rs` | Mutually recursive type-reference rules, local recovery, nesting guard, and boundary events. |
+| `src/parser/types.rs` | Union/reference/parenthesis rules, permissive definition operands, and local recovery. |
 | `src/parser/definitions.rs` | Definition headers, possibly empty identifier parameter lists, and declaration recovery. |
 | `src/parser/grammar.rs` | Shared grammar events, recovery state, and iterative synchronization helpers. |
 | `src/parser/build.rs` | Iterative grammar-node construction from balanced events. |
@@ -59,26 +59,37 @@ modules.
   highlighting a group opener or a zero-width boundary as appropriate. Grammar
   entry points own reporting; grammar rules recover within their own boundaries. Do not repeat an
   end-of-input error at a token already explained by a missing path segment.
-- Keep type-reference segments flat and use a separate parser for each grammar
-  rule. Only generic arguments recurse back into type parsing; leave name
+- Keep type-reference segments and union operands flat, with separate parsers for
+  grammar rules. Generic arguments, parentheses, and definition bodies recurse
+  back into type parsing; leave name
   resolution and generic arity checks to later compiler stages.
 - Keep parameter declarations distinct from type arguments. Parameters accept
   single identifiers only, with an optional empty list; trailing commas remain
   errors. Do not resolve parameter references or reject duplicates in syntax.
 - Preserve a visible `=` or following `type` while recovering definition headers,
-  even inside unbalanced skipped angle text. Keep fixed groups atomic.
+  even inside unbalanced skipped angle text. Preserve union pipes as well.
+- Accept definitions in every type position, with optional bodies everywhere.
+  Explicit bodies consume a full following union; only an enclosing boundary
+  ends them. Leave enum scoping and contextual declaration restrictions to later
+  stages. Parameter declarations remain identifier-only, not type expressions.
 - Grammar events use raw cursor positions, not source IDs or token indices.
-  All emitted output must be balanced and position-ordered, including recovery.
+  All emitted output must be balanced, with positions ordered within each scope.
+  Group-entry/exit events explicitly switch scopes; unused provisional markers
+  allocate no nodes. Emit a union node only when at least one pipe occurs.
   Preserve punctuation and trivia through original child ranges. Emit only
   nonempty nodes, and leave trivia before `<` outside argument/parameter-list nodes.
-- Keep recovery synchronization local to path/list punctuation and identifiers.
-  Skip nested angle lists iteratively and fixed groups atomically; preserve
+- Keep recovery synchronization local to path/list/union punctuation and type
+  starts. Explicitly enter parenthesis groups for recognized types or definitions;
+  skip other fixed groups atomically. Skip malformed angle lists iteratively; preserve
   skipped ranges as error nodes. Strict list helpers themselves do not recover.
-- Check `MAX_TYPE_NESTING` before descending into another generic list; skip the
-  rejected list iteratively and restore the depth budget for following arguments.
+- Check `MAX_TYPE_NESTING` before entering an argument list, parenthesis interior,
+  or definition body. All share one budget; restore it for following arguments.
+  Skip rejected lists/bodies iteratively and rejected groups atomically.
 - Materialize events only after immutable cursors drop. Retain the existing root
   ID/span, replace its edges, and keep every old and new arena entry reachable
-  exactly once. Grammar nodes may be allocated after the root.
+  exactly once. Group scopes replace only interior edges, preserving real
+  delimiters, group IDs, spans, and completion metadata. Grammar nodes may be
+  allocated after their enclosing group or root.
 - Keep source text and allocated spans immutable. IDs are source-local indices,
   not stable identities across reparses; foreign IDs are not detected.
 - Keep the first span-table entries aligned with the token vector. Node

@@ -12,8 +12,9 @@ Language features must remain useful outside mathematics, geometry, and CAD.
 ## Workspace layout
 
 - `crates/phay-syntax`: lossless tokenization, delimiter grouping with error
-  recovery, type-reference and type-definition parsing, source-location storage,
-  and syntax diagnostics. Expression grammar and other type forms are not implemented.
+  recovery, type parsing (references, unions, definitions, and parentheses),
+  source-location storage, and syntax diagnostics. Expression grammar and other
+  type forms are not implemented.
 - `crates/phay-typing`: generic representations and algorithms for
   set-theoretic types. It does not define phay's language-level types.
 - `crates/phay-typing/DETAILS.md`: architecture, design rationale, and

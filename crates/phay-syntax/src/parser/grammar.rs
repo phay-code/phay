@@ -3,9 +3,10 @@
 //! Recognition only borrows the grouped CST. Events identify raw child ranges;
 //! the sink allocates nodes later, after every cursor has dropped.
 
-use super::{Cursor, ParseError};
-use crate::diagnostic::Diagnostic;
-use crate::token::Token;
+use super::{Cursor, Expected, MAX_TYPE_NESTING, ParseError, parse_scope};
+use crate::cst::CstKind;
+use crate::diagnostic::{Diagnostic, DiagnosticKind};
+use crate::token::{Delimiter, Token};
 
 /// Recognized grammar categories mapped to CST kinds by the sink. References
 /// keep their segments as siblings, not a binary path tree.
@@ -15,8 +16,10 @@ pub(super) enum GrammarKind {
     TypeDefinition,
     /// Identifier-only parameter declarations; an empty list is valid.
     TypeParameters,
-    /// A type expression, currently containing one reference.
+    /// A type expression containing a reference, union, definition, or parentheses.
     Type,
+    /// Two or more union operands, retained as a flat sequence with real pipes.
+    Union,
     /// A nonempty flat sequence of qualified segments.
     TypeRef,
     /// An identifier with optional generic arguments.
@@ -27,13 +30,13 @@ pub(super) enum GrammarKind {
     Error,
 }
 
-/// Per-parse diagnostics and active type-argument nesting. Monotone cursor
+/// Per-parse diagnostics and active recursive type nesting. Monotone cursor
 /// movement keeps primary error positions nondecreasing, including on recovery.
 #[derive(Default)]
 pub(super) struct Recovery {
     /// Emission-ordered errors, with innermost-first missing closers at shared EOF.
     pub(super) diagnostics: Vec<Diagnostic>,
-    /// Simultaneously active generic argument lists, not parameter declarations.
+    /// Active argument lists, parenthesis interiors, and definition bodies.
     pub(super) depth: usize,
 }
 
@@ -60,14 +63,75 @@ impl Recovery {
 /// A grammar boundary at a raw cursor position, never a token index or source ID.
 /// Balanced, nested, position-ordered events cover half-open ranges of original
 /// children, retaining punctuation and trivia between nested rule boundaries.
-/// Keep each stream with its cursor scope; equal positions in different scopes
-/// do not identify the same children.
+/// Positions are ordered within each scope; GroupStart/GroupEnd explicitly
+/// switch scopes, so equal positions in different scopes mean different children.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Event {
+    /// An unused provisional node marker. It allocates no syntax identity.
+    Placeholder,
     /// Begins a node before any of its children are consumed.
     Start { kind: GrammarKind, position: usize },
     /// Ends the most recently started node after its last consumed child.
     Finish { position: usize },
+    /// Enters a real parenthesis group's interior at this outer raw position.
+    GroupStart { position: usize },
+    /// Finishes the current group scope, retaining its remaining trivia and closer.
+    GroupEnd,
+}
+
+/// Whether the current significant child is a parenthesis group, not just a
+/// token spelling. Bracket and brace groups remain unsupported type forms.
+pub(super) fn at_parentheses(cursor: &Cursor<'_>) -> bool {
+    cursor.peek().is_some_and(|id| {
+        cursor
+            .cst
+            .node(id)
+            .is_some_and(|node| node.kind() == CstKind::Group(Delimiter::Parenthesis))
+    })
+}
+
+/// Checks the shared recursion budget before entering a list, parenthesis
+/// interior, or definition body. The caller owns increment/decrement and the
+/// iterative skip policy when this returns false.
+pub(super) fn can_descend(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool {
+    if recovery.depth < MAX_TYPE_NESTING {
+        return true;
+    }
+    recovery.diagnostics.push(Diagnostic {
+        kind: DiagnosticKind::TypeNestingLimitExceeded {
+            limit: MAX_TYPE_NESTING,
+        },
+        span: cursor.error(Expected::Item("type")).span,
+    });
+    false
+}
+
+/// Parses one complete construct inside a real parenthesis group. Scope events
+/// retain the original group's identity and delimiters while its interior gains
+/// grammar nodes. Beyond the recursion limit the whole group stays under Error.
+pub(super) fn parse_parenthesized(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+    parse: impl Fn(&mut Cursor<'_>, &mut Vec<Event>, &mut Recovery) -> Result<(), ParseError>,
+    starts: impl Fn(&Cursor<'_>) -> bool,
+) -> Result<(), ParseError> {
+    let position = cursor.significant_index().unwrap();
+    let start = cursor.position();
+    let id = cursor.peek().unwrap();
+    if !can_descend(cursor, recovery) {
+        cursor.bump();
+        record_error(cursor, events, start);
+        return Ok(());
+    }
+    cursor.bump();
+    events.push(Event::GroupStart { position });
+    let mut inner = Cursor::new(cursor.cst, id).unwrap();
+    recovery.depth += 1;
+    parse_scope(&mut inner, events, recovery, parse, starts);
+    recovery.depth -= 1;
+    events.push(Event::GroupEnd);
+    Ok(())
 }
 
 /// Records a rule around its nested calls. Callers check recognition before
@@ -117,12 +181,28 @@ pub(super) fn skip_until_boundary(
     mut stop: impl FnMut(Option<&Token>) -> bool,
     boundary: impl Fn(Option<&Token>) -> bool,
 ) {
+    skip_to(
+        cursor,
+        events,
+        |cursor| stop(cursor.peek_token()),
+        |cursor| boundary(cursor.peek_token()),
+    );
+}
+
+/// Cursor-aware synchronization for grammars that can resume at parenthesis
+/// groups as well as tokens. Raw child positions remain local to this scope.
+pub(super) fn skip_to(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    mut stop: impl FnMut(&Cursor<'_>) -> bool,
+    boundary: impl Fn(&Cursor<'_>) -> bool,
+) {
     let start = cursor.position();
-    let mut depth = 0;
+    let mut depth = 0usize;
     let mut consumed = false;
     while cursor.peek().is_some() {
         let token = cursor.peek_token();
-        if boundary(token) || (depth == 0 && stop(token)) {
+        if boundary(cursor) || (depth == 0 && stop(cursor)) {
             break;
         }
         match token {

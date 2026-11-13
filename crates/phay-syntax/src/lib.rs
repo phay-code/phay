@@ -5,11 +5,11 @@
 //! into a concrete syntax tree ([`Cst`]) of nested delimiter groups. Unbalanced
 //! input still produces a tree. Tokens remain its leaves, including whitespace,
 //! comments, and malformed text. Literals retain spellings rather than decoded values.
-//! [`parse_type`] also groups its input, then recognizes one qualified type
-//! reference with optional generic arguments on each segment. Grammar errors
+//! [`parse_type`] also groups its input, then recognizes one type: references,
+//! unions, definitions, and parenthesized forms. Grammar errors
 //! recover locally while preserving all original tokens.
-//! [`parse_type_definition`] recognizes `type Name<Parameters> = Type`, with an
-//! optional, possibly empty list of identifier-only parameter declarations.
+//! [`parse_type_definition`] recognizes `type Name [<Parameters>] [= Type]`,
+//! optionally parenthesized, with identifier-only parameter declarations.
 //!
 //! Inspect [`Lexed::tokens`] for the flat stream, or pass the result to [`group`]
 //! and use [`Cst::node`] and [`Cst::leaves`] to inspect groups and their tokens.
@@ -20,9 +20,9 @@
 //!
 //! [`diagnostic`] provides structured errors and short messages without terminal
 //! or editor rendering. Tokenization and grouping alone do not establish grammar
-//! validity. Grammar parsing supports individual type references and definitions,
+//! validity. Grammar parsing supports individual types and definitions,
 //! not complete programs. Name resolution, type checking, and semantic validation
-//! are not provided. Generic nesting is bounded by [`MAX_TYPE_NESTING`].
+//! are not provided. Recursive type nesting is bounded by [`MAX_TYPE_NESTING`].
 
 pub mod cst;
 pub mod diagnostic;

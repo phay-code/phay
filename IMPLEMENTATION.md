@@ -11,16 +11,19 @@ test inventories, or historical benchmark logs.
 
 Diagnostics in `phay-syntax` provide structured syntax errors and short messages,
 but no source excerpts, line/column conversion, or terminal/editor rendering.
-Add the remaining type and expression grammar beyond type references, and a
-program-level parser for multiple definitions. Keep recovery local as more
+Add the remaining type and expression grammar beyond references, unions,
+definitions, and parenthesized types, and a program-level parser for multiple
+definitions. Keep recovery local as more
 grammatical contexts become available; the standalone type and definition entry
 points reject additional significant input rather than parsing another construct.
 Parameter binding, duplicate declarations, and the semantic "forall" treatment
-of type-definition parameters belong to later compiler stages.
+of type-definition parameters belong to later compiler stages, as do enum variant
+scoping and restrictions on declarations in inappropriate type positions.
 
-Type parsing limits generic nesting to 64 lists to bound recursive-descent stack
-use. Supporting deeper valid types requires revisiting that limit or replacing
-recursive recognition; rejected text is retained and skipped iteratively.
+Type parsing limits active recursive constructs to 64: argument lists,
+parenthesis interiors, and definition bodies share the budget. Supporting deeper
+valid types requires revisiting that limit or replacing recursive recognition;
+rejected text is retained and skipped iteratively.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 
 ## Planned typing work

@@ -1,22 +1,35 @@
-//! Type-definition headers and identifier-only type parameter declarations.
+//! Optional-body type definitions and identifier-only parameter declarations.
 //!
 //! The body delegates to the type parser. Header recovery preserves visible `=`
 //! and `type` tokens, even inside unbalanced angle text; fixed groups remain
 //! atomic. No binding or name checks occur.
 
-use super::grammar::{Event, GrammarKind, Recovery, parse_node, record_error, skip_until_boundary};
+use super::grammar::{
+    Event, GrammarKind, Recovery, at_parentheses, can_descend, parse_node, parse_parenthesized,
+    record_error, skip_to, skip_until_boundary,
+};
 use super::{Cursor, Expected, ParseError, types};
 use crate::token::Token;
 
-/// Recognizes one definition after its real `type` keyword. Initial failure is
+/// Recognizes one definition, including parenthesized wrappers. Initial failure is
 /// non-consuming; once committed, all emitted events finish even with missing
-/// header fields or body syntax. Header recovery leaves a following `type` for
-/// the entry point; body recovery follows the existing type parser's rules.
+/// header fields or explicit body syntax. Without `=`, the declaration is
+/// bodyless and leaves following union/list punctuation to its owner. With `=`,
+/// its body consumes a complete type under the shared recursion budget.
 pub(super) fn parse_definition(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
+    if at_parentheses(cursor) {
+        return parse_parenthesized(
+            cursor,
+            events,
+            recovery,
+            parse_definition,
+            starts_definition,
+        );
+    }
     if !cursor.at(&Token::Type) {
         return Err(cursor.error(Expected::Token(&Token::Type)));
     }
@@ -41,6 +54,9 @@ pub(super) fn parse_definition(
                                     | Token::LessThan
                                     | Token::Equals
                                     | Token::Type
+                                    | Token::Pipe
+                                    | Token::Comma
+                                    | Token::GreaterThan
                             )
                         )
                     },
@@ -54,45 +70,52 @@ pub(super) fn parse_definition(
                 parse_parameters(cursor, events, recovery)?;
             }
             if cursor.eat(&Token::Equals).is_none() {
-                recovery.report_once(cursor.error(Expected::Token(&Token::Equals)));
-                skip_until_boundary(
+                return Ok(());
+            }
+            if !types::starts_type(cursor) {
+                recovery.report_once(cursor.error(Expected::Item("type")));
+                skip_to(
                     cursor,
                     events,
-                    |token| {
-                        matches!(
-                            token,
-                            Some(Token::Identifier(_) | Token::Equals | Token::Type)
-                        )
+                    |cursor| {
+                        types::starts_type(cursor)
+                            || matches!(
+                                cursor.peek_token(),
+                                Some(Token::Comma | Token::GreaterThan)
+                            )
                     },
-                    header_boundary,
+                    |_| false,
                 );
-                if cursor.eat(&Token::Equals).is_none()
-                    && (cursor.peek().is_none() || cursor.at(&Token::Type))
-                {
-                    return Ok(());
-                }
             }
-            if let Err(error) = types::parse_type(cursor, events, recovery) {
-                recovery.report_once(error);
-                skip_until_boundary(
+            if !types::starts_type(cursor) {
+                return Ok(());
+            }
+            if !can_descend(cursor, recovery) {
+                skip_to(
                     cursor,
                     events,
-                    |token| matches!(token, Some(Token::Identifier(_) | Token::Type)),
-                    |token| token == Some(&Token::Type),
+                    |cursor| matches!(cursor.peek_token(), Some(Token::Comma | Token::GreaterThan)),
+                    |_| false,
                 );
-                if matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
-                    types::parse_type(cursor, events, recovery)?;
-                }
+                return Ok(());
             }
+            recovery.depth += 1;
+            types::parse_type(cursor, events, recovery)?;
+            recovery.depth -= 1;
             Ok(())
         },
     )
 }
 
+/// Parentheses may wrap a standalone definition as well as a definition operand.
+pub(super) fn starts_definition(cursor: &Cursor<'_>) -> bool {
+    cursor.at(&Token::Type) || at_parentheses(cursor)
+}
+
 /// Parses a possibly empty list of single identifier declarations, not types.
 /// `need_name` distinguishes a comma's required successor from a valid empty list.
 /// Recovery skips nested angle text iteratively and leaves `=` or a following
-/// `type` unconsumed when a closer is missing. No parameter nesting is legal.
+/// `type` or union pipe unconsumed when a closer is missing. No parameter nesting is legal.
 fn parse_parameters(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
@@ -115,7 +138,7 @@ fn parse_parameters(
                     cursor.bump();
                     return Ok(());
                 }
-                if cursor.peek().is_none() || cursor.at(&Token::Equals) || cursor.at(&Token::Type) {
+                if cursor.peek().is_none() || header_boundary(cursor.peek_token()) {
                     if !reported {
                         let expected = if need_name && !allow_empty {
                             Expected::Item("identifier")
@@ -175,15 +198,20 @@ fn parameter_boundary(token: Option<&Token>) -> bool {
     matches!(
         token,
         Some(
-            Token::Identifier(_) | Token::Comma | Token::GreaterThan | Token::Equals | Token::Type
+            Token::Identifier(_)
+                | Token::Comma
+                | Token::GreaterThan
+                | Token::Equals
+                | Token::Type
+                | Token::Pipe
         )
     )
 }
 
-/// Neither token can occur within a parameter declaration or nested malformed
+/// These tokens cannot occur within a parameter declaration or nested malformed
 /// parameter text; preserve it even when skipped angle brackets are unbalanced.
 fn header_boundary(token: Option<&Token>) -> bool {
-    matches!(token, Some(Token::Equals | Token::Type))
+    matches!(token, Some(Token::Equals | Token::Type | Token::Pipe))
 }
 
 #[cfg(test)]
@@ -346,12 +374,9 @@ mod tests {
             ("type", ExpectedSyntax::Item("identifier"), ""),
             ("type = T", ExpectedSyntax::Item("identifier"), "="),
             ("type <> = T", ExpectedSyntax::Item("identifier"), "<"),
-            ("type Name", ExpectedSyntax::Token(&Token::Equals), ""),
-            ("type Name<T>", ExpectedSyntax::Token(&Token::Equals), ""),
             ("type Name<", ExpectedSyntax::Token(&Token::GreaterThan), ""),
-            ("type Name T", ExpectedSyntax::Token(&Token::Equals), "T"),
+            ("type Name T", ExpectedSyntax::EndOfInput, "T"),
             ("type Name =", ExpectedSyntax::Item("type"), ""),
-            ("type Name = (T)", ExpectedSyntax::Item("type"), "("),
         ] {
             let cst = parse(source);
             assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
@@ -428,13 +453,13 @@ mod tests {
 
     #[test]
     fn body_nesting_limits_do_not_count_parameter_declarations() {
-        for depth in [MAX_TYPE_NESTING, MAX_TYPE_NESTING + 1] {
+        for depth in [MAX_TYPE_NESTING - 1, MAX_TYPE_NESTING] {
             let cst = parse(&format!(
                 "type F<T> = {}T{}",
                 "A<".repeat(depth),
                 ">".repeat(depth)
             ));
-            if depth == MAX_TYPE_NESTING {
+            if depth == MAX_TYPE_NESTING - 1 {
                 assert!(cst.diagnostics().is_empty());
             } else {
                 assert_eq!(cst.diagnostics().len(), 1);
@@ -491,6 +516,9 @@ mod tests {
             }
         }
         fn ty(tokens: &[&str], position: &mut usize) -> bool {
+            if tokens.get(*position) == Some(&"type") {
+                return definition(tokens, position);
+            }
             if !eat(tokens, position, "N") {
                 return false;
             }
@@ -509,24 +537,27 @@ mod tests {
             }
             true
         }
-        let mut position = 0;
-        if !eat(tokens, &mut position, "type") || !eat(tokens, &mut position, "N") {
-            return false;
-        }
-        if eat(tokens, &mut position, "<") && !eat(tokens, &mut position, ">") {
-            if !eat(tokens, &mut position, "N") {
+        fn definition(tokens: &[&str], position: &mut usize) -> bool {
+            if !eat(tokens, position, "type") || !eat(tokens, position, "N") {
                 return false;
             }
-            while eat(tokens, &mut position, ",") {
-                if !eat(tokens, &mut position, "N") {
+            if eat(tokens, position, "<") && !eat(tokens, position, ">") {
+                if !eat(tokens, position, "N") {
+                    return false;
+                }
+                while eat(tokens, position, ",") {
+                    if !eat(tokens, position, "N") {
+                        return false;
+                    }
+                }
+                if !eat(tokens, position, ">") {
                     return false;
                 }
             }
-            if !eat(tokens, &mut position, ">") {
-                return false;
-            }
+            !eat(tokens, position, "=") || ty(tokens, position)
         }
-        eat(tokens, &mut position, "=") && ty(tokens, &mut position) && position == tokens.len()
+        let mut position = 0;
+        definition(tokens, &mut position) && position == tokens.len()
     }
 
     #[test]

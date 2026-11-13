@@ -27,8 +27,9 @@ Spans are stored separately from tokens and tree nodes.
 No stage resolves names, checks types, or performs semantic validation.
 The crate is independent of `phay-typing`; a later compiler crate will consume
 both libraries. `parse_type` and `parse_type_definition` group lexical output and
-recognize one type or definition, adding grammar nodes and recovering locally.
-Other type forms, expression grammar, and whole programs are not implemented.
+recognize one type or definition, including unions and parenthesized forms,
+adding grammar nodes and recovering locally. Other type forms, expression
+grammar, and whole programs are not implemented.
 
 Tokenization, grouping, and grammar parsing are hand-written and specific to
 phay, rather than provided by a configurable parsing library.
@@ -257,7 +258,9 @@ policies around these strict helpers.
 `parse_type(lexed)` groups input and recognizes these rules:
 
 ```text
-Type             = TypeRef
+Type             = Union
+Union            = TypeAtom { "|" TypeAtom }
+TypeAtom         = TypeRef | TypeDefinition | "(" Type ")"
 TypeRef          = TypeSegment { "::" TypeSegment }
 TypeSegment      = Identifier [ GenericArguments ]
 GenericArguments = "<" Type { "," Type } ">"
@@ -268,12 +271,13 @@ segment can supply its own generic arguments. Argument lists must be nonempty
 and cannot end with a comma. This grammar recognizes spelling and structure only;
 it does not resolve names or decide how many arguments a named type accepts.
 
-`parse_type_definition(lexed)` recognizes one declaration using the same `Type`
-rule for its body:
+`parse_type_definition(lexed)` recognizes one `DefinitionInput`, using the same
+`Type` rule for an explicit body:
 
 ```text
-TypeDefinition = "type" Identifier [ TypeParameters ] "=" Type
+TypeDefinition = "type" Identifier [ TypeParameters ] [ "=" Type ]
 TypeParameters = "<" [ Identifier { "," Identifier } ] ">"
+DefinitionInput = TypeDefinition | "(" DefinitionInput ")"
 ```
 
 For example, `type Pair<A, B> = Tuple<A, B>` declares two parameter names;
@@ -284,44 +288,69 @@ Parameter declarations have their own `TypeParameters` node kind, distinct from
 the body's `GenericArguments`. Their binding and semantic "forall" interpretation,
 duplicate-name checks, and resolution of body references belong to later compiler
 stages. Syntax parsing preserves declarations without performing those checks.
+Bodies are optional in all positions, including the standalone definition entry
+point, which accepts `DefinitionInput`. The type parser accepts definitions as
+operands everywhere, including generic arguments. Thus `type boolean = type true
+| type false` is parsed without adding syntax restrictions for enum variants or
+declarations in inappropriate contexts; those checks and scoping are deferred.
+
+Unions keep operands as siblings, not a binary operator tree. The `Union` CST
+kind is emitted only when a pipe occurs. A definition's explicit body is a
+complete `Type`, so `A | type B = C | D` has two outer operands: `A` and a
+definition whose body is `C | D`. Parentheses change the association:
+`A | (type B = C) | D` has three outer operands. Parenthesis interiors get their
+own cursors, so commas, pipes, or definitions inside them cannot leak into an
+enclosing list or union. The standalone definition entry point permits wrappers
+around one definition, not a general union of definitions.
 
 Type rules have separate recursive-descent functions in `parser/types.rs`;
 definition and parameter rules live in `parser/definitions.rs`. The
-type-reference parser loops over path segments rather than building a binary
-tree for `::`. Generic arguments call back into the type parser, so nested lists
-consume their own closing brackets. Parsers consume one prefix within a cursor's
+type-reference and union parsers loop over siblings rather than building binary
+trees. Generic arguments, parentheses, and definition bodies call back into the
+type parser. Lists own their angle delimiters, while parenthesis interiors use
+separate cursor scopes. Parsers consume one prefix within a cursor's
 scope; each public entry point diagnoses extra significant input after its construct
 and retains it in an error node. Seeing `::` or `<` commits to completing that
 construct, rather than accepting the prefix before it when the remaining
 construct is malformed.
 
 Shared support in `parser/grammar.rs` records start and finish events at raw
-cursor positions. These events describe nested grammar ranges without allocating source IDs or changing the
-delimiter tree. Ranges refer to the original children, so punctuation and trivia
+cursor positions, plus explicit group-entry and group-exit events. Positions are
+ordered within each scope, not across different group interiors. These events
+describe grammar ranges without allocating source IDs or changing the delimiter
+tree. Ranges refer to original children, so punctuation and trivia
 remain available for CST construction. A flat event vector also avoids recursive
 ownership of parser output. After the cursor drops, `parser/build.rs` consumes
 the events with an explicit stack. Each gap between boundaries supplies raw
-children to exactly one node; completed grammar children attach by ID. The sink
-appends nodes and spans together, then replaces the original root's child edges.
+children to exactly one node; completed grammar children attach by ID. Group
+events push a scope with its own raw children and grammar frames. On exit, its
+original opener, parsed interior, remaining trivia, and real closer replace the
+original group's child edges without changing its identity, span, or completion
+metadata. The sink appends grammar nodes and spans together and replaces the
+original root's child edges.
 The root ID and all previously allocated spans stay valid, with no detached arena
 nodes or duplicated token occurrences. Grammar nodes can be allocated after the
-root, unlike the grouping pass's child-before-parent allocation order.
+root or enclosing group, unlike grouping's child-before-parent allocation order.
+Union recognition reserves a provisional event before its first operand and
+activates it only if a pipe follows. Otherwise the sink ignores the marker.
+This avoids moving previously emitted events or allocating redundant singleton
+union nodes.
 
-Events remain balanced and position-ordered even during recovery. Leading trivia
+Events and scope switches remain balanced during recovery. Leading trivia
 enters the range of the construct that consumes it, and trailing trivia stays
 with the cursor unless subsequent punctuation or recovery consumes it. Argument-
 and parameter-list events begin at `<`, so the real opener is their first child.
-Empty placeholder
-nodes are never emitted; a missing segment, argument, or closer is represented
-by a diagnostic, not synthesized syntax.
+Empty placeholder nodes are never emitted; a missing segment, argument, or closer
+is represented by a diagnostic, not synthesized syntax.
 
 ### Recovery and depth limits
 
 Rules report one expected token or item category at a time. Path recovery resumes
-at an identifier or `::`, without consuming an enclosing comma or `>`. List
-recovery resumes at an identifier, comma, or `>`; a missing comma can therefore
-retain the next argument rather than discarding it. Skipped fixed groups stay
-atomic, and skipped angle lists use an iterative depth counter so their internal
+at an identifier or `::`, without consuming an enclosing pipe, comma, or `>`.
+Union recovery leaves list punctuation and parenthesis boundaries for their
+owners. Argument recovery resumes at any type start, comma, or `>`; a missing
+comma can therefore retain the next argument rather than discarding it. Skipped
+fixed groups stay atomic, and skipped angle lists use an iterative depth counter so their internal
 commas cannot become outer synchronization points. Skipped ranges become `Error`
 nodes. Initial recognition errors change no events, while committed constructs
 complete their events after local recovery. The root suppresses an extra
@@ -333,15 +362,20 @@ without discarding the body or treating a second declaration as more parameters.
 Fixed groups remain atomic. Header recovery avoids repeated expectations at one
 boundary; missing fields still produce no empty placeholder nodes. Parameter
 recognition loops over identifiers and never invokes the type parser; only the
-body does, so parameter declarations do not consume the generic nesting budget.
+body does, so parameter declarations do not consume the recursive nesting budget.
+Header recovery also preserves a pipe, allowing an incomplete declaration in a
+union to finish before the next operand.
 
-Generic argument recognition uses the call stack, bounded by `MAX_TYPE_NESTING`
-(64 simultaneously active lists). A rejected list is preserved and skipped
-iteratively before another recursive call. The budget is restored for following
-arguments, and path length does not consume it. CST construction, leaf traversal,
-rendering, and destruction remain iterative regardless of rejected input depth.
+Recursive recognition is bounded by `MAX_TYPE_NESTING` (64 active constructs).
+Argument lists, parenthesis interiors, and definition bodies share this budget;
+flat unions, paths, and parameter declarations do not consume it. Rejected lists
+and bodies are skipped iteratively, while rejected parenthesis groups stay
+atomic under an error node. The budget is restored for following operands and
+arguments. CST construction, leaf traversal, rendering, and destruction remain
+iterative regardless of rejected input depth.
 
 Focused grammar errors use the next token's span, only a fixed group's opener,
-or a zero-width boundary at EOF. Nesting-limit errors highlight the rejected `<`.
+or a zero-width scope boundary. Nesting-limit errors highlight the rejected `<`,
+parenthesis opener, or first body item.
 Monotone consumption keeps grammar diagnostics ordered, allowing a stable linear
 merge with existing lexical/grouping errors without sorting or deduplication.

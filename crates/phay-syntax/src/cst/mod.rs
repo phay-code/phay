@@ -31,8 +31,8 @@ pub use tree::RenderedTree;
 /// The structural kind of a CST node.
 ///
 /// [`crate::group`] produces only roots and fixed delimiter groups.
-/// [`crate::parse_type`] also identifies type grammar and skipped error regions;
-/// [`crate::parse_type_definition`] adds declarations and their parameter lists.
+/// [`crate::parse_type`] and [`crate::parse_type_definition`] also identify type
+/// grammar, declarations, parameter lists, and skipped error regions.
 /// Expression grammar is not represented.
 /// Kinds do not guarantee valid grammar: recovery can leave required items or
 /// punctuation missing. Inspect children and diagnostics rather than assuming
@@ -43,12 +43,14 @@ pub enum CstKind {
     Root,
     /// A delimiter group, possibly missing its closing token.
     Group(Delimiter),
-    /// A `type` declaration with a name, optional parameters, and a type body.
+    /// A `type` declaration with a name, optional parameters, and an optional body.
     TypeDefinition,
     /// Identifier-only parameter declarations; an empty list is valid.
     TypeParameters,
-    /// A type expression, currently containing one type reference.
+    /// A type expression: a reference, union, definition, or parenthesis group.
     Type,
+    /// A flat sequence of union operands and `|` tokens; recovery may omit operands.
+    Union,
     /// A flat, source-ordered sequence of qualified type segments.
     TypeRef,
     /// An identifier with optional generic arguments.
@@ -273,8 +275,8 @@ impl Cst {
     }
 
     /// Appends a nonempty grammar node after recognition. Children must be disjoint
-    /// source-ordered ranges from the original root or completed grammar nodes.
-    /// Root edges are replaced after allocation; transient duplicate edges are
+    /// source-ordered ranges from an original scope or completed grammar nodes.
+    /// Scope edges are replaced after allocation; transient duplicate edges are
     /// private to construction. Each allocation appends a node and its span.
     pub(crate) fn append_grammar_node(&mut self, kind: CstKind, children: Vec<CstId>) -> CstId {
         debug_assert!(!matches!(kind, CstKind::Root | CstKind::Group(_)));
@@ -310,6 +312,18 @@ impl Cst {
         let root = self.root.index() - self.tokens.len();
         self.nodes[root].children = children;
         self.diagnostics = merge_diagnostics(std::mem::take(&mut self.diagnostics), diagnostics);
+    }
+
+    /// Reparents a parsed parenthesis interior without allocating another group
+    /// occurrence. The original real delimiters, completion metadata, and span
+    /// must remain unchanged; every old interior child must still occur once.
+    pub(crate) fn finish_group_parse(&mut self, id: CstId, children: Vec<CstId>) {
+        let index = id.index() - self.tokens.len();
+        debug_assert!(matches!(
+            self.nodes[index].kind,
+            CstKind::Group(Delimiter::Parenthesis)
+        ));
+        self.nodes[index].children = children;
     }
 }
 

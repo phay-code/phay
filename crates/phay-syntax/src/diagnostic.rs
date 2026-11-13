@@ -127,9 +127,9 @@ pub enum DiagnosticKind {
         /// The single requirement at the primary span.
         expected: ExpectedSyntax,
     },
-    /// Generic arguments would exceed the supported recursive-descent depth.
+    /// A type construct would exceed the supported recursive-descent depth.
     TypeNestingLimitExceeded {
-        /// Maximum simultaneously nested generic argument lists.
+        /// Maximum active argument lists, parentheses, and definition bodies combined.
         limit: usize,
     },
 }
@@ -165,7 +165,7 @@ impl fmt::Display for Diagnostic {
             ),
             DiagnosticKind::ExpectedSyntax { expected } => write!(f, "expected {expected}"),
             DiagnosticKind::TypeNestingLimitExceeded { limit } => {
-                write!(f, "type argument nesting exceeds limit of {limit}")
+                write!(f, "type nesting exceeds limit of {limit}")
             }
         }
     }
@@ -244,7 +244,7 @@ mod tests {
             ),
             (
                 DiagnosticKind::TypeNestingLimitExceeded { limit: 64 },
-                "type argument nesting exceeds limit of 64",
+                "type nesting exceeds limit of 64",
             ),
             (
                 DiagnosticKind::ExpectedSyntax {

@@ -24,31 +24,34 @@ mod definitions;
 mod grammar;
 mod types;
 
-/// Maximum simultaneously nested generic argument lists accepted by the parsers.
+/// Maximum simultaneously active recursive type constructs accepted by the parsers.
 ///
 /// Deeper input is preserved in an error node and skipped iteratively, rather
-/// than descending further on the call stack. Paths and parameter declarations
-/// do not consume this budget; definition bodies use the same limit as [`parse_type`].
+/// than descending further on the call stack. Generic argument lists,
+/// parenthesis interiors, and definition bodies share this budget. Flat unions,
+/// paths, and parameter declarations do not consume it.
 pub const MAX_TYPE_NESTING: usize = 64;
 
-/// Parses one complete type reference, including qualification and generic arguments.
+/// Parses one complete type, including references, unions, declarations, and parentheses.
 ///
 /// Consumes lexical output, groups fixed delimiters, and always returns a lossless
 /// CST. Original tokens, IDs, text, and lexical diagnostics are retained. Grammar
-/// nodes describe types, flat `::` paths, segments, and nonempty angle-bracketed
-/// argument lists. Empty lists and trailing commas are errors. No name resolution,
-/// generic arity checking, or other semantic validation is performed.
+/// nodes describe flat unions, `::` paths, definitions, and generic arguments.
+/// Argument lists are nonempty and reject trailing commas. Parentheses may wrap
+/// any type. Definitions, including bodyless `type Name`, are accepted in every
+/// type position; context restrictions, enum scoping, name resolution, and other
+/// semantic validation belong to later compiler stages.
 ///
 /// Errors are available through [`Cst::diagnostics`]. Recovery retains skipped
-/// input in [`CstKind::Error`] nodes and resumes at local path/list boundaries.
+/// input in [`CstKind::Error`] nodes and resumes at local path/list/union boundaries.
 /// Missing syntax adds no synthetic tokens or empty placeholder nodes. Additional
 /// significant input after the type is an error, not a second parsed type.
 /// Leading trivia is attached to the construct consuming it; trailing trivia is
-/// retained under the root unless consumed during recovery. An argument list
-/// begins at its `<`, leaving preceding trivia with the segment.
+/// retained under its root or parenthesis group unless consumed during recovery.
+/// An argument list begins at its `<`, leaving preceding trivia with the segment.
 ///
 /// Recursive descent is bounded by [`MAX_TYPE_NESTING`]. Beyond that limit, an
-/// iterative skip retains the rejected list. CST construction, traversal, and
+/// iterative skip retains rejected source. CST construction, traversal, and
 /// destruction do not recurse through node ownership.
 ///
 /// ```
@@ -65,18 +68,22 @@ pub const MAX_TYPE_NESTING: usize = 64;
 /// assert_eq!(broken.source().text(), "Outer<A,>");
 /// ```
 pub fn parse_type(lexed: crate::Lexed) -> Cst {
-    parse_complete(lexed, types::parse_type, |token| {
-        matches!(token, Some(Token::Identifier(_)))
-    })
+    parse_complete(lexed, types::parse_type, types::starts_type)
 }
 
-/// Parses one complete `type Name<Parameters> = Type` definition into a lossless CST.
+/// Parses one definition, optionally parenthesized, into a lossless CST.
 ///
-/// The parameter list may be absent, empty, or contain comma-separated identifier
-/// names. Parameters are declarations, not type expressions; qualified names,
-/// nested argument lists, and trailing commas are errors. Their binding and
+/// Syntax is `type Name [<Parameters>] [= Type]`. The parameter list may be absent,
+/// empty, or contain comma-separated identifier names. Parameters are declarations,
+/// not type expressions; qualified names, nested argument lists, and trailing
+/// commas are errors. Their binding and
 /// "forall" interpretation, duplicate-name checks, and name resolution belong to
 /// later semantic analysis, not this parser.
+///
+/// The body is optional even for a standalone definition. If `=` is present,
+/// its body is a complete type, including the whole following union. For example,
+/// `A | type B = C | D` means `A | (type B = (C | D))` when passed to [`parse_type`].
+/// Parenthesize the definition itself to end its body: `A | (type B = C) | D`.
 ///
 /// The right-hand side uses the same grammar and [`MAX_TYPE_NESTING`] limit as
 /// [`parse_type`]. Consumes lexical output, groups fixed delimiters, and always
@@ -84,7 +91,8 @@ pub fn parse_type(lexed: crate::Lexed) -> Cst {
 /// is diagnosed without synthetic tokens or empty placeholder nodes. Skipped
 /// source is retained under [`CstKind::Error`]; recovery stops parameter lists at
 /// `=` so a missing `>` does not discard the body. Additional significant input,
-/// including a second definition, is an error.
+/// including a second definition, is an error. A bare union of definitions is a
+/// type expression, not one definition; use [`parse_type`] for that input.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_type_definition};
@@ -98,12 +106,14 @@ pub fn parse_type(lexed: crate::Lexed) -> Cst {
 /// assert!(!parse_type_definition(lex("type Box<T,> = T")).diagnostics().is_empty());
 /// ```
 pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
-    parse_complete(lexed, definitions::parse_definition, |token| {
-        token == Some(&Token::Type)
-    })
+    parse_complete(
+        lexed,
+        definitions::parse_definition,
+        definitions::starts_definition,
+    )
 }
 
-/// Common single-construct pipeline. Initial failure resumes only at a token
+/// Common single-construct pipeline. Initial failure resumes only at an item
 /// selected by that grammar's start predicate. Extra input is retained, not
 /// parsed as a second root construct; recognition completes before node allocation.
 fn parse_complete(
@@ -113,28 +123,43 @@ fn parse_complete(
         &mut Vec<grammar::Event>,
         &mut grammar::Recovery,
     ) -> Result<(), ParseError>,
-    starts: impl Fn(Option<&Token>) -> bool,
+    starts: impl Fn(&Cursor<'_>) -> bool,
 ) -> Cst {
     let mut cst = crate::group(lexed);
     let mut events = Vec::new();
     let mut recovery = grammar::Recovery::default();
     {
         let mut cursor = Cursor::new(&cst, cst.root()).unwrap();
-        if let Err(error) = parse(&mut cursor, &mut events, &mut recovery) {
-            recovery.report(error);
-            grammar::skip_unexpected(&mut cursor, &mut events, starts);
-            if cursor.peek().is_some() {
-                parse(&mut cursor, &mut events, &mut recovery).unwrap();
-            }
-        }
-        if cursor.peek().is_some() {
-            let error = cursor.error(Expected::EndOfInput);
-            recovery.report_once(error);
-            grammar::skip_unexpected(&mut cursor, &mut events, |_| false);
-        }
+        parse_scope(&mut cursor, &mut events, &mut recovery, parse, starts);
     }
     build::apply(&mut cst, &events, recovery.diagnostics);
     cst
+}
+
+/// Recognizes one complete construct in a root or parenthesis interior. Recovery
+/// cannot consume the enclosing group's own closer, which is outside the cursor.
+fn parse_scope(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<grammar::Event>,
+    recovery: &mut grammar::Recovery,
+    parse: impl Fn(
+        &mut Cursor<'_>,
+        &mut Vec<grammar::Event>,
+        &mut grammar::Recovery,
+    ) -> Result<(), ParseError>,
+    starts: impl Fn(&Cursor<'_>) -> bool,
+) {
+    if let Err(error) = parse(cursor, events, recovery) {
+        recovery.report(error);
+        grammar::skip_to(cursor, events, starts, |_| false);
+        if cursor.peek().is_some() {
+            parse(cursor, events, recovery).unwrap();
+        }
+    }
+    if cursor.peek().is_some() {
+        recovery.report_once(cursor.error(Expected::EndOfInput));
+        grammar::skip_unexpected(cursor, events, |_| false);
+    }
 }
 
 /// A focused recognition failure from a rule or strict helper. Ranges are UTF-8
@@ -443,11 +468,27 @@ mod tests {
                     }
                 }
                 if node.kind() == CstKind::Type {
-                    assert_eq!(node.children().len(), 1);
-                    assert_eq!(
-                        cst.node(node.children()[0]).unwrap().kind(),
+                    let constructs: Vec<_> = node
+                        .children()
+                        .iter()
+                        .filter_map(|id| {
+                            if let Some(node) = cst.node(*id) {
+                                Some(node.kind())
+                            } else {
+                                assert!(matches!(cst.token(*id), Some(Token::Trivia(_))));
+                                None
+                            }
+                        })
+                        .collect();
+                    assert_eq!(constructs.len(), 1);
+                    assert!(matches!(
+                        constructs[0],
                         CstKind::TypeRef
-                    );
+                            | CstKind::Union
+                            | CstKind::TypeDefinition
+                            | CstKind::Group(crate::token::Delimiter::Parenthesis)
+                            | CstKind::Error
+                    ));
                 }
                 stack.extend(node.children().iter().rev().copied());
             } else {
@@ -548,7 +589,7 @@ mod tests {
                 Expected::Token(&Token::Comma),
                 vec!["B", " C", "D"],
             ),
-            ("A<(B, C), D>", Expected::Item("type"), vec![" D"]),
+            ("A<(B, C), D>", Expected::EndOfInput, vec!["(B, C)", " D"]),
             (
                 "A<B [C, D], E>",
                 Expected::Token(&Token::Comma),
@@ -656,7 +697,7 @@ mod tests {
             .iter()
             .filter(|diagnostic| diagnostic.span.start == cst.source().text().len())
             .collect();
-        assert_eq!(at_eof.len(), 3);
+        assert_eq!(at_eof.len(), 5);
         assert!(matches!(
             at_eof[0].kind,
             DiagnosticKind::UnterminatedBlockComment { .. }
@@ -669,6 +710,11 @@ mod tests {
             at_eof[2].kind,
             DiagnosticKind::ExpectedSyntax { .. }
         ));
+        assert!(
+            at_eof[2..]
+                .iter()
+                .all(|diagnostic| matches!(diagnostic.kind, DiagnosticKind::ExpectedSyntax { .. }))
+        );
     }
 
     #[test]
@@ -737,6 +783,8 @@ mod tests {
             " /*é🦀*/ Outer<A::B<C>, D>::Tail //end\r\n",
             "A<B,,[C), D<@>>::E /*unterminated",
             "@ \"broken\\q\" A<B<C>>::D extra",
+            ":: :: (",
+            "type Name< = ( = Body<T>",
         ] {
             for end in 0..=source.len() {
                 if source.is_char_boundary(end) {

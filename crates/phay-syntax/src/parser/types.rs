@@ -1,37 +1,113 @@
-//! Recursive-descent recognition of type references.
+//! Recursive-descent recognition of unions, references, definitions, and parentheses.
 //!
 //! Each grammar rule has its own parser. Type references keep path segments as
-//! siblings; only generic arguments recurse back into the type parser. Parsers
-//! consume a prefix of one cursor scope, leaving enclosing punctuation to callers.
+//! siblings, as do union operands. Generic arguments, parentheses, and definition
+//! bodies recurse under one shared depth limit. Parsers consume a prefix of one
+//! scope, leaving enclosing punctuation to callers.
 //!
 //! Output records nested grammar boundaries at raw cursor positions, not owned
 //! syntax nodes. This leaves source IDs and the grouped CST untouched and avoids
 //! recursively owned parser output. Recovery completes balanced events, retaining
 //! skipped ranges as error nodes and leaving enclosing punctuation to its owner.
 
-use super::grammar::{Event, GrammarKind, Recovery, parse_node, record_error, skip_unexpected};
-use super::{Cursor, Expected, MAX_TYPE_NESTING, ParseError};
-use crate::diagnostic::{Diagnostic, DiagnosticKind};
+use super::grammar::{
+    Event, GrammarKind, Recovery, at_parentheses, can_descend, parse_node, parse_parenthesized,
+    record_error, skip_to, skip_unexpected,
+};
+use super::{Cursor, Expected, ParseError, definitions};
 use crate::token::Token;
 
-/// Parses one `Type`, currently a type reference. Other significant input fails
+/// Parses one `Type`. Unrecognized significant input fails
 /// with one "type" expectation without consumption. Valid recognition leaves
 /// trailing trivia and enclosing punctuation unconsumed; recovery can consume
 /// trailing trivia at a scope boundary. This rule is not an EOF check.
 /// Appends events without replacing earlier output from the same cursor scope.
 /// Initial recognition failure changes neither input nor events. Once an
-/// identifier commits to a type, local recovery always completes its events.
+/// operand commits to a type, local recovery always completes its events.
 pub(super) fn parse_type(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
-    if !matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
+    if !starts_type(cursor) {
         return Err(cursor.error(Expected::Item("type")));
     }
     parse_node(GrammarKind::Type, cursor, events, |cursor, events| {
-        parse_type_ref(cursor, events, recovery)
+        parse_union(cursor, events, recovery)
     })
+}
+
+/// Types can begin with a reference, a declaration, or a parenthesis group.
+/// This deliberately permits declarations in generic arguments as well as unions.
+pub(super) fn starts_type(cursor: &Cursor<'_>) -> bool {
+    matches!(
+        cursor.peek_token(),
+        Some(Token::Identifier(_) | Token::Type)
+    ) || at_parentheses(cursor)
+}
+
+/// Parses a flat sequence without recursive ownership or binary operator folds.
+/// A provisional event is activated only when a pipe occurs, so single operands
+/// keep their existing shape without shifting or copying previously emitted events.
+fn parse_union(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+) -> Result<(), ParseError> {
+    let marker = events.len();
+    let position = cursor.position();
+    events.push(Event::Placeholder);
+    parse_atom(cursor, events, recovery)?;
+    let mut union = false;
+    while cursor.eat(&Token::Pipe).is_some() {
+        union = true;
+        events[marker] = Event::Start {
+            kind: GrammarKind::Union,
+            position,
+        };
+        if let Err(error) = parse_atom(cursor, events, recovery) {
+            recovery.report_once(error);
+            skip_to(
+                cursor,
+                events,
+                |cursor| {
+                    starts_type(cursor)
+                        || matches!(
+                            cursor.peek_token(),
+                            Some(Token::Pipe | Token::Comma | Token::GreaterThan)
+                        )
+                },
+                |_| false,
+            );
+            if starts_type(cursor) {
+                parse_atom(cursor, events, recovery)?;
+            }
+        }
+    }
+    if union {
+        events.push(Event::Finish {
+            position: cursor.position(),
+        });
+    }
+    Ok(())
+}
+
+/// Definitions bind their optional RHS through a complete Type. A parenthesized
+/// atom gives that RHS a real scope boundary rather than changing precedence.
+fn parse_atom(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+) -> Result<(), ParseError> {
+    if at_parentheses(cursor) {
+        parse_parenthesized(cursor, events, recovery, parse_type, starts_type)
+    } else if cursor.at(&Token::Type) {
+        definitions::parse_definition(cursor, events, recovery)
+    } else if matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
+        parse_type_ref(cursor, events, recovery)
+    } else {
+        Err(cursor.error(Expected::Item("type")))
+    }
 }
 
 /// Parses one or more flat path segments. Consuming `::` commits to another
@@ -55,6 +131,7 @@ fn parse_type_ref(
                                 | Token::ColonColon
                                 | Token::Comma
                                 | Token::GreaterThan
+                                | Token::Pipe
                         )
                     )
                 });
@@ -99,13 +176,7 @@ fn parse_generic_arguments(
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
-    if recovery.depth == MAX_TYPE_NESTING {
-        recovery.diagnostics.push(Diagnostic {
-            kind: DiagnosticKind::TypeNestingLimitExceeded {
-                limit: MAX_TYPE_NESTING,
-            },
-            span: cursor.error(Expected::Token(&Token::LessThan)).span,
-        });
+    if !can_descend(cursor, recovery) {
         // Skip exactly this rejected list. The stop predicate is called only at
         // angle depth zero, before the first opener and after its matching closer.
         let mut first = true;
@@ -185,7 +256,7 @@ fn recover_arguments(
                 if !reported {
                     recovery.report(error);
                 }
-                skip_unexpected(cursor, events, argument_boundary);
+                skip_to(cursor, events, argument_boundary, |_| false);
                 reported = true;
             } else {
                 need_item = false;
@@ -198,21 +269,18 @@ fn recover_arguments(
             if !reported {
                 recovery.report(cursor.error(Expected::Token(&Token::Comma)));
             }
-            skip_unexpected(cursor, events, argument_boundary);
-            // An identifier can start the next item even when its comma is
+            skip_to(cursor, events, argument_boundary, |_| false);
+            // A type can start the next item even when its comma is
             // missing. Other synchronization points are handled by the loop.
-            need_item = matches!(cursor.peek_token(), Some(Token::Identifier(_)));
+            need_item = starts_type(cursor);
             reported = true;
         }
     }
 }
 
-/// Local list synchronization points; fixed groups remain indivisible items.
-fn argument_boundary(token: Option<&Token>) -> bool {
-    matches!(
-        token,
-        Some(Token::Identifier(_) | Token::Comma | Token::GreaterThan)
-    )
+/// Local list synchronization points, including parenthesized argument starts.
+fn argument_boundary(cursor: &Cursor<'_>) -> bool {
+    starts_type(cursor) || matches!(cursor.peek_token(), Some(Token::Comma | Token::GreaterThan))
 }
 
 #[cfg(test)]
@@ -220,10 +288,443 @@ mod tests {
     use std::ops::Range;
 
     use super::{Event, GrammarKind, Recovery};
+    use crate::cst::CstKind;
+    use crate::parser::tests::assert_parse_with;
     use crate::parser::{Cursor, Expected, ParseError};
     use crate::source::Span;
     use crate::token::Token;
     use crate::{Cst, group, lex};
+    use crate::{parse_type as parse_public, parse_type_definition};
+    use proptest::prelude::*;
+
+    /// Public pipeline verification includes every original group ID and span,
+    /// token occurrence, contiguous node range, and diagnostic stage ordering.
+    fn checked(source: &str) -> Cst {
+        assert_parse_with(source, parse_public)
+    }
+
+    fn child(cst: &Cst, parent: crate::source::CstId, kind: CstKind) -> crate::source::CstId {
+        *cst.node(parent)
+            .unwrap()
+            .children()
+            .iter()
+            .find(|id| cst.node(**id).is_some_and(|node| node.kind() == kind))
+            .unwrap()
+    }
+
+    fn operands(cst: &Cst, union: crate::source::CstId) -> Vec<crate::source::CstId> {
+        cst.node(union)
+            .unwrap()
+            .children()
+            .iter()
+            .copied()
+            .filter(|id| cst.node(*id).is_some())
+            .collect()
+    }
+
+    #[test]
+    fn enum_variants_are_bodyless_definitions_under_a_flat_union() {
+        let cst = assert_parse_with(
+            "type boolean = type true | type false",
+            parse_type_definition,
+        );
+        assert!(cst.diagnostics().is_empty());
+        let definition = child(&cst, cst.root(), CstKind::TypeDefinition);
+        let body = child(&cst, definition, CstKind::Type);
+        let union = child(&cst, body, CstKind::Union);
+        let members = operands(&cst, union);
+        assert_eq!(members.len(), 2);
+        for (member, name) in members.iter().zip(["true", "false"]) {
+            let node = cst.node(*member).unwrap();
+            assert_eq!(node.kind(), CstKind::TypeDefinition);
+            assert!(!node.children().iter().any(|id| {
+                cst.node(*id)
+                    .is_some_and(|node| node.kind() == CstKind::Type)
+            }));
+            assert!(
+                node.children()
+                    .iter()
+                    .any(|id| cst.token(*id) == Some(&Token::Identifier(name.into())))
+            );
+        }
+        for source in [
+            "type true",
+            "type tag<T>",
+            "Box<type bar>",
+            "Box<A | type bad = B | C, (type other)>",
+        ] {
+            assert!(checked(source).diagnostics().is_empty(), "{source:?}");
+        }
+        assert!(
+            parse_type_definition(lex("type true"))
+                .diagnostics()
+                .is_empty()
+        );
+        // Identifier-only parameter declarations remain a different grammar.
+        assert!(
+            !parse_type_definition(lex("type F<type bad> = T"))
+                .diagnostics()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn definition_bodies_take_whole_unions_until_parentheses_end_the_definition() {
+        let cst = checked("A | type B = C | D");
+        assert!(cst.diagnostics().is_empty());
+        let ty = child(&cst, cst.root(), CstKind::Type);
+        let outer = child(&cst, ty, CstKind::Union);
+        let members = operands(&cst, outer);
+        assert_eq!(members.len(), 2);
+        let definition = members[1];
+        assert_eq!(
+            cst.node(definition).unwrap().kind(),
+            CstKind::TypeDefinition
+        );
+        let body = child(&cst, definition, CstKind::Type);
+        assert_eq!(operands(&cst, child(&cst, body, CstKind::Union)).len(), 2);
+
+        let cst = checked("A | (type B = C) | D");
+        assert!(cst.diagnostics().is_empty());
+        let ty = child(&cst, cst.root(), CstKind::Type);
+        let members = operands(&cst, child(&cst, ty, CstKind::Union));
+        assert_eq!(members.len(), 3);
+        let inner_type = child(&cst, members[1], CstKind::Type);
+        let definition = child(&cst, inner_type, CstKind::TypeDefinition);
+        let body = child(&cst, definition, CstKind::Type);
+        assert_eq!(cst.source().slice(body), Some(" C"));
+    }
+
+    #[test]
+    fn parentheses_preserve_associations_group_identity_and_local_delimiters() {
+        for source in [
+            "(A | B) | C",
+            "A | (B | C)",
+            "(((A)))",
+            "Box<(A | B), (type tag<T>)>",
+            "(type F<T> = A | B)",
+        ] {
+            let cst = checked(source);
+            assert!(cst.diagnostics().is_empty(), "{source:?}");
+            let grouped = group(lex(source));
+            for index in grouped.tokens().len()..grouped.source().span_count() {
+                let id = grouped.source().id(index).unwrap();
+                let node = grouped.node(id).unwrap();
+                if matches!(node.kind(), CstKind::Group(_)) {
+                    let parsed = cst.node(id).unwrap();
+                    assert_eq!(parsed.opening_delimiter(), node.opening_delimiter());
+                    assert_eq!(parsed.closing_delimiter(), node.closing_delimiter());
+                }
+            }
+        }
+        for source in ["(type tag)", "((type F<T> = A | B))"] {
+            let cst = assert_parse_with(source, parse_type_definition);
+            assert!(cst.diagnostics().is_empty(), "{source:?}");
+        }
+        assert!(
+            !parse_type_definition(lex("(A | B)"))
+                .diagnostics()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn missing_union_operands_recover_without_consuming_enclosing_punctuation() {
+        for source in [
+            "A |",
+            "A || B",
+            "Box<A |, B>",
+            "(A |)",
+            "A | type",
+            "A | type Bad<T | type Good",
+        ] {
+            let cst = checked(source);
+            assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
+        }
+        let cst = checked("Box<A |, B>");
+        let ty = child(&cst, cst.root(), CstKind::Type);
+        let reference = child(&cst, ty, CstKind::TypeRef);
+        let segment = child(&cst, reference, CstKind::TypeSegment);
+        let arguments = child(&cst, segment, CstKind::GenericArguments);
+        let types: Vec<_> = operands(&cst, arguments)
+            .into_iter()
+            .filter(|id| cst.node(*id).unwrap().kind() == CstKind::Type)
+            .collect();
+        assert_eq!(types.len(), 2);
+        assert_eq!(cst.source().slice(types[1]), Some(" B"));
+        let cst = checked("A | @ | B");
+        assert_eq!(cst.diagnostics().len(), 2); // Lexical error, then grammar expectation.
+        let incomplete = checked("(A |");
+        assert_eq!(incomplete.diagnostics().len(), 2); // Fixed closer and operand, both missing.
+        assert!(
+            incomplete
+                .tree(incomplete.root())
+                .unwrap()
+                .to_string()
+                .contains("missing closer")
+        );
+        for source in ["()", "(A, B)", "A | [B]", "A | {B}"] {
+            assert!(!checked(source).diagnostics().is_empty());
+        }
+    }
+
+    #[test]
+    fn long_unions_and_deep_mixed_forms_have_bounded_recursive_recognition() {
+        for declaration in [false, true] {
+            let source = (0..4096)
+                .map(|index| {
+                    if declaration {
+                        format!("type T{index}")
+                    } else {
+                        format!("T{index}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" | ");
+            let cst = checked(&source);
+            assert!(cst.diagnostics().is_empty());
+            let ty = child(&cst, cst.root(), CstKind::Type);
+            assert_eq!(operands(&cst, child(&cst, ty, CstKind::Union)).len(), 4096);
+        }
+        for source in [
+            format!("{}A{}", "(".repeat(4096), ")".repeat(4096)),
+            format!("{}A", "type T = ".repeat(4096)),
+            format!("{}A{}", "Box<(type T = ".repeat(40), ")>".repeat(40)),
+        ] {
+            let cst = checked(&source);
+            assert_eq!(cst.diagnostics().len(), 1);
+            assert!(matches!(
+                cst.diagnostics()[0].kind,
+                crate::diagnostic::DiagnosticKind::TypeNestingLimitExceeded { .. }
+            ));
+        }
+        for depth in [crate::MAX_TYPE_NESTING, crate::MAX_TYPE_NESTING + 1] {
+            for source in [
+                format!("{}A{}", "(".repeat(depth), ")".repeat(depth)),
+                format!("{}A", "type T = ".repeat(depth)),
+            ] {
+                let cst = checked(&source);
+                assert_eq!(
+                    cst.diagnostics().is_empty(),
+                    depth == crate::MAX_TYPE_NESTING
+                );
+            }
+        }
+        let cst = checked(&format!(
+            "Box<{}A{}, (type Done = B | C)>",
+            "(".repeat(4096),
+            ")".repeat(4096)
+        ));
+        assert_eq!(cst.diagnostics().len(), 1); // The rejected first argument restores the budget.
+        let missing = checked(&format!(
+            "{}type Tag ={}",
+            "Box<".repeat(crate::MAX_TYPE_NESTING),
+            ">".repeat(crate::MAX_TYPE_NESTING)
+        ));
+        assert_eq!(missing.diagnostics().len(), 1);
+        assert_eq!(
+            missing.diagnostics()[0].kind,
+            crate::diagnostic::DiagnosticKind::ExpectedSyntax {
+                expected: Expected::Item("type")
+            }
+        );
+    }
+
+    #[test]
+    fn truncations_preserve_nested_union_and_definition_sources() {
+        for source in [
+            " /*é🦀*/ type boolean = (type true) | (type false)",
+            "Box<(A | type B = (C | D)), type E> //tail",
+            "(A | type B<T | (type C = D)",
+        ] {
+            for end in 0..=source.len() {
+                if source.is_char_boundary(end) {
+                    checked(&source[..end]);
+                }
+            }
+        }
+    }
+
+    /// Independent bounded recognizer with no recovery or CST dependencies.
+    fn reference_union(tokens: &[&str]) -> bool {
+        fn eat(tokens: &[&str], position: &mut usize, token: &str) -> bool {
+            if tokens.get(*position) == Some(&token) {
+                *position += 1;
+                true
+            } else {
+                false
+            }
+        }
+        fn atom(tokens: &[&str], position: &mut usize) -> bool {
+            if eat(tokens, position, "A") {
+                true
+            } else if eat(tokens, position, "type") {
+                eat(tokens, position, "A") && (!eat(tokens, position, "=") || ty(tokens, position))
+            } else if eat(tokens, position, "(") {
+                ty(tokens, position) && eat(tokens, position, ")")
+            } else {
+                false
+            }
+        }
+        fn ty(tokens: &[&str], position: &mut usize) -> bool {
+            if !atom(tokens, position) {
+                return false;
+            }
+            while eat(tokens, position, "|") {
+                if !atom(tokens, position) {
+                    return false;
+                }
+            }
+            true
+        }
+        let mut position = 0;
+        ty(tokens, &mut position) && position == tokens.len()
+    }
+
+    #[test]
+    fn short_union_and_parenthesis_sequences_match_an_independent_recognizer() {
+        let alphabet = ["A", "|", "type", "=", "(", ")"];
+        for length in 0..=6 {
+            for mut code in 0..6usize.pow(length) {
+                let tokens: Vec<_> = (0..length)
+                    .map(|_| {
+                        let token = alphabet[code % 6];
+                        code /= 6;
+                        token
+                    })
+                    .collect();
+                let source = tokens.join(" ");
+                assert_eq!(
+                    checked(&source).diagnostics().is_empty(),
+                    reference_union(&tokens),
+                    "{source:?}"
+                );
+            }
+        }
+    }
+
+    /// Test recipes normalize parentheses away but retain union/declaration
+    /// association. Production output is independently lowered to the same shape.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Shape {
+        Ref(Vec<Shape>),
+        Union(Vec<Shape>),
+        Declaration(Option<Box<Shape>>),
+        Parens(Box<Shape>),
+    }
+
+    impl Shape {
+        fn source(&self) -> String {
+            match self {
+                Self::Ref(arguments) if arguments.is_empty() => "A".into(),
+                Self::Ref(arguments) => format!(
+                    "A<{}>",
+                    arguments
+                        .iter()
+                        .map(Self::source)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                Self::Union(members) => members
+                    .iter()
+                    .map(|member| format!("({})", member.source()))
+                    .collect::<Vec<_>>()
+                    .join(" /*é*/ | "),
+                Self::Declaration(None) => "type tag".into(),
+                Self::Declaration(Some(body)) => format!("type tag = {}", body.source()),
+                Self::Parens(inner) => format!("({})", inner.source()),
+            }
+        }
+
+        fn normalized(&self) -> Self {
+            match self {
+                Self::Parens(inner) => inner.normalized(),
+                Self::Ref(args) => Self::Ref(args.iter().map(Self::normalized).collect()),
+                Self::Union(members) => Self::Union(members.iter().map(Self::normalized).collect()),
+                Self::Declaration(body) => {
+                    Self::Declaration(body.as_ref().map(|body| Box::new(body.normalized())))
+                }
+            }
+        }
+    }
+
+    fn lowered(cst: &Cst, id: crate::source::CstId) -> Shape {
+        let node = cst.node(id).unwrap();
+        match node.kind() {
+            CstKind::Type | CstKind::Group(_) => lowered(
+                cst,
+                *node
+                    .children()
+                    .iter()
+                    .find(|id| cst.node(**id).is_some())
+                    .unwrap(),
+            ),
+            CstKind::Union => Shape::Union(
+                operands(cst, id)
+                    .into_iter()
+                    .map(|id| lowered(cst, id))
+                    .collect(),
+            ),
+            CstKind::TypeDefinition => Shape::Declaration(
+                node.children()
+                    .iter()
+                    .find(|id| {
+                        cst.node(**id)
+                            .is_some_and(|node| node.kind() == CstKind::Type)
+                    })
+                    .map(|id| Box::new(lowered(cst, *id))),
+            ),
+            CstKind::TypeRef => {
+                let segment = child(cst, id, CstKind::TypeSegment);
+                let arguments = cst.node(segment).unwrap().children().iter().find(|id| {
+                    cst.node(**id)
+                        .is_some_and(|node| node.kind() == CstKind::GenericArguments)
+                });
+                Shape::Ref(
+                    arguments
+                        .map(|id| {
+                            operands(cst, *id)
+                                .into_iter()
+                                .map(|id| lowered(cst, id))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                )
+            }
+            _ => panic!("unexpected valid recipe node: {:?}", node.kind()),
+        }
+    }
+
+    fn shapes() -> BoxedStrategy<Shape> {
+        prop_oneof![Just(Shape::Ref(Vec::new())), Just(Shape::Declaration(None))]
+            .prop_recursive(4, 48, 6, |inner| {
+                prop_oneof![
+                    inner
+                        .clone()
+                        .prop_map(|inner| Shape::Parens(Box::new(inner))),
+                    prop::collection::vec(inner.clone(), 2..5).prop_map(Shape::Union),
+                    inner
+                        .clone()
+                        .prop_map(|inner| Shape::Declaration(Some(Box::new(inner)))),
+                    prop::collection::vec(inner, 1..4).prop_map(Shape::Ref),
+                ]
+            })
+            .boxed()
+    }
+
+    proptest! {
+        #[test]
+        fn generated_unions_definitions_and_parentheses_preserve_association(shape in shapes()) {
+            let cst = checked(&shape.source());
+            prop_assert!(cst.diagnostics().is_empty());
+            prop_assert_eq!(lowered(&cst, child(&cst, cst.root(), CstKind::Type)), shape.normalized());
+        }
+
+        #[test]
+        fn malformed_union_streams_preserve_all_scopes(parts in prop::collection::vec(prop::sample::select(vec!["A", "type", "=", "|", "::", "<", ">", ",", "(", ")", "[", "]", "/*é*/", "@", "\"|)\""]), 0..100)) {
+            checked(&parts.join(" "));
+        }
+    }
 
     /// Runs structure fixtures through production recovery, asserting that their
     /// successful recognition did not silently repair supposedly valid syntax.
@@ -246,6 +747,10 @@ mod tests {
         let mut previous = 0;
         for event in events {
             let position = match *event {
+                Event::Placeholder => continue,
+                Event::GroupStart { .. } | Event::GroupEnd => {
+                    panic!("fixture uses one cursor scope")
+                }
                 Event::Start { kind, position } => {
                     stack.push((kind, stack.len(), position));
                     position
@@ -287,6 +792,7 @@ mod tests {
                     kind: GrammarKind::Type,
                     position: 0
                 },
+                Event::Placeholder,
                 Event::Start {
                     kind: GrammarKind::TypeRef,
                     position: 0
@@ -418,16 +924,7 @@ mod tests {
 
     #[test]
     fn a_type_parser_leaves_enclosing_syntax_and_trailing_trivia_to_its_caller() {
-        for suffix in [
-            ", B",
-            ">",
-            " = B",
-            " | B",
-            " B",
-            " (B)",
-            " /*tail*/ ",
-            " /*é*/",
-        ] {
+        for suffix in [", B", ">", " = B", " B", " (B)", " /*tail*/ ", " /*é*/"] {
             let source = format!("A<B>::C{suffix}");
             let tree = group(lex(source));
             let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
@@ -445,7 +942,7 @@ mod tests {
     #[test]
     fn invalid_type_starts_fail_without_consuming_or_recording_a_node() {
         for source in [
-            "", " /*é*/ ", "type", "12", "\"A\"", "::A", "<A>", "(A)", "[A]", "{A}", "@", "é",
+            "", " /*é*/ ", "12", "\"A\"", "::A", "<A>", "[A]", "{A}", "@", "é",
         ] {
             let tree = group(lex(source));
             let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
@@ -511,11 +1008,7 @@ mod tests {
 
     #[test]
     fn fixed_groups_are_not_type_forms_and_cannot_supply_list_punctuation() {
-        for (source, opening, offset) in [
-            ("A<(B, C)>", "(", 2),
-            ("A<[B]>", "[", 2),
-            ("A<{B}>", "{", 2),
-        ] {
+        for (source, opening, offset) in [("A<[B]>", "[", 2), ("A<{B}>", "{", 2)] {
             let tree = group(lex(source));
             let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
             let mut events = Vec::new();

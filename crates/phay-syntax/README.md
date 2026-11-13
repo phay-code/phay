@@ -8,7 +8,7 @@ Tokens are the tree's leaves; groups contain those leaves and any nested groups.
 The representation is lossless: it preserves every source byte, including
 whitespace, comments, and malformed input. Errors are reported separately,
 without discarding tokens. Use `parse_type` or `parse_type_definition` instead of
-`group` to recognize one complete type reference or declaration. Grouping alone
+`group` to recognize one complete type expression or declaration. Grouping alone
 does not validate grammar; neither parser handles a complete program.
 
 This crate does not resolve names, check types, or perform semantic validation.
@@ -128,14 +128,15 @@ It visits leaves as requested rather than collecting them up front. Traversal
 does not use recursive calls, and its extra memory depends on nesting depth,
 not the number of siblings.
 
-## Type references
+## Types and unions
 
 `parse_type(lexed)` groups fixed delimiters and parses one type, returning a `Cst`
 even when input is malformed. A type reference is a flat `::`-separated path;
 each segment is an identifier with optional generic arguments. Arguments are
 themselves types, separated by commas inside `<` and `>`. Lists must be nonempty
-and cannot have trailing commas. Parentheses, brackets, braces, literals, and
-operators such as `|` are not type forms in this grammar yet.
+and cannot have trailing commas. Types can be combined with `|`, and parentheses
+can surround any type or definition to make grouping explicit. Brackets, braces,
+and literals are not type forms yet.
 
 ```rust
 use phay_syntax::{cst::CstKind, lex, parse_type};
@@ -157,27 +158,57 @@ assert_eq!(broken.source().text(), "Outer<A,, B>");
 ```
 
 Grammar nodes have kinds `Type`, `TypeRef`, `TypeSegment`, and `GenericArguments`.
+Two or more union operands form one flat `Union` node. A single operand does not
+get a redundant union node. Parentheses retain their original `Group(Parenthesis)`
+node and real delimiters, with parsed grammar nodes inside.
 Skipped malformed input appears under `Error` nodes without losing tokens.
 Recovered nodes can be incomplete or contain invalid grammar; their kinds do not
 guarantee validity. Argument lists expose real opening and closing tokens through
 the delimiter accessors; a missing closer returns `None`. Recovery preserves
-later arguments where possible. Additional significant input after a type is an error, not a
-second parsed type. Leading trivia attaches to the construct consuming it;
-trivia before `<` stays with the segment, and trailing trivia usually stays at
-the root. No missing tokens or empty placeholder nodes are synthesized.
+later arguments where possible. Additional significant input after a type is an
+error, not a second parsed type. Leading trivia attaches to the construct
+consuming it; trivia before `<` stays with the segment, and trailing trivia
+usually stays at the root or enclosing parenthesis group. No missing tokens or
+empty placeholder nodes are synthesized.
 
-Generic argument nesting is limited to `MAX_TYPE_NESTING` (64 lists). Deeper
-input receives a nesting-limit error and is retained under an `Error` node,
-skipped without further recursion. Names and generic argument counts are not
-resolved or semantically checked.
+Recursive nesting is limited to `MAX_TYPE_NESTING` (64 active constructs).
+Generic argument lists, parenthesis interiors, and definition bodies share the
+budget; flat unions and paths do not consume it. Deeper input receives an error
+and is retained without further recursive recognition. Names and generic
+argument counts are not resolved or semantically checked.
+
+## Declarations inside types
+
+Definitions, including bodyless `type Name`, are accepted wherever a type can
+occur, not only in unions. This permits enum-like syntax without making the
+syntax parser enforce where declarations are meaningful:
+
+```rust
+use phay_syntax::{lex, parse_type, parse_type_definition};
+
+let cst = parse_type_definition(lex("type boolean = type true | type false"));
+assert!(cst.diagnostics().is_empty());
+assert!(parse_type(lex("Box<type bar>")).diagnostics().is_empty());
+assert!(parse_type(lex("A | (type B = C) | D")).diagnostics().is_empty());
+```
+
+An explicit definition body consumes the whole following type, so
+`A | type B = C | D` means `A | (type B = (C | D))`. Parenthesizing the definition
+itself gives a different grouping: `A | (type B = C) | D` has three outer union
+operands. Parentheses around only the body do not end the surrounding definition.
+Enum variant scoping and rejection of declarations in inappropriate contexts
+belong to later compiler stages; this parser preserves their syntax for those
+checks. Function syntax itself is not implemented.
 
 ## Type definitions
 
-`parse_type_definition(lexed)` parses `type Name<Parameters> = Type`. The parameter
+`parse_type_definition(lexed)` parses `type Name [<Parameters>] [= Type]`, optionally
+surrounded by parentheses. The body is optional, including for a standalone
+definition. If `=` is present, a body is required. The parameter
 list may be absent, empty (`<>`), or contain comma-separated identifier names.
 Parameters are declarations, not types: `T` is allowed, but `module::T` and
-`Box<T>` are not. Trailing commas are errors. The body uses the type-reference
-grammar described above, including its generic nesting limit.
+`Box<T>` are not. Trailing commas are errors. The body uses the type
+grammar described above, including unions, declarations, and its shared depth limit.
 
 ```rust
 use phay_syntax::{cst::CstKind, lex, parse_type_definition};
@@ -191,16 +222,19 @@ assert_eq!(cst.source().slice(definition), Some(source));
 
 assert!(parse_type_definition(lex("type Count = Int")).diagnostics().is_empty());
 assert!(parse_type_definition(lex("type Unit<> = Core::Unit")).diagnostics().is_empty());
+assert!(parse_type_definition(lex("(type tag)")).diagnostics().is_empty());
 let broken = parse_type_definition(lex("type Box<T,> = T"));
 assert_eq!(broken.diagnostics()[0].to_string(), "expected identifier");
 ```
 
 Definitions have kind `TypeDefinition`, with an optional `TypeParameters` node
-containing identifier tokens and a `Type` node for the body. Parameter lists
-expose their real delimiters through the same accessors as argument lists.
+containing identifier tokens and an optional `Type` node for the body. Parameter
+lists expose their real delimiters through the same accessors as argument lists.
 Malformed input remains in the CST, with local recovery and no synthetic tokens.
 An incomplete parameter list can stop at `=` so the body is still parsed.
 Extra significant input, including a second definition, is an error.
+Use `parse_type` for a bare union of definitions; it is a type expression, not
+one standalone definition.
 
 These are the definition's generic type parameters (the intended "forall"
 parameters). The syntax parser does not bind references to them, reject

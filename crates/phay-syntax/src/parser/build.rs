@@ -1,71 +1,134 @@
-//! Iterative construction of grammar nodes from balanced boundary events.
+//! Iterative construction from flat grammar and parenthesis-scope events.
 //!
-//! Events refer to the delimiter root's original children. Each gap between
-//! events is moved into exactly one parent, so punctuation, trivia, and existing
-//! delimiter subtrees remain reachable once. The original root ID is retained.
+//! Each scope retains its original raw children. Gaps between boundaries attach
+//! to one parent only; entering a group preserves its identity and real delimiters
+//! while new grammar nodes replace only its interior edges.
 
 use super::grammar::{Event, GrammarKind};
 use crate::cst::{Cst, CstKind};
 use crate::diagnostic::Diagnostic;
 use crate::source::CstId;
 
-/// A started grammar node. Children are completed node IDs or untouched raw
-/// children, never overlapping source occurrences or recursively owned nodes.
+/// One started grammar node with disjoint source-ordered child occurrences.
 struct Frame {
-    /// A grammar kind, never another root or fixed delimiter group.
     kind: CstKind,
-    /// Source-ordered, disjoint children accumulated before the finish event.
     children: Vec<CstId>,
 }
 
-/// Applies balanced, position-ordered events from the current root scope. Every
-/// finished grammar node must consume at least one child. The tree is borrowed
-/// immutably during recognition and mutated only here, after all cursors drop.
-pub(super) fn apply(cst: &mut Cst, events: &[Event], diagnostics: Vec<Diagnostic>) {
-    let input = cst.node(cst.root()).unwrap().children().to_vec();
-    let mut frames: Vec<Frame> = Vec::new();
-    let mut root = Vec::new();
-    let mut position = 0;
-    for event in events {
-        let end = match *event {
-            Event::Start { position, .. } | Event::Finish { position } => position,
-        };
-        let children = frames
+/// A root or parenthesis interior. Group children start with their real opener;
+/// the closer is held separately until all remaining interior trivia is attached.
+/// All ownership is flat: scopes and frames contain IDs, never nested nodes.
+struct Scope {
+    /// Original direct children, excluding a group's own real delimiters.
+    input: Vec<CstId>,
+    /// First raw child not yet attached or consumed by entering a group.
+    position: usize,
+    /// Open grammar nodes within this scope only; no frame crosses GroupEnd.
+    frames: Vec<Frame>,
+    /// Completed direct children, prefixed by the real opener for a group scope.
+    children: Vec<CstId>,
+    /// Original group identity, or None for the root scope.
+    group: Option<CstId>,
+    /// Original real closer, appended after all interior children are attached.
+    closing: Option<CstId>,
+}
+
+impl Scope {
+    /// Attaches each raw gap once to its currently active grammar node or scope.
+    fn advance(&mut self, end: usize) {
+        let children = self
+            .frames
             .last_mut()
             .map(|frame| &mut frame.children)
-            .unwrap_or(&mut root);
-        children.extend_from_slice(&input[position..end]);
-        position = end;
+            .unwrap_or(&mut self.children);
+        children.extend_from_slice(&self.input[self.position..end]);
+        self.position = end;
+    }
+
+    /// Attaches a completed grammar node or original group to one parent only.
+    fn attach(&mut self, id: CstId) {
+        self.frames
+            .last_mut()
+            .map(|frame| &mut frame.children)
+            .unwrap_or(&mut self.children)
+            .push(id);
+    }
+}
+
+/// Materializes balanced events, with raw positions ordered within each scope.
+/// Every grammar node consumes children, and group scopes cannot finish with an
+/// open grammar frame. Construction starts only after recognition cursors drop.
+pub(super) fn apply(cst: &mut Cst, events: &[Event], diagnostics: Vec<Diagnostic>) {
+    let mut scopes = vec![Scope {
+        input: cst.node(cst.root()).unwrap().children().to_vec(),
+        position: 0,
+        frames: Vec::new(),
+        children: Vec::new(),
+        group: None,
+        closing: None,
+    }];
+    for event in events {
+        let scope = scopes.last_mut().unwrap();
         match *event {
-            Event::Start { kind, .. } => {
+            Event::Placeholder => {}
+            Event::Start { kind, position } => {
+                scope.advance(position);
                 let kind = match kind {
                     GrammarKind::TypeDefinition => CstKind::TypeDefinition,
                     GrammarKind::TypeParameters => CstKind::TypeParameters,
                     GrammarKind::Type => CstKind::Type,
+                    GrammarKind::Union => CstKind::Union,
                     GrammarKind::TypeRef => CstKind::TypeRef,
                     GrammarKind::TypeSegment => CstKind::TypeSegment,
                     GrammarKind::GenericArguments => CstKind::GenericArguments,
                     GrammarKind::Error => CstKind::Error,
                 };
-                frames.push(Frame {
+                scope.frames.push(Frame {
                     kind,
                     children: Vec::new(),
                 });
             }
-            Event::Finish { .. } => {
-                let frame = frames
+            Event::Finish { position } => {
+                scope.advance(position);
+                let frame = scope
+                    .frames
                     .pop()
-                    .expect("finish must match a started grammar node");
+                    .expect("finish must match a grammar start in this scope");
                 let id = cst.append_grammar_node(frame.kind, frame.children);
-                frames
-                    .last_mut()
-                    .map(|frame| &mut frame.children)
-                    .unwrap_or(&mut root)
-                    .push(id);
+                scope.attach(id);
+            }
+            Event::GroupStart { position } => {
+                scope.advance(position);
+                let id = scope.input[position];
+                scope.position += 1;
+                let node = cst.node(id).unwrap();
+                let closing = node.closing_delimiter();
+                let end = node.children().len() - usize::from(closing.is_some());
+                scopes.push(Scope {
+                    input: node.children()[1..end].to_vec(),
+                    position: 0,
+                    frames: Vec::new(),
+                    children: vec![node.opening_delimiter().unwrap()],
+                    group: Some(id),
+                    closing,
+                });
+            }
+            Event::GroupEnd => {
+                let mut group = scopes.pop().unwrap();
+                assert!(group.frames.is_empty(), "group events must balance locally");
+                group.advance(group.input.len());
+                if let Some(closing) = group.closing {
+                    group.children.push(closing);
+                }
+                let id = group.group.expect("root scope cannot finish as a group");
+                cst.finish_group_parse(id, group.children);
+                scopes.last_mut().unwrap().attach(id);
             }
         }
     }
-    assert!(frames.is_empty(), "grammar output must be balanced");
-    root.extend_from_slice(&input[position..]);
-    cst.finish_parse(root, diagnostics);
+    assert_eq!(scopes.len(), 1, "group scopes must be balanced");
+    let mut root = scopes.pop().unwrap();
+    assert!(root.frames.is_empty(), "grammar output must be balanced");
+    root.advance(root.input.len());
+    cst.finish_parse(root.children, diagnostics);
 }
