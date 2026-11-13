@@ -1,0 +1,154 @@
+//! Flat grammar events and recovery support shared by individual grammar rules.
+//!
+//! Recognition only borrows the grouped CST. Events identify raw child ranges;
+//! the sink allocates nodes later, after every cursor has dropped.
+
+use super::{Cursor, ParseError};
+use crate::diagnostic::Diagnostic;
+use crate::token::Token;
+
+/// Recognized grammar categories mapped to CST kinds by the sink. References
+/// keep their segments as siblings, not a binary path tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GrammarKind {
+    /// One `type` declaration, possibly incomplete after recovery.
+    TypeDefinition,
+    /// Identifier-only parameter declarations; an empty list is valid.
+    TypeParameters,
+    /// A type expression, currently containing one reference.
+    Type,
+    /// A nonempty flat sequence of qualified segments.
+    TypeRef,
+    /// An identifier with optional generic arguments.
+    TypeSegment,
+    /// An angle-bracketed type list, possibly incomplete after recovery.
+    GenericArguments,
+    /// A nonempty skipped source range, including intact fixed groups.
+    Error,
+}
+
+/// Per-parse diagnostics and active type-argument nesting. Monotone cursor
+/// movement keeps primary error positions nondecreasing, including on recovery.
+#[derive(Default)]
+pub(super) struct Recovery {
+    /// Emission-ordered errors, with innermost-first missing closers at shared EOF.
+    pub(super) diagnostics: Vec<Diagnostic>,
+    /// Simultaneously active generic argument lists, not parameter declarations.
+    pub(super) depth: usize,
+}
+
+impl Recovery {
+    /// Records a focused expectation at the current monotonically advancing cursor.
+    pub(super) fn report(&mut self, error: ParseError) {
+        self.diagnostics.push(error.into());
+    }
+
+    /// Avoids explaining one boundary repeatedly while recovering a declaration
+    /// header or finishing an entry point. Nested missing closers use `report`
+    /// instead: they represent distinct omissions even at the same position.
+    pub(super) fn report_once(&mut self, error: ParseError) {
+        if self
+            .diagnostics
+            .last()
+            .is_none_or(|diagnostic| diagnostic.span != error.span)
+        {
+            self.report(error);
+        }
+    }
+}
+
+/// A grammar boundary at a raw cursor position, never a token index or source ID.
+/// Balanced, nested, position-ordered events cover half-open ranges of original
+/// children, retaining punctuation and trivia between nested rule boundaries.
+/// Keep each stream with its cursor scope; equal positions in different scopes
+/// do not identify the same children.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Event {
+    /// Begins a node before any of its children are consumed.
+    Start { kind: GrammarKind, position: usize },
+    /// Ends the most recently started node after its last consumed child.
+    Finish { position: usize },
+}
+
+/// Records a rule around its nested calls. Callers check recognition before
+/// starting and recover committed errors internally, leaving no partial events.
+/// List ranges start at their real `<`, keeping preceding trivia with the parent.
+/// Other ranges include any leading trivia consumed by their first child.
+pub(super) fn parse_node(
+    kind: GrammarKind,
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    parse: impl FnOnce(&mut Cursor<'_>, &mut Vec<Event>) -> Result<(), ParseError>,
+) -> Result<(), ParseError> {
+    let position = if matches!(
+        kind,
+        GrammarKind::GenericArguments | GrammarKind::TypeParameters
+    ) {
+        cursor.significant_index().unwrap()
+    } else {
+        cursor.position()
+    };
+    events.push(Event::Start { kind, position });
+    parse(cursor, events)?;
+    events.push(Event::Finish {
+        position: cursor.position(),
+    });
+    Ok(())
+}
+
+/// Skips a nonempty malformed range to a caller-selected significant token.
+/// Nested angle lists are skipped iteratively as units; fixed groups are atomic
+/// CST children. Stopping at the current item emits no empty node. EOF absorbs
+/// trailing trivia only when unexpected significant input has been consumed.
+pub(super) fn skip_unexpected(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    stop: impl FnMut(Option<&Token>) -> bool,
+) {
+    skip_until_boundary(cursor, events, stop, |_| false);
+}
+
+/// Like `skip_unexpected`, but a known enclosing boundary stops even inside
+/// unbalanced angle text. Declaration headers use this for `=` and `type`, which
+/// cannot be part of a valid parameter name at any nesting depth.
+pub(super) fn skip_until_boundary(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    mut stop: impl FnMut(Option<&Token>) -> bool,
+    boundary: impl Fn(Option<&Token>) -> bool,
+) {
+    let start = cursor.position();
+    let mut depth = 0;
+    let mut consumed = false;
+    while cursor.peek().is_some() {
+        let token = cursor.peek_token();
+        if boundary(token) || (depth == 0 && stop(token)) {
+            break;
+        }
+        match token {
+            Some(Token::LessThan) => depth += 1,
+            Some(Token::GreaterThan) if depth > 0 => depth -= 1,
+            _ => {}
+        }
+        cursor.bump();
+        consumed = true;
+    }
+    if consumed {
+        if cursor.peek().is_none() {
+            cursor.position += cursor.remaining().len();
+        }
+        record_error(cursor, events, start);
+    }
+}
+
+/// Records real consumed children only; missing syntax never gets an identity.
+pub(super) fn record_error(cursor: &Cursor<'_>, events: &mut Vec<Event>, start: usize) {
+    assert!(!cursor.consumed_from(start).is_empty());
+    events.push(Event::Start {
+        kind: GrammarKind::Error,
+        position: start,
+    });
+    events.push(Event::Finish {
+        position: cursor.position(),
+    });
+}

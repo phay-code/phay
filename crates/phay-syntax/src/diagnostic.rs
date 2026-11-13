@@ -5,7 +5,8 @@
 //! opener for a related label.
 //! [`crate::lex`] reports lexical errors; [`crate::group`] retains them and adds
 //! errors for stray closers and groups missing their closing tokens.
-//! [`crate::parse_type`] adds focused grammar expectations and nesting-limit errors.
+//! [`crate::parse_type`] and [`crate::parse_type_definition`] add focused grammar
+//! expectations and nesting-limit errors.
 //!
 //! Use the structured fields for editor or terminal annotations, or [`fmt::Display`]
 //! for a short message. Spans refer to the original source and are stored directly
@@ -54,9 +55,8 @@ impl fmt::Display for ExpectedSyntax {
 /// and related opening-delimiter locations.
 ///
 /// Diagnostics do not change or replace the tokens containing malformed input.
-/// Diagnostics emitted by [`crate::lex`], [`crate::group`], and
-/// [`crate::parse_type`] have valid UTF-8 byte spans; constructing this struct
-/// directly does not validate its spans.
+/// The crate's scanning and parsing entry points produce valid UTF-8 byte spans;
+/// constructing this struct directly does not validate its spans.
 ///
 /// ```
 /// use phay_syntax::{diagnostic::DiagnosticKind, lex, source::Span};
@@ -81,7 +81,8 @@ pub struct Diagnostic {
 ///
 /// [`crate::lex`] emits only the character, escape, string, and comment variants.
 /// [`crate::group`] emits the delimiter variants during recovery.
-/// [`crate::parse_type`] also emits grammar expectations and nesting-limit errors.
+/// [`crate::parse_type`] and [`crate::parse_type_definition`] also emit grammar
+/// expectations and nesting-limit errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiagnosticKind {
     /// A character outside any recognized token category.

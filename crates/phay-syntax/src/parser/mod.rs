@@ -5,13 +5,14 @@
 //! so callers can retain skipped trivia when constructing grammar nodes. Helpers
 //! borrow the tree without allocating syntax IDs or changing existing diagnostics.
 //!
-//! Lists with grammar-controlled token delimiters, such as `<...>`, use
-//! `delimited_nonempty`. Fixed delimiter groups instead get their own cursor;
+//! Nonempty lists with grammar-controlled token delimiters use
+//! `delimited_nonempty`; parameter lists have their own possibly empty rule.
+//! Fixed delimiter groups instead get their own cursor;
 //! their real opener and closer are outside that cursor's input range.
 //!
-//! `parse_type` groups lexical input, invokes the recovering `types` rules, and
-//! passes balanced grammar-boundary events to `build`. Recognition borrows the
-//! delimiter tree; the sink appends grammar nodes only after the cursor drops.
+//! The public entry points group lexical input and invoke the recovering `types`
+//! or `definitions` rules. Shared events and recovery support live in `grammar`;
+//! `build` appends grammar nodes only after immutable recognition cursors drop.
 
 use crate::cst::{Cst, CstKind};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, ExpectedSyntax as Expected};
@@ -19,12 +20,15 @@ use crate::source::{CstId, Span};
 use crate::token::Token;
 
 mod build;
+mod definitions;
+mod grammar;
 mod types;
 
-/// Maximum simultaneously nested generic argument lists accepted by [`parse_type`].
+/// Maximum simultaneously nested generic argument lists accepted by the parsers.
 ///
 /// Deeper input is preserved in an error node and skipped iteratively, rather
-/// than descending further on the call stack. Paths do not consume this budget.
+/// than descending further on the call stack. Paths and parameter declarations
+/// do not consume this budget; definition bodies use the same limit as [`parse_type`].
 pub const MAX_TYPE_NESTING: usize = 64;
 
 /// Parses one complete type reference, including qualification and generic arguments.
@@ -61,30 +65,72 @@ pub const MAX_TYPE_NESTING: usize = 64;
 /// assert_eq!(broken.source().text(), "Outer<A,>");
 /// ```
 pub fn parse_type(lexed: crate::Lexed) -> Cst {
+    parse_complete(lexed, types::parse_type, |token| {
+        matches!(token, Some(Token::Identifier(_)))
+    })
+}
+
+/// Parses one complete `type Name<Parameters> = Type` definition into a lossless CST.
+///
+/// The parameter list may be absent, empty, or contain comma-separated identifier
+/// names. Parameters are declarations, not type expressions; qualified names,
+/// nested argument lists, and trailing commas are errors. Their binding and
+/// "forall" interpretation, duplicate-name checks, and name resolution belong to
+/// later semantic analysis, not this parser.
+///
+/// The right-hand side uses the same grammar and [`MAX_TYPE_NESTING`] limit as
+/// [`parse_type`]. Consumes lexical output, groups fixed delimiters, and always
+/// returns a CST retaining all tokens, trivia, and malformed input. Missing syntax
+/// is diagnosed without synthetic tokens or empty placeholder nodes. Skipped
+/// source is retained under [`CstKind::Error`]; recovery stops parameter lists at
+/// `=` so a missing `>` does not discard the body. Additional significant input,
+/// including a second definition, is an error.
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, lex, parse_type_definition};
+///
+/// let cst = parse_type_definition(lex("type Pair<A, B> = Tuple<A, B>"));
+/// assert!(cst.diagnostics().is_empty());
+/// let definition = cst.node(cst.root()).unwrap().children()[0];
+/// assert_eq!(cst.node(definition).unwrap().kind(), CstKind::TypeDefinition);
+/// assert_eq!(cst.source().slice(definition), Some("type Pair<A, B> = Tuple<A, B>"));
+/// assert!(parse_type_definition(lex("type Unit<> = Core::Unit")).diagnostics().is_empty());
+/// assert!(!parse_type_definition(lex("type Box<T,> = T")).diagnostics().is_empty());
+/// ```
+pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
+    parse_complete(lexed, definitions::parse_definition, |token| {
+        token == Some(&Token::Type)
+    })
+}
+
+/// Common single-construct pipeline. Initial failure resumes only at a token
+/// selected by that grammar's start predicate. Extra input is retained, not
+/// parsed as a second root construct; recognition completes before node allocation.
+fn parse_complete(
+    lexed: crate::Lexed,
+    parse: impl Fn(
+        &mut Cursor<'_>,
+        &mut Vec<grammar::Event>,
+        &mut grammar::Recovery,
+    ) -> Result<(), ParseError>,
+    starts: impl Fn(Option<&Token>) -> bool,
+) -> Cst {
     let mut cst = crate::group(lexed);
     let mut events = Vec::new();
-    let mut recovery = types::Recovery::default();
+    let mut recovery = grammar::Recovery::default();
     {
         let mut cursor = Cursor::new(&cst, cst.root()).unwrap();
-        if let Err(error) = types::parse_type(&mut cursor, &mut events, &mut recovery) {
+        if let Err(error) = parse(&mut cursor, &mut events, &mut recovery) {
             recovery.report(error);
-            types::skip_unexpected(&mut cursor, &mut events, |token| {
-                matches!(token, Some(Token::Identifier(_)))
-            });
+            grammar::skip_unexpected(&mut cursor, &mut events, starts);
             if cursor.peek().is_some() {
-                types::parse_type(&mut cursor, &mut events, &mut recovery).unwrap();
+                parse(&mut cursor, &mut events, &mut recovery).unwrap();
             }
         }
         if cursor.peek().is_some() {
             let error = cursor.error(Expected::EndOfInput);
-            if recovery
-                .diagnostics
-                .last()
-                .is_none_or(|diagnostic| diagnostic.span != error.span)
-            {
-                recovery.report(error);
-            }
-            types::skip_unexpected(&mut cursor, &mut events, |_| false);
+            recovery.report_once(error);
+            grammar::skip_unexpected(&mut cursor, &mut events, |_| false);
         }
     }
     build::apply(&mut cst, &events, recovery.diagnostics);
@@ -312,13 +358,18 @@ mod tests {
     /// Checks the public parser against lexical output and independent structural
     /// invariants, without depending on event construction or recovery internals.
     fn assert_parse(source: &str) -> Cst {
+        assert_parse_with(source, super::parse_type)
+    }
+
+    /// Shared end-to-end invariants for single-construct parser entry points.
+    pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) -> Cst {
         let lexed = lex(source);
         let tokens = lexed.tokens().to_vec();
         let spans: Vec<_> = (0..tokens.len())
             .map(|index| lexed.source().span(lexed.token_id(index).unwrap()).unwrap())
             .collect();
         let grouped = group(lex(source));
-        let cst = super::parse_type(lexed);
+        let cst = parse(lexed);
         assert_eq!(cst.tokens(), tokens);
         assert_eq!(cst.source().text(), source);
         for (index, span) in spans.iter().enumerate() {
@@ -376,7 +427,7 @@ mod tests {
                             assert_eq!(node.children().last(), Some(&closing));
                         }
                     }
-                    CstKind::GenericArguments => {
+                    CstKind::GenericArguments | CstKind::TypeParameters => {
                         assert_eq!(
                             cst.token(node.opening_delimiter().unwrap()),
                             Some(&Token::LessThan)

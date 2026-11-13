@@ -1,15 +1,15 @@
 # phay-syntax
 
-Lossless tokenization, delimiter grouping, and type-reference parsing for phay.
+Lossless tokenization, delimiter grouping, and type and definition parsing for phay.
 Use `lex` to obtain tokens, source locations, and lexical errors, then `group` to
 organize parentheses, brackets, and braces into a concrete syntax tree (CST).
 Tokens are the tree's leaves; groups contain those leaves and any nested groups.
 
 The representation is lossless: it preserves every source byte, including
 whitespace, comments, and malformed input. Errors are reported separately,
-without discarding tokens. Use `parse_type` instead of `group` to also recognize
-one complete type reference. Grouping alone does not validate grammar; type
-parsing does not parse a complete program or type definition.
+without discarding tokens. Use `parse_type` or `parse_type_definition` instead of
+`group` to recognize one complete type reference or declaration. Grouping alone
+does not validate grammar; neither parser handles a complete program.
 
 This crate does not resolve names, check types, or perform semantic validation.
 It is independent of `phay-typing` and uses no lexer/parser library.
@@ -22,7 +22,7 @@ it, and reconstruct the source from the tree's leaves:
 ```rust
 use phay_syntax::{group, lex, token::Token};
 
-let source = "type Count = (Int | [Bool]) // values\n";
+let source = "type Count = Int // values\n";
 let lexed = lex(source);
 assert_eq!(lexed.tokens()[0], Token::Type);
 let name = lexed.token_id(2).unwrap();
@@ -78,7 +78,7 @@ Tokens and original source text are read-only. Empty input has no tokens, and
 no end-of-source (EOF) token is emitted. `Lexed::into_parts` transfers the source,
 tokens, and diagnostics to later processing without cloning them.
 
-`Cst` retains the source, tokens, and errors after grouping or type parsing.
+`Cst` retains the source, tokens, and errors after grouping or grammar parsing.
 `Cst::node(id)` and `Cst::token(id)` distinguish nodes from token leaves. Use
 `Cst::source()` to look up text or spans for either kind of ID.
 
@@ -171,6 +171,42 @@ input receives a nesting-limit error and is retained under an `Error` node,
 skipped without further recursion. Names and generic argument counts are not
 resolved or semantically checked.
 
+## Type definitions
+
+`parse_type_definition(lexed)` parses `type Name<Parameters> = Type`. The parameter
+list may be absent, empty (`<>`), or contain comma-separated identifier names.
+Parameters are declarations, not types: `T` is allowed, but `module::T` and
+`Box<T>` are not. Trailing commas are errors. The body uses the type-reference
+grammar described above, including its generic nesting limit.
+
+```rust
+use phay_syntax::{cst::CstKind, lex, parse_type_definition};
+
+let source = "type Pair<A, B> = Tuple<A, B>";
+let cst = parse_type_definition(lex(source));
+assert!(cst.diagnostics().is_empty());
+let definition = cst.node(cst.root()).unwrap().children()[0];
+assert_eq!(cst.node(definition).unwrap().kind(), CstKind::TypeDefinition);
+assert_eq!(cst.source().slice(definition), Some(source));
+
+assert!(parse_type_definition(lex("type Count = Int")).diagnostics().is_empty());
+assert!(parse_type_definition(lex("type Unit<> = Core::Unit")).diagnostics().is_empty());
+let broken = parse_type_definition(lex("type Box<T,> = T"));
+assert_eq!(broken.diagnostics()[0].to_string(), "expected identifier");
+```
+
+Definitions have kind `TypeDefinition`, with an optional `TypeParameters` node
+containing identifier tokens and a `Type` node for the body. Parameter lists
+expose their real delimiters through the same accessors as argument lists.
+Malformed input remains in the CST, with local recovery and no synthetic tokens.
+An incomplete parameter list can stop at `=` so the body is still parsed.
+Extra significant input, including a second definition, is an error.
+
+These are the definition's generic type parameters (the intended "forall"
+parameters). The syntax parser does not bind references to them, reject
+duplicates, or perform other semantic checks. An explicit empty list is preserved
+rather than normalized to absence.
+
 ## Inspecting a tree
 
 Use `Cst::tree(id)` with `{}` formatting to inspect nesting and token text:
@@ -195,8 +231,9 @@ Root
 
 Pass a node or token ID to inspect only that part, with indentation starting at
 zero. Token text is quoted and escaped, including line endings in trivia.
-Incomplete groups and argument lists are marked `(missing closer)`; invalid
-input and stray closing tokens remain visible. The view does not print IDs,
+Incomplete groups, argument lists, and parameter lists are marked
+`(missing closer)`; invalid input and stray closing tokens remain visible.
+The view does not print IDs,
 spans, or diagnostics. Formatting traverses iteratively and streams output;
 `.to_string()` collects it when needed. Ordinary `Debug` output remains compact
 and does not expand the tree.

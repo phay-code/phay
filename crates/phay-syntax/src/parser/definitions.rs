@@ -1,0 +1,580 @@
+//! Type-definition headers and identifier-only type parameter declarations.
+//!
+//! The body delegates to the type parser. Header recovery preserves visible `=`
+//! and `type` tokens, even inside unbalanced angle text; fixed groups remain
+//! atomic. No binding or name checks occur.
+
+use super::grammar::{Event, GrammarKind, Recovery, parse_node, record_error, skip_until_boundary};
+use super::{Cursor, Expected, ParseError, types};
+use crate::token::Token;
+
+/// Recognizes one definition after its real `type` keyword. Initial failure is
+/// non-consuming; once committed, all emitted events finish even with missing
+/// header fields or body syntax. Header recovery leaves a following `type` for
+/// the entry point; body recovery follows the existing type parser's rules.
+pub(super) fn parse_definition(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+) -> Result<(), ParseError> {
+    if !cursor.at(&Token::Type) {
+        return Err(cursor.error(Expected::Token(&Token::Type)));
+    }
+    parse_node(
+        GrammarKind::TypeDefinition,
+        cursor,
+        events,
+        |cursor, events| {
+            cursor.bump();
+            if matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
+                cursor.bump();
+            } else {
+                recovery.report(cursor.error(Expected::Item("identifier")));
+                skip_until_boundary(
+                    cursor,
+                    events,
+                    |token| {
+                        matches!(
+                            token,
+                            Some(
+                                Token::Identifier(_)
+                                    | Token::LessThan
+                                    | Token::Equals
+                                    | Token::Type
+                            )
+                        )
+                    },
+                    header_boundary,
+                );
+                if matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
+                    cursor.bump();
+                }
+            }
+            if cursor.at(&Token::LessThan) {
+                parse_parameters(cursor, events, recovery)?;
+            }
+            if cursor.eat(&Token::Equals).is_none() {
+                recovery.report_once(cursor.error(Expected::Token(&Token::Equals)));
+                skip_until_boundary(
+                    cursor,
+                    events,
+                    |token| {
+                        matches!(
+                            token,
+                            Some(Token::Identifier(_) | Token::Equals | Token::Type)
+                        )
+                    },
+                    header_boundary,
+                );
+                if cursor.eat(&Token::Equals).is_none()
+                    && (cursor.peek().is_none() || cursor.at(&Token::Type))
+                {
+                    return Ok(());
+                }
+            }
+            if let Err(error) = types::parse_type(cursor, events, recovery) {
+                recovery.report_once(error);
+                skip_until_boundary(
+                    cursor,
+                    events,
+                    |token| matches!(token, Some(Token::Identifier(_) | Token::Type)),
+                    |token| token == Some(&Token::Type),
+                );
+                if matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
+                    types::parse_type(cursor, events, recovery)?;
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
+/// Parses a possibly empty list of single identifier declarations, not types.
+/// `need_name` distinguishes a comma's required successor from a valid empty list.
+/// Recovery skips nested angle text iteratively and leaves `=` or a following
+/// `type` unconsumed when a closer is missing. No parameter nesting is legal.
+fn parse_parameters(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+) -> Result<(), ParseError> {
+    parse_node(
+        GrammarKind::TypeParameters,
+        cursor,
+        events,
+        |cursor, events| {
+            cursor.expect(&Token::LessThan)?;
+            let mut need_name = true;
+            let mut allow_empty = true;
+            let mut reported = false;
+            loop {
+                if cursor.at(&Token::GreaterThan) {
+                    if need_name && !allow_empty && !reported {
+                        recovery.report(cursor.error(Expected::Item("identifier")));
+                    }
+                    cursor.bump();
+                    return Ok(());
+                }
+                if cursor.peek().is_none() || cursor.at(&Token::Equals) || cursor.at(&Token::Type) {
+                    if !reported {
+                        let expected = if need_name && !allow_empty {
+                            Expected::Item("identifier")
+                        } else {
+                            Expected::Token(&Token::GreaterThan)
+                        };
+                        recovery.report(cursor.error(expected));
+                    }
+                    if cursor.peek().is_none() {
+                        cursor.position += cursor.remaining().len();
+                    }
+                    return Ok(());
+                }
+                if need_name {
+                    if matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
+                        cursor.bump();
+                        need_name = false;
+                        allow_empty = false;
+                        reported = false;
+                    } else {
+                        if !reported {
+                            recovery.report(cursor.error(Expected::Item("identifier")));
+                        }
+                        if cursor.at(&Token::Comma) {
+                            let start = cursor.position();
+                            cursor.bump();
+                            record_error(cursor, events, start);
+                        } else {
+                            skip_until_boundary(
+                                cursor,
+                                events,
+                                parameter_boundary,
+                                header_boundary,
+                            );
+                        }
+                        allow_empty = false;
+                        reported = true;
+                    }
+                } else if cursor.eat(&Token::Comma).is_some() {
+                    need_name = true;
+                    reported = false;
+                } else {
+                    if !reported {
+                        recovery.report(cursor.error(Expected::Token(&Token::Comma)));
+                    }
+                    skip_until_boundary(cursor, events, parameter_boundary, header_boundary);
+                    need_name = matches!(cursor.peek_token(), Some(Token::Identifier(_)));
+                    reported = true;
+                }
+            }
+        },
+    )
+}
+
+/// Synchronizes parameter errors without entering nested lists or fixed groups.
+fn parameter_boundary(token: Option<&Token>) -> bool {
+    matches!(
+        token,
+        Some(
+            Token::Identifier(_) | Token::Comma | Token::GreaterThan | Token::Equals | Token::Type
+        )
+    )
+}
+
+/// Neither token can occur within a parameter declaration or nested malformed
+/// parameter text; preserve it even when skipped angle brackets are unbalanced.
+fn header_boundary(token: Option<&Token>) -> bool {
+    matches!(token, Some(Token::Equals | Token::Type))
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use crate::cst::CstKind;
+    use crate::diagnostic::{DiagnosticKind, ExpectedSyntax};
+    use crate::parser::tests::assert_parse_with;
+    use crate::source::CstId;
+    use crate::token::Token;
+    use crate::{Cst, MAX_TYPE_NESTING, parse_type_definition};
+
+    /// Checks full-pipeline losslessness, arena ownership, spans, and stage order.
+    fn parse(source: &str) -> Cst {
+        assert_parse_with(source, parse_type_definition)
+    }
+
+    /// Finds a declaration's direct grammar child without inferring arena order.
+    fn child(cst: &Cst, parent: CstId, kind: CstKind) -> Option<CstId> {
+        cst.node(parent)?
+            .children()
+            .iter()
+            .copied()
+            .find(|id| cst.node(*id).is_some_and(|node| node.kind() == kind))
+    }
+
+    /// A header's direct identifier children are names, not nested type nodes.
+    fn parameter_names(cst: &Cst, parameters: CstId) -> Vec<&str> {
+        cst.node(parameters)
+            .unwrap()
+            .children()
+            .iter()
+            .filter_map(|id| match cst.token(*id) {
+                Some(Token::Identifier(name)) => Some(name.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn declarations_distinguish_absent_empty_and_nonempty_parameters() {
+        for (source, parameters) in [
+            ("type Count = Int", None),
+            ("type Unit<> = Core::Unit", Some(vec![])),
+            ("type Box<T> = Container<T>", Some(vec!["T"])),
+            (
+                "type Pair<A, B> = module::Tuple<A, B>::Inner<C>",
+                Some(vec!["A", "B"]),
+            ),
+        ] {
+            let cst = parse(source);
+            assert!(cst.diagnostics().is_empty(), "{source:?}");
+            let definition = child(&cst, cst.root(), CstKind::TypeDefinition).unwrap();
+            assert_eq!(cst.source().slice(definition), Some(source));
+            assert!(child(&cst, definition, CstKind::Type).is_some());
+            let actual = child(&cst, definition, CstKind::TypeParameters);
+            assert_eq!(actual.is_some(), parameters.is_some());
+            if let (Some(id), Some(names)) = (actual, parameters) {
+                assert_eq!(parameter_names(&cst, id), names);
+                let node = cst.node(id).unwrap();
+                assert_eq!(
+                    cst.token(node.opening_delimiter().unwrap()),
+                    Some(&Token::LessThan)
+                );
+                assert_eq!(
+                    cst.token(node.closing_delimiter().unwrap()),
+                    Some(&Token::GreaterThan)
+                );
+                assert!(node.children().iter().all(|id| cst.node(*id).is_none()));
+            }
+        }
+    }
+
+    #[test]
+    fn parameter_declarations_are_names_and_not_type_arguments() {
+        for source in [
+            "type F<T::U> = T",
+            "type F<T<U>> = T",
+            "type F<(T)> = T",
+            "type F<12> = T",
+            "type F<\"T\"> = T",
+            "type F<type> = T",
+        ] {
+            assert!(!parse(source).diagnostics().is_empty(), "{source:?}");
+        }
+        assert!(parse("type F<> = X").diagnostics().is_empty());
+        assert!(!parse("type F = X<>").diagnostics().is_empty());
+        let cst = parse("type F<T, T, forall> = Unknown<Free>");
+        assert!(cst.diagnostics().is_empty()); // Binding and duplicate checks are semantic.
+        let definition = child(&cst, cst.root(), CstKind::TypeDefinition).unwrap();
+        let parameters = child(&cst, definition, CstKind::TypeParameters).unwrap();
+        assert_eq!(parameter_names(&cst, parameters), ["T", "T", "forall"]);
+    }
+
+    #[test]
+    fn list_recovery_retains_later_names_and_the_body() {
+        for (source, expected, names) in [
+            (
+                "type F<T,> = T",
+                ExpectedSyntax::Item("identifier"),
+                vec!["T"],
+            ),
+            (
+                "type F<,T> = T",
+                ExpectedSyntax::Item("identifier"),
+                vec!["T"],
+            ),
+            (
+                "type F<T,,U> = T",
+                ExpectedSyntax::Item("identifier"),
+                vec!["T", "U"],
+            ),
+            (
+                "type F<T U> = T",
+                ExpectedSyntax::Token(&Token::Comma),
+                vec!["T", "U"],
+            ),
+            (
+                "type F<T<X,Y>,U> = T",
+                ExpectedSyntax::Token(&Token::Comma),
+                vec!["T", "U"],
+            ),
+            (
+                "type F<T = T",
+                ExpectedSyntax::Token(&Token::GreaterThan),
+                vec!["T"],
+            ),
+            (
+                "type F<T<X = T",
+                ExpectedSyntax::Token(&Token::Comma),
+                vec!["T"],
+            ),
+            (
+                "type F< = T",
+                ExpectedSyntax::Token(&Token::GreaterThan),
+                vec![],
+            ),
+        ] {
+            let cst = parse(source);
+            assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
+            assert_eq!(
+                cst.diagnostics()[0].kind,
+                DiagnosticKind::ExpectedSyntax { expected },
+                "{source:?}"
+            );
+            let definition = child(&cst, cst.root(), CstKind::TypeDefinition).unwrap();
+            let parameters = child(&cst, definition, CstKind::TypeParameters).unwrap();
+            assert_eq!(parameter_names(&cst, parameters), names, "{source:?}");
+            let body = child(&cst, definition, CstKind::Type).unwrap();
+            assert_eq!(cst.source().slice(body), Some(" T"));
+        }
+    }
+
+    #[test]
+    fn missing_header_fields_and_body_report_one_focused_boundary_error() {
+        for (source, expected, focus) in [
+            ("", ExpectedSyntax::Token(&Token::Type), ""),
+            ("Name = T", ExpectedSyntax::Token(&Token::Type), "Name"),
+            ("type", ExpectedSyntax::Item("identifier"), ""),
+            ("type = T", ExpectedSyntax::Item("identifier"), "="),
+            ("type <> = T", ExpectedSyntax::Item("identifier"), "<"),
+            ("type Name", ExpectedSyntax::Token(&Token::Equals), ""),
+            ("type Name<T>", ExpectedSyntax::Token(&Token::Equals), ""),
+            ("type Name<", ExpectedSyntax::Token(&Token::GreaterThan), ""),
+            ("type Name T", ExpectedSyntax::Token(&Token::Equals), "T"),
+            ("type Name =", ExpectedSyntax::Item("type"), ""),
+            ("type Name = (T)", ExpectedSyntax::Item("type"), "("),
+        ] {
+            let cst = parse(source);
+            assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
+            let diagnostic = cst.diagnostics()[0];
+            assert_eq!(
+                diagnostic.kind,
+                DiagnosticKind::ExpectedSyntax { expected },
+                "{source:?}"
+            );
+            assert_eq!(&source[diagnostic.span.range()], focus, "{source:?}");
+            if focus.is_empty() {
+                assert_eq!(diagnostic.span.start, source.len());
+            }
+        }
+    }
+
+    #[test]
+    fn a_standalone_entry_point_does_not_consume_a_second_definition_as_a_header() {
+        for (source, errors) in [
+            ("type A = T type B = U", 1),
+            ("type A<T type B = U", 1),
+            ("type A<T<X type B = U", 2),
+            ("type A type B = U", 1),
+        ] {
+            let cst = parse(source);
+            let root = cst.node(cst.root()).unwrap();
+            let definitions = root
+                .children()
+                .iter()
+                .filter(|id| {
+                    cst.node(**id)
+                        .is_some_and(|node| node.kind() == CstKind::TypeDefinition)
+                })
+                .count();
+            assert_eq!(definitions, 1);
+            let error = child(&cst, cst.root(), CstKind::Error).unwrap();
+            assert_eq!(
+                cst.source().slice(error).unwrap().trim_start(),
+                "type B = U"
+            );
+            assert_eq!(cst.diagnostics().len(), errors, "{source:?}");
+        }
+        let recovered = parse("@ type A = T");
+        assert!(child(&recovered, recovered.root(), CstKind::Error).is_some());
+        assert!(child(&recovered, recovered.root(), CstKind::TypeDefinition).is_some());
+    }
+
+    #[test]
+    fn trivia_spans_and_tree_output_keep_declarations_distinct_from_body_arguments() {
+        let source =
+            " /*é*/ type /*name*/ F /*params*/ < /*empty*/ > /*eq*/ = /*body*/ Box<T> //end";
+        let cst = parse(source);
+        assert!(cst.diagnostics().is_empty());
+        let definition = child(&cst, cst.root(), CstKind::TypeDefinition).unwrap();
+        let parameters = child(&cst, definition, CstKind::TypeParameters).unwrap();
+        assert_eq!(cst.source().slice(parameters), Some("< /*empty*/ >"));
+        assert!(parameter_names(&cst, parameters).is_empty());
+        let body = child(&cst, definition, CstKind::Type).unwrap();
+        assert_eq!(cst.source().slice(body), Some(" /*body*/ Box<T>"));
+        let dump = cst.tree(cst.root()).unwrap().to_string();
+        assert!(dump.contains("TypeDefinition"));
+        assert!(dump.contains("TypeParameters"));
+        assert!(dump.contains("GenericArguments"));
+        assert!(!dump.contains("missing closer"));
+        let incomplete = parse("type F<T = T");
+        assert!(
+            incomplete
+                .tree(incomplete.root())
+                .unwrap()
+                .to_string()
+                .contains("TypeParameters (missing closer)")
+        );
+    }
+
+    #[test]
+    fn body_nesting_limits_do_not_count_parameter_declarations() {
+        for depth in [MAX_TYPE_NESTING, MAX_TYPE_NESTING + 1] {
+            let cst = parse(&format!(
+                "type F<T> = {}T{}",
+                "A<".repeat(depth),
+                ">".repeat(depth)
+            ));
+            if depth == MAX_TYPE_NESTING {
+                assert!(cst.diagnostics().is_empty());
+            } else {
+                assert_eq!(cst.diagnostics().len(), 1);
+                assert!(matches!(
+                    cst.diagnostics()[0].kind,
+                    DiagnosticKind::TypeNestingLimitExceeded { .. }
+                ));
+            }
+        }
+        let names = std::iter::repeat_n("T", 4096).collect::<Vec<_>>().join(",");
+        assert!(
+            parse(&format!("type F<{names}> = T"))
+                .diagnostics()
+                .is_empty()
+        );
+        let nested = parse(&format!(
+            "type F<T{}U{}> = T",
+            "<T".repeat(4096),
+            ">".repeat(4096)
+        ));
+        assert_eq!(nested.diagnostics().len(), 1);
+    }
+
+    #[test]
+    fn every_utf8_truncation_and_stage_diagnostic_survives_definition_parsing() {
+        for source in [
+            " /*é🦀*/ type F<T,U> = Outer<T>::Inner<U> //end\r\n",
+            "type F<T<X = Body<@> /*unterminated",
+            "type F<[T)> = Body type Next<> = Other",
+        ] {
+            for end in 0..=source.len() {
+                if source.is_char_boundary(end) {
+                    parse(&source[..end]);
+                }
+            }
+        }
+        let cst = parse("type F<@> = T");
+        assert_eq!(cst.diagnostics().len(), 2);
+        assert_eq!(cst.diagnostics()[0].span, cst.diagnostics()[1].span);
+        assert!(matches!(
+            cst.diagnostics()[0].kind,
+            DiagnosticKind::UnrecognizedCharacter { .. }
+        ));
+    }
+
+    /// Independent complete-input recognizer for short, bounded token recipes.
+    fn reference(tokens: &[&str]) -> bool {
+        fn eat(tokens: &[&str], position: &mut usize, token: &str) -> bool {
+            if tokens.get(*position) == Some(&token) {
+                *position += 1;
+                true
+            } else {
+                false
+            }
+        }
+        fn ty(tokens: &[&str], position: &mut usize) -> bool {
+            if !eat(tokens, position, "N") {
+                return false;
+            }
+            if eat(tokens, position, "<") {
+                if !ty(tokens, position) {
+                    return false;
+                }
+                while eat(tokens, position, ",") {
+                    if !ty(tokens, position) {
+                        return false;
+                    }
+                }
+                if !eat(tokens, position, ">") {
+                    return false;
+                }
+            }
+            true
+        }
+        let mut position = 0;
+        if !eat(tokens, &mut position, "type") || !eat(tokens, &mut position, "N") {
+            return false;
+        }
+        if eat(tokens, &mut position, "<") && !eat(tokens, &mut position, ">") {
+            if !eat(tokens, &mut position, "N") {
+                return false;
+            }
+            while eat(tokens, &mut position, ",") {
+                if !eat(tokens, &mut position, "N") {
+                    return false;
+                }
+            }
+            if !eat(tokens, &mut position, ">") {
+                return false;
+            }
+        }
+        eat(tokens, &mut position, "=") && ty(tokens, &mut position) && position == tokens.len()
+    }
+
+    #[test]
+    fn all_short_header_sequences_agree_with_an_independent_recognizer() {
+        let alphabet = ["type", "N", "<", ">", ",", "="];
+        for length in 0..=6 {
+            for mut code in 0..6usize.pow(length) {
+                let tokens: Vec<_> = (0..length)
+                    .map(|_| {
+                        let token = alphabet[code % 6];
+                        code /= 6;
+                        token
+                    })
+                    .collect();
+                let valid = reference(&tokens);
+                let source = tokens.join(" ");
+                assert_eq!(parse(&source).diagnostics().is_empty(), valid, "{source:?}");
+            }
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn generated_parameter_declarations_preserve_names_and_body(
+            parameters in prop::option::of(prop::collection::vec(prop::sample::select(vec!["T", "U", "_X", "forall"]), 0..8)),
+            body in prop::sample::select(vec!["T", "module::Box<T>", "Outer<Inner<T>,U>::Tail<A>"]),
+        ) {
+            let header = parameters.as_ref().map(|names| format!(" /*params*/ < /*inside*/ {} >", names.join(" /*,*/ , "))).unwrap_or_default();
+            let cst = parse(&format!(" /*é*/ type Name{header} = {body} //tail"));
+            prop_assert!(cst.diagnostics().is_empty());
+            let definition = child(&cst, cst.root(), CstKind::TypeDefinition).unwrap();
+            let actual = child(&cst, definition, CstKind::TypeParameters);
+            prop_assert_eq!(actual.is_some(), parameters.is_some());
+            if let (Some(id), Some(names)) = (actual, parameters) { prop_assert_eq!(parameter_names(&cst, id), names); }
+            let body_id = child(&cst, definition, CstKind::Type).unwrap();
+            let expected_body = format!(" {body}");
+            prop_assert_eq!(cst.source().slice(body_id), Some(expected_body.as_str()));
+        }
+
+        #[test]
+        fn arbitrary_utf8_definitions_are_lossless(chars in prop::collection::vec(any::<char>(), 0..128)) {
+            parse(&chars.into_iter().collect::<String>());
+        }
+
+        #[test]
+        fn malformed_header_fragments_recover_without_losing_text(parts in prop::collection::vec(
+            prop::sample::select(vec!["type", "N", "<", ">", ",", "=", "::", "(", ")", "[", "]", "{", "}", "/*é*/", "\n", "@", "\"T,>\""]), 0..80)) {
+            parse(&format!("type Name< {} = Body<T>", parts.join(" ")));
+        }
+    }
+}

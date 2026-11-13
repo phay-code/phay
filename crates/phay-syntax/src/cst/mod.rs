@@ -3,9 +3,9 @@
 //! A [`Cst`] preserves tokens under one root, with delimiter groups and optional
 //! grammar nodes.
 //! Tokens are its leaves, including whitespace, comments, and invalid input.
-//! Build one with [`crate::group`] for delimiters or [`crate::parse_type`] for type
-//! grammar structure, then use [`Cst::node`] and [`CstNode::children`] to inspect
-//! its structure. [`Cst::source`] provides
+//! Build one with [`crate::group`] for delimiters, [`crate::parse_type`] for a type,
+//! or [`crate::parse_type_definition`] for a declaration. Use [`Cst::node`] and
+//! [`CstNode::children`] to inspect its structure. [`Cst::source`] provides
 //! original text and source locations for token and node IDs.
 //!
 //! [`Cst::leaves`] walks token IDs in a whole tree or subtree without recursive
@@ -31,8 +31,9 @@ pub use tree::RenderedTree;
 /// The structural kind of a CST node.
 ///
 /// [`crate::group`] produces only roots and fixed delimiter groups.
-/// [`crate::parse_type`] also identifies type grammar and skipped error regions.
-/// Type definitions and expression grammar are not represented.
+/// [`crate::parse_type`] also identifies type grammar and skipped error regions;
+/// [`crate::parse_type_definition`] adds declarations and their parameter lists.
+/// Expression grammar is not represented.
 /// Kinds do not guarantee valid grammar: recovery can leave required items or
 /// punctuation missing. Inspect children and diagnostics rather than assuming
 /// every grammar node has a complete, valid shape.
@@ -42,6 +43,10 @@ pub enum CstKind {
     Root,
     /// A delimiter group, possibly missing its closing token.
     Group(Delimiter),
+    /// A `type` declaration with a name, optional parameters, and a type body.
+    TypeDefinition,
+    /// Identifier-only parameter declarations; an empty list is valid.
+    TypeParameters,
     /// A type expression, currently containing one type reference.
     Type,
     /// A flat, source-ordered sequence of qualified type segments.
@@ -67,24 +72,24 @@ pub enum CstKind {
 /// zero-width span.
 ///
 /// Grammar node spans cover their consumed children, including attached trivia;
-/// missing syntax contributes no empty placeholder nodes. Generic argument lists
-/// start at their real `<` token and expose any real closing `>` through the
-/// delimiter accessors, even when their contents required recovery.
+/// missing syntax contributes no empty placeholder nodes. Generic argument and
+/// type parameter lists start at their real `<` and expose any real `>` through
+/// the delimiter accessors, even when their contents required recovery.
 ///
 /// Node data is read-only. Its debug output contains child IDs rather than
 /// recursively expanded descendants or source spans.
 #[derive(Debug)]
 pub struct CstNode {
-    /// Structural or grammar kind. A fixed group or generic argument list always
+    /// Structural or grammar kind. A fixed group or angle-bracketed list always
     /// starts with its real opening token, with preceding trivia outside it.
     kind: CstKind,
     /// Valid token/node IDs, in source order. Each child belongs to one parent;
     /// the root reaches every node and every source token exactly once. Child
     /// spans cover the node contiguously; only an empty root has no children.
     children: Vec<CstId>,
-    /// `None` except for a completed group or generic argument list. If present,
-    /// this is also the last child and identifies the matching closing token,
-    /// not another leaf.
+    /// `None` except for a group or angle-bracketed list with a real closer. If
+    /// present, this is also the last child and identifies the matching closing
+    /// token, not another leaf.
     closing: Option<CstId>,
 }
 
@@ -100,16 +105,18 @@ impl CstNode {
         &self.children
     }
 
-    /// Returns the real opener for a fixed group or generic argument list.
+    /// Returns the real opener for a fixed group, argument list, or parameter list.
     /// Other node kinds return `None`.
     pub fn opening_delimiter(&self) -> Option<CstId> {
         match self.kind {
-            CstKind::Group(_) | CstKind::GenericArguments => self.children.first().copied(),
+            CstKind::Group(_) | CstKind::GenericArguments | CstKind::TypeParameters => {
+                self.children.first().copied()
+            }
             _ => None,
         }
     }
 
-    /// Returns a fixed group's or generic argument list's real closing token.
+    /// Returns a fixed group's, argument list's, or parameter list's real closer.
     /// Incomplete groups/lists and other node kinds return `None`.
     /// Inspect [`Self::kind`] to distinguish those cases.
     ///
@@ -131,8 +138,9 @@ impl CstNode {
 /// reparses. Foreign IDs with valid indices are not detected. Spans and original
 /// text remain accessible through [`Self::source`].
 ///
-/// Construct with [`crate::group`] or [`crate::parse_type`] and walk tokens with
-/// [`Self::leaves`]. Grouping, traversal, and destruction do not recurse through
+/// Construct with [`crate::group`], [`crate::parse_type`], or
+/// [`crate::parse_type_definition`] and walk tokens with [`Self::leaves`].
+/// Grouping, traversal, and destruction do not recurse through
 /// nesting; type recognition uses bounded recursive descent. Debug output
 /// summarizes the root ID and counts without dumping source text or expanding
 /// the tree. Use [`Self::tree`] for an expanded, indented view with token text.
@@ -223,7 +231,7 @@ impl Cst {
     /// one line, with two spaces per nesting level. Tokens show their variant
     /// name and quoted original spelling, escaping quotes, backslashes, and
     /// control characters. Trivia and invalid input are included; incomplete
-    /// groups and argument lists are marked `(missing closer)` without adding
+    /// groups and angle-bracketed lists are marked `(missing closer)` without adding
     /// synthetic tokens.
     /// There is no trailing newline. IDs, spans, and diagnostics are not printed.
     ///
@@ -273,7 +281,7 @@ impl Cst {
         let first = self.source.span(children[0]).unwrap();
         let last_id = *children.last().unwrap();
         let last = self.source.span(last_id).unwrap();
-        let closing = (kind == CstKind::GenericArguments
+        let closing = (matches!(kind, CstKind::GenericArguments | CstKind::TypeParameters)
             && self.token(last_id) == Some(&Token::GreaterThan))
         .then_some(last_id);
         debug_assert_eq!(
@@ -298,7 +306,7 @@ impl Cst {
     /// Replaces only root edges after all grammar events are materialized. The
     /// root ID and span stay valid; every original child must occur exactly once
     /// beneath these new edges. Transient duplicate edges must not escape parsing.
-    pub(crate) fn finish_type_parse(&mut self, children: Vec<CstId>, diagnostics: Vec<Diagnostic>) {
+    pub(crate) fn finish_parse(&mut self, children: Vec<CstId>, diagnostics: Vec<Diagnostic>) {
         let root = self.root.index() - self.tokens.len();
         self.nodes[root].children = children;
         self.diagnostics = merge_diagnostics(std::mem::take(&mut self.diagnostics), diagnostics);

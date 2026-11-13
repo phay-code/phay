@@ -1,15 +1,16 @@
 # phay-syntax
 
-The phay language's tokenizer, delimiter grouper, and type-reference parser.
+The phay language's tokenizer, delimiter grouper, and type/definition parsers.
 Grouping and type parsing build lossless concrete syntax trees (CSTs), including
-malformed input. Type definitions and the remaining language grammar are not
+malformed input. Expression grammar, other type forms, and whole programs are not
 implemented.
 
 ## Module map
 
 The token, source, diagnostic, and CST modules are public. `Cst` and `group` are
-re-exported at the crate root, alongside `lex`, `Lexed`, `parse_type`, and
-`MAX_TYPE_NESTING` from the private lexer and parser modules.
+re-exported at the crate root, alongside `lex`, `Lexed`, `parse_type`,
+`parse_type_definition`, and `MAX_TYPE_NESTING` from the private lexer and parser
+modules.
 
 | Module | Responsibility |
 | --- | --- |
@@ -21,8 +22,10 @@ re-exported at the crate root, alongside `lex`, `Lexed`, `parse_type`, and
 | `src/cst/tree.rs` | Borrowed, streaming tree rendering with escaped token text and missing-closer annotations. |
 | `src/diagnostic.rs` | Lexical/grouping/grammar diagnostic data, short messages, and stable merging. |
 | `src/lexer.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
-| `src/parser/mod.rs` | Public complete-type entry point, private cursor/list helpers, and end-to-end verification. |
+| `src/parser/mod.rs` | Public single-construct entry points, private cursor/list helpers, and shared end-to-end verification. |
 | `src/parser/types.rs` | Mutually recursive type-reference rules, local recovery, nesting guard, and boundary events. |
+| `src/parser/definitions.rs` | Definition headers, possibly empty identifier parameter lists, and declaration recovery. |
+| `src/parser/grammar.rs` | Shared grammar events, recovery state, and iterative synchronization helpers. |
 | `src/parser/build.rs` | Iterative grammar-node construction from balanced events. |
 
 ## Maintenance boundaries
@@ -49,8 +52,9 @@ re-exported at the crate root, alongside `lex`, `Lexed`, `parse_type`, and
   items, and their closers are not visible as tokens in the enclosing scope.
 - Preserve raw consumed and remaining child ranges when skipping trivia for
   recognition. Cursor helpers must not mutate tokens, spans, or CST diagnostics.
-- List-item callbacks must advance on success. Reject empty lists and trailing
-  separators; propagate failures without implicit rollback or synchronization.
+- List-item callbacks must advance on success. The nonempty list helper rejects
+  empty lists and trailing separators; propagate its failures without implicit
+  rollback or synchronization. Parameter declarations have a separate empty-list rule.
 - Keep parse errors focused on one expected token, item, or end of input,
   highlighting a group opener or a zero-width boundary as appropriate. Grammar
   entry points own reporting; grammar rules recover within their own boundaries. Do not repeat an
@@ -58,10 +62,15 @@ re-exported at the crate root, alongside `lex`, `Lexed`, `parse_type`, and
 - Keep type-reference segments flat and use a separate parser for each grammar
   rule. Only generic arguments recurse back into type parsing; leave name
   resolution and generic arity checks to later compiler stages.
+- Keep parameter declarations distinct from type arguments. Parameters accept
+  single identifiers only, with an optional empty list; trailing commas remain
+  errors. Do not resolve parameter references or reject duplicates in syntax.
+- Preserve a visible `=` or following `type` while recovering definition headers,
+  even inside unbalanced skipped angle text. Keep fixed groups atomic.
 - Grammar events use raw cursor positions, not source IDs or token indices.
   All emitted output must be balanced and position-ordered, including recovery.
   Preserve punctuation and trivia through original child ranges. Emit only
-  nonempty nodes, and leave trivia before `<` outside the argument-list node.
+  nonempty nodes, and leave trivia before `<` outside argument/parameter-list nodes.
 - Keep recovery synchronization local to path/list punctuation and identifiers.
   Skip nested angle lists iteratively and fixed groups atomically; preserve
   skipped ranges as error nodes. Strict list helpers themselves do not recover.

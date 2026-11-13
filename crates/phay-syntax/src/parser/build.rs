@@ -4,7 +4,7 @@
 //! events is moved into exactly one parent, so punctuation, trivia, and existing
 //! delimiter subtrees remain reachable once. The original root ID is retained.
 
-use super::types::{Event, GrammarKind};
+use super::grammar::{Event, GrammarKind};
 use crate::cst::{Cst, CstKind};
 use crate::diagnostic::Diagnostic;
 use crate::source::CstId;
@@ -39,6 +39,8 @@ pub(super) fn apply(cst: &mut Cst, events: &[Event], diagnostics: Vec<Diagnostic
         match *event {
             Event::Start { kind, .. } => {
                 let kind = match kind {
+                    GrammarKind::TypeDefinition => CstKind::TypeDefinition,
+                    GrammarKind::TypeParameters => CstKind::TypeParameters,
                     GrammarKind::Type => CstKind::Type,
                     GrammarKind::TypeRef => CstKind::TypeRef,
                     GrammarKind::TypeSegment => CstKind::TypeSegment,
@@ -65,5 +67,5 @@ pub(super) fn apply(cst: &mut Cst, events: &[Event], diagnostics: Vec<Diagnostic
     }
     assert!(frames.is_empty(), "grammar output must be balanced");
     root.extend_from_slice(&input[position..]);
-    cst.finish_type_parse(root, diagnostics);
+    cst.finish_parse(root, diagnostics);
 }

@@ -58,8 +58,10 @@ impl fmt::Display for RenderedTree<'_> {
             }
             if let Some(node) = self.cst.node(id) {
                 write!(f, "{:?}", node.kind())?;
-                if matches!(node.kind(), CstKind::Group(_) | CstKind::GenericArguments)
-                    && node.closing_delimiter().is_none()
+                if matches!(
+                    node.kind(),
+                    CstKind::Group(_) | CstKind::GenericArguments | CstKind::TypeParameters
+                ) && node.closing_delimiter().is_none()
                 {
                     f.write_str(" (missing closer)")?;
                 }

@@ -26,9 +26,9 @@ Spans are stored separately from tokens and tree nodes.
 
 No stage resolves names, checks types, or performs semantic validation.
 The crate is independent of `phay-typing`; a later compiler crate will consume
-both libraries. `parse_type` groups lexical output and then recognizes one type
-reference, adding grammar nodes and recovering locally. Type definitions and the
-remaining type and expression grammar are not implemented.
+both libraries. `parse_type` and `parse_type_definition` group lexical output and
+recognize one type or definition, adding grammar nodes and recovering locally.
+Other type forms, expression grammar, and whole programs are not implemented.
 
 Tokenization, grouping, and grammar parsing are hand-written and specific to
 phay, rather than provided by a configurable parsing library.
@@ -148,10 +148,11 @@ expanding descendants or spans.
 The root covers all source text, including trivia and empty input. A group's
 opening delimiter is its first child. A present closing delimiter is its last
 child and is also referenced by completion metadata, not duplicated as a second
-leaf. An absent
-closer is represented by `None` and contributes no synthetic token or text.
-Generic argument lists use the same real-delimiter accessors; their `<` is the
-first child, with any preceding trivia attached to the type segment instead.
+leaf. An absent closer is represented by `None` and contributes no synthetic
+token or text.
+Generic argument and type parameter lists use the same real-delimiter accessors;
+their `<` is the first child, with preceding trivia attached to the segment or
+definition instead.
 Other grammar nodes expose their structure through source-ordered children.
 
 Token IDs precede node IDs, so lookups can distinguish them by index range.
@@ -217,8 +218,8 @@ subtree, or single token. It separates expanded inspection output from the compa
 `Debug` implementations: callers explicitly choose when to expose source text.
 Node kinds and token labels show structure, while quoted source slices preserve
 spellings and escape control characters. Incomplete groups carry a missing-closer
-annotation, not a synthetic token. This also applies to incomplete generic lists
-in a type-parsed CST.
+annotation, not a synthetic token. This also applies to incomplete generic
+argument and type parameter lists in a grammar-parsed CST.
 
 The renderer in `cst/tree.rs` streams directly to the formatter with a stack of
 borrowed child iterators. It neither clones tokens nor allocates syntax IDs or an
@@ -251,7 +252,7 @@ The helpers return errors without rollback, recovery, or changes to the CST's
 lexical/grouping diagnostics. The grammar rules supply reporting and recovery
 policies around these strict helpers.
 
-## Type-reference grammar
+## Type and definition grammar
 
 `parse_type(lexed)` groups input and recognizes these rules:
 
@@ -267,17 +268,35 @@ segment can supply its own generic arguments. Argument lists must be nonempty
 and cannot end with a comma. This grammar recognizes spelling and structure only;
 it does not resolve names or decide how many arguments a named type accepts.
 
-Each rule has a separate recursive-descent function in `parser/types.rs`. The
+`parse_type_definition(lexed)` recognizes one declaration using the same `Type`
+rule for its body:
+
+```text
+TypeDefinition = "type" Identifier [ TypeParameters ] "=" Type
+TypeParameters = "<" [ Identifier { "," Identifier } ] ">"
+```
+
+For example, `type Pair<A, B> = Tuple<A, B>` declares two parameter names;
+`type Unit<> = Core::Unit` declares none. An absent list and an explicitly empty
+list are both valid and remain distinct in the CST. Parameters contain single
+identifiers, not qualified names or nested types, and trailing commas are errors.
+Parameter declarations have their own `TypeParameters` node kind, distinct from
+the body's `GenericArguments`. Their binding and semantic "forall" interpretation,
+duplicate-name checks, and resolution of body references belong to later compiler
+stages. Syntax parsing preserves declarations without performing those checks.
+
+Type rules have separate recursive-descent functions in `parser/types.rs`;
+definition and parameter rules live in `parser/definitions.rs`. The
 type-reference parser loops over path segments rather than building a binary
 tree for `::`. Generic arguments call back into the type parser, so nested lists
 consume their own closing brackets. Parsers consume one prefix within a cursor's
-scope; the public entry point diagnoses extra significant input after the type
+scope; each public entry point diagnoses extra significant input after its construct
 and retains it in an error node. Seeing `::` or `<` commits to completing that
 construct, rather than accepting the prefix before it when the remaining
 construct is malformed.
 
-The parsers record start and finish events at raw cursor positions. These events
-describe nested grammar ranges without allocating source IDs or changing the
+Shared support in `parser/grammar.rs` records start and finish events at raw
+cursor positions. These events describe nested grammar ranges without allocating source IDs or changing the
 delimiter tree. Ranges refer to the original children, so punctuation and trivia
 remain available for CST construction. A flat event vector also avoids recursive
 ownership of parser output. After the cursor drops, `parser/build.rs` consumes
@@ -290,8 +309,9 @@ root, unlike the grouping pass's child-before-parent allocation order.
 
 Events remain balanced and position-ordered even during recovery. Leading trivia
 enters the range of the construct that consumes it, and trailing trivia stays
-with the cursor unless subsequent punctuation or recovery consumes it. Argument-list
-events begin at `<`, so the real opener is their first child. Empty placeholder
+with the cursor unless subsequent punctuation or recovery consumes it. Argument-
+and parameter-list events begin at `<`, so the real opener is their first child.
+Empty placeholder
 nodes are never emitted; a missing segment, argument, or closer is represented
 by a diagnostic, not synthesized syntax.
 
@@ -306,6 +326,14 @@ commas cannot become outer synchronization points. Skipped ranges become `Error`
 nodes. Initial recognition errors change no events, while committed constructs
 complete their events after local recovery. The root suppresses an extra
 end-of-input error at a token already explained by a missing path segment.
+
+Definition headers preserve a visible `=` or following `type`, even inside
+unbalanced skipped angle text. This lets an incomplete parameter list finish
+without discarding the body or treating a second declaration as more parameters.
+Fixed groups remain atomic. Header recovery avoids repeated expectations at one
+boundary; missing fields still produce no empty placeholder nodes. Parameter
+recognition loops over identifiers and never invokes the type parser; only the
+body does, so parameter declarations do not consume the generic nesting budget.
 
 Generic argument recognition uses the call stack, bounded by `MAX_TYPE_NESTING`
 (64 simultaneously active lists). A rejected list is preserved and skipped
