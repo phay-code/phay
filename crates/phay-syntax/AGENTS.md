@@ -23,7 +23,7 @@ modules.
 | `src/diagnostic.rs` | Lexical/grouping/grammar diagnostic data, short messages, and stable merging. |
 | `src/lexer.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
 | `src/parser/mod.rs` | Public single-construct entry points, private cursor/list helpers, and shared end-to-end verification. |
-| `src/parser/types.rs` | Union/reference/parenthesis rules, permissive definition operands, and local recovery. |
+| `src/parser/types.rs` | Union/reference/tuple rules, permissive definition operands, and local recovery. |
 | `src/parser/definitions.rs` | Definition headers, possibly empty identifier parameter lists, and declaration recovery. |
 | `src/parser/grammar.rs` | Shared grammar events, recovery state, and iterative synchronization helpers. |
 | `src/parser/build.rs` | Iterative grammar-node construction from balanced events. |
@@ -60,9 +60,14 @@ modules.
   entry points own reporting; grammar rules recover within their own boundaries. Do not repeat an
   end-of-input error at a token already explained by a missing path segment.
 - Keep type-reference segments and union operands flat, with separate parsers for
-  grammar rules. Generic arguments, parentheses, and definition bodies recurse
-  back into type parsing; leave name
-  resolution and generic arity checks to later compiler stages.
+  grammar rules. Generic arguments, tuple interiors, and definition bodies recurse
+  back into type parsing; leave name resolution and generic arity checks to later
+  compiler stages.
+- Parse every recognized parenthesis type group as a tuple, including singletons.
+  Keep one original group child under each `Tuple` node, with full type elements
+  inside the group. Empty tuples and trailing commas are errors. Do not normalize
+  singleton tuples away in the lossless CST. The standalone definition entry
+  accepts only singleton wrappers around one definition, not multi-element tuples.
 - Keep parameter declarations distinct from type arguments. Parameters accept
   single identifiers only, with an optional empty list; trailing commas remain
   errors. Do not resolve parameter references or reject duplicates in syntax.
@@ -82,8 +87,8 @@ modules.
   starts. Explicitly enter parenthesis groups for recognized types or definitions;
   skip other fixed groups atomically. Skip malformed angle lists iteratively; preserve
   skipped ranges as error nodes. Strict list helpers themselves do not recover.
-- Check `MAX_TYPE_NESTING` before entering an argument list, parenthesis interior,
-  or definition body. All share one budget; restore it for following arguments.
+- Check `MAX_TYPE_NESTING` before entering an argument list, tuple interior,
+  or definition body. All share one budget; restore it for following elements.
   Skip rejected lists/bodies iteratively and rejected groups atomically.
 - Materialize events only after immutable cursors drop. Retain the existing root
   ID/span, replace its edges, and keep every old and new arena entry reachable

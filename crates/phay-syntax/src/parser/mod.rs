@@ -28,18 +28,21 @@ mod types;
 ///
 /// Deeper input is preserved in an error node and skipped iteratively, rather
 /// than descending further on the call stack. Generic argument lists,
-/// parenthesis interiors, and definition bodies share this budget. Flat unions,
+/// tuple interiors, and definition bodies share this budget. Flat unions,
 /// paths, and parameter declarations do not consume it.
 pub const MAX_TYPE_NESTING: usize = 64;
 
-/// Parses one complete type, including references, unions, declarations, and parentheses.
+/// Parses one complete type, including references, unions, declarations, and tuples.
 ///
 /// Consumes lexical output, groups fixed delimiters, and always returns a lossless
 /// CST. Original tokens, IDs, text, and lexical diagnostics are retained. Grammar
-/// nodes describe flat unions, `::` paths, definitions, and generic arguments.
-/// Argument lists are nonempty and reject trailing commas. Parentheses may wrap
-/// any type. Definitions, including bodyless `type Name`, are accepted in every
-/// type position; context restrictions, enum scoping, name resolution, and other
+/// nodes describe flat unions, `::` paths, definitions, tuples, and generic arguments.
+/// Tuple and argument lists are nonempty and reject trailing commas. A tuple is
+/// a parenthesized list of full types: `(Foo, type Bar<A>, Baz | Qux)`. A
+/// one-element tuple `(Foo)` denotes the same type as `Foo`, while retaining its
+/// own [`CstKind::Tuple`] node in the CST. Definitions, including bodyless
+/// `type Name`, are accepted in every type position; context restrictions,
+/// enum scoping, name resolution, and other
 /// semantic validation belong to later compiler stages.
 ///
 /// Errors are available through [`Cst::diagnostics`]. Recovery retains skipped
@@ -71,7 +74,7 @@ pub fn parse_type(lexed: crate::Lexed) -> Cst {
     parse_complete(lexed, types::parse_type, types::starts_type)
 }
 
-/// Parses one definition, optionally parenthesized, into a lossless CST.
+/// Parses one definition, optionally inside singleton tuples, into a lossless CST.
 ///
 /// Syntax is `type Name [<Parameters>] [= Type]`. The parameter list may be absent,
 /// empty, or contain comma-separated identifier names. Parameters are declarations,
@@ -92,7 +95,9 @@ pub fn parse_type(lexed: crate::Lexed) -> Cst {
 /// source is retained under [`CstKind::Error`]; recovery stops parameter lists at
 /// `=` so a missing `>` does not discard the body. Additional significant input,
 /// including a second definition, is an error. A bare union of definitions is a
-/// type expression, not one definition; use [`parse_type`] for that input.
+/// type expression, not one definition; use [`parse_type`] for that input or for
+/// multi-element tuples. Singleton wrappers use [`CstKind::Tuple`] just as in
+/// [`parse_type`], but their interiors must contain one definition.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_type_definition};
@@ -486,9 +491,18 @@ mod tests {
                         CstKind::TypeRef
                             | CstKind::Union
                             | CstKind::TypeDefinition
-                            | CstKind::Group(crate::token::Delimiter::Parenthesis)
+                            | CstKind::Tuple
                             | CstKind::Error
                     ));
+                }
+                if node.kind() == CstKind::Tuple {
+                    assert_eq!(node.children().len(), 1);
+                    let group = node.children()[0];
+                    assert_eq!(
+                        cst.node(group).unwrap().kind(),
+                        CstKind::Group(crate::token::Delimiter::Parenthesis)
+                    );
+                    assert_eq!(cst.source().span(group), Some(span));
                 }
                 stack.extend(node.children().iter().rev().copied());
             } else {
@@ -589,7 +603,6 @@ mod tests {
                 Expected::Token(&Token::Comma),
                 vec!["B", " C", "D"],
             ),
-            ("A<(B, C), D>", Expected::EndOfInput, vec!["(B, C)", " D"]),
             (
                 "A<B [C, D], E>",
                 Expected::Token(&Token::Comma),

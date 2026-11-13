@@ -77,6 +77,7 @@ pub(super) fn apply(cst: &mut Cst, events: &[Event], diagnostics: Vec<Diagnostic
                     GrammarKind::TypeDefinition => CstKind::TypeDefinition,
                     GrammarKind::TypeParameters => CstKind::TypeParameters,
                     GrammarKind::Type => CstKind::Type,
+                    GrammarKind::Tuple => CstKind::Tuple,
                     GrammarKind::Union => CstKind::Union,
                     GrammarKind::TypeRef => CstKind::TypeRef,
                     GrammarKind::TypeSegment => CstKind::TypeSegment,

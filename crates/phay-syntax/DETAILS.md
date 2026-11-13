@@ -27,7 +27,7 @@ Spans are stored separately from tokens and tree nodes.
 No stage resolves names, checks types, or performs semantic validation.
 The crate is independent of `phay-typing`; a later compiler crate will consume
 both libraries. `parse_type` and `parse_type_definition` group lexical output and
-recognize one type or definition, including unions and parenthesized forms,
+recognize one type or definition, including unions and tuples,
 adding grammar nodes and recovering locally. Other type forms, expression
 grammar, and whole programs are not implemented.
 
@@ -260,7 +260,8 @@ policies around these strict helpers.
 ```text
 Type             = Union
 Union            = TypeAtom { "|" TypeAtom }
-TypeAtom         = TypeRef | TypeDefinition | "(" Type ")"
+TypeAtom         = TypeRef | TypeDefinition | Tuple
+Tuple            = "(" Type { "," Type } ")"
 TypeRef          = TypeSegment { "::" TypeSegment }
 TypeSegment      = Identifier [ GenericArguments ]
 GenericArguments = "<" Type { "," Type } ">"
@@ -270,6 +271,12 @@ For example, `module::Outer<A, B<C>>::Inner<D>` has three path segments, and eac
 segment can supply its own generic arguments. Argument lists must be nonempty
 and cannot end with a comma. This grammar recognizes spelling and structure only;
 it does not resolve names or decide how many arguments a named type accepts.
+
+Tuples contain full types: `(Foo, type Bar<A>, Baz | Qux)` has three elements.
+They must be nonempty and cannot end with a comma. A singleton `(Foo)` denotes
+the same type as `Foo`, so singleton tuples also express grouping. The syntax
+parser retains all tuple nodes, including singletons; semantic normalization
+belongs to later stages.
 
 `parse_type_definition(lexed)` recognizes one `DefinitionInput`, using the same
 `Type` rule for an explicit body:
@@ -302,11 +309,15 @@ definition whose body is `C | D`. Parentheses change the association:
 own cursors, so commas, pipes, or definitions inside them cannot leak into an
 enclosing list or union. The standalone definition entry point permits wrappers
 around one definition, not a general union of definitions.
+Those wrappers are singleton tuples, with the same `Tuple` CST kind used by the
+type parser. Multi-element tuples require the type entry point. A comma ends a
+definition body within a tuple: `(type A = B | C, D)` has two elements, with
+`B | C` as the first element's body.
 
 Type rules have separate recursive-descent functions in `parser/types.rs`;
 definition and parameter rules live in `parser/definitions.rs`. The
 type-reference and union parsers loop over siblings rather than building binary
-trees. Generic arguments, parentheses, and definition bodies call back into the
+trees. Generic arguments, tuple elements, and definition bodies call back into the
 type parser. Lists own their angle delimiters, while parenthesis interiors use
 separate cursor scopes. Parsers consume one prefix within a cursor's
 scope; each public entry point diagnoses extra significant input after its construct
@@ -328,6 +339,14 @@ original opener, parsed interior, remaining trivia, and real closer replace the
 original group's child edges without changing its identity, span, or completion
 metadata. The sink appends grammar nodes and spans together and replaces the
 original root's child edges.
+
+Each recognized tuple adds a `Tuple` wrapper whose sole child is the original
+parenthesis group. Its span matches the group's span, leaving preceding trivia
+outside the tuple. Elements live inside that group alongside commas and trivia.
+Keeping the group under a wrapper preserves its identity and structural kind
+instead of reclassifying or duplicating it; singleton and multi-element tuples
+therefore follow one representation and parsing path.
+
 The root ID and all previously allocated spans stay valid, with no detached arena
 nodes or duplicated token occurrences. Grammar nodes can be allocated after the
 root or enclosing group, unlike grouping's child-before-parent allocation order.
@@ -348,10 +367,12 @@ is represented by a diagnostic, not synthesized syntax.
 Rules report one expected token or item category at a time. Path recovery resumes
 at an identifier or `::`, without consuming an enclosing pipe, comma, or `>`.
 Union recovery leaves list punctuation and parenthesis boundaries for their
-owners. Argument recovery resumes at any type start, comma, or `>`; a missing
+owners. Tuple recovery resumes at a type start or comma, and its group's closer
+is outside the cursor. Stray `>` tokens are skipped rather than treated as tuple
+boundaries. Argument recovery resumes at any type start, comma, or `>`; a missing
 comma can therefore retain the next argument rather than discarding it. Skipped
-fixed groups stay atomic, and skipped angle lists use an iterative depth counter so their internal
-commas cannot become outer synchronization points. Skipped ranges become `Error`
+fixed groups stay atomic, and skipped angle lists use an iterative depth counter
+so their internal commas cannot become outer synchronization points. Skipped ranges become `Error`
 nodes. Initial recognition errors change no events, while committed constructs
 complete their events after local recovery. The root suppresses an extra
 end-of-input error at a token already explained by a missing path segment.
@@ -367,7 +388,7 @@ Header recovery also preserves a pipe, allowing an incomplete declaration in a
 union to finish before the next operand.
 
 Recursive recognition is bounded by `MAX_TYPE_NESTING` (64 active constructs).
-Argument lists, parenthesis interiors, and definition bodies share this budget;
+Argument lists, tuple interiors, and definition bodies share this budget;
 flat unions, paths, and parameter declarations do not consume it. Rejected lists
 and bodies are skipped iteratively, while rejected parenthesis groups stay
 atomic under an error node. The budget is restored for following operands and

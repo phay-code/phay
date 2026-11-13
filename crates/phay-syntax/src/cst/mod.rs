@@ -47,8 +47,13 @@ pub enum CstKind {
     TypeDefinition,
     /// Identifier-only parameter declarations; an empty list is valid.
     TypeParameters,
-    /// A type expression: a reference, union, definition, or parenthesis group.
+    /// A type expression: a reference, union, definition, or tuple.
     Type,
+    /// A tuple whose sole child is its original parenthesis group. Parsed
+    /// elements are children of that group, interleaved with commas and trivia.
+    /// A singleton tuple preserves grouping syntax; it denotes its element's type.
+    /// Delimiter accessors belong to the child group, not this wrapper.
+    Tuple,
     /// A flat sequence of union operands and `|` tokens; recovery may omit operands.
     Union,
     /// A flat, source-ordered sequence of qualified type segments.

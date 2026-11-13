@@ -5,13 +5,13 @@
 //! atomic. No binding or name checks occur.
 
 use super::grammar::{
-    Event, GrammarKind, Recovery, at_parentheses, can_descend, parse_node, parse_parenthesized,
+    Event, GrammarKind, Recovery, at_parentheses, can_descend, parse_node, parse_tuple_group,
     record_error, skip_to, skip_until_boundary,
 };
 use super::{Cursor, Expected, ParseError, types};
 use crate::token::Token;
 
-/// Recognizes one definition, including parenthesized wrappers. Initial failure is
+/// Recognizes one definition, including singleton tuple wrappers. Initial failure is
 /// non-consuming; once committed, all emitted events finish even with missing
 /// header fields or explicit body syntax. Without `=`, the declaration is
 /// bodyless and leaves following union/list punctuation to its owner. With `=`,
@@ -22,7 +22,7 @@ pub(super) fn parse_definition(
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
     if at_parentheses(cursor) {
-        return parse_parenthesized(
+        return parse_tuple_group(
             cursor,
             events,
             recovery,
@@ -107,7 +107,7 @@ pub(super) fn parse_definition(
     )
 }
 
-/// Parentheses may wrap a standalone definition as well as a definition operand.
+/// Singleton tuples may wrap a standalone definition as well as a definition operand.
 pub(super) fn starts_definition(cursor: &Cursor<'_>) -> bool {
     cursor.at(&Token::Type) || at_parentheses(cursor)
 }

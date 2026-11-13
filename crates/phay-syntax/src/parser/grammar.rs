@@ -16,8 +16,10 @@ pub(super) enum GrammarKind {
     TypeDefinition,
     /// Identifier-only parameter declarations; an empty list is valid.
     TypeParameters,
-    /// A type expression containing a reference, union, definition, or parentheses.
+    /// A type expression containing a reference, union, definition, or tuple.
     Type,
+    /// A tuple around one original parenthesis group, including singleton tuples.
+    Tuple,
     /// Two or more union operands, retained as a flat sequence with real pipes.
     Union,
     /// A nonempty flat sequence of qualified segments.
@@ -36,7 +38,7 @@ pub(super) enum GrammarKind {
 pub(super) struct Recovery {
     /// Emission-ordered errors, with innermost-first missing closers at shared EOF.
     pub(super) diagnostics: Vec<Diagnostic>,
-    /// Active argument lists, parenthesis interiors, and definition bodies.
+    /// Active argument lists, tuple interiors, and definition bodies.
     pub(super) depth: usize,
 }
 
@@ -90,7 +92,7 @@ pub(super) fn at_parentheses(cursor: &Cursor<'_>) -> bool {
     })
 }
 
-/// Checks the shared recursion budget before entering a list, parenthesis
+/// Checks the shared recursion budget before entering a list, tuple
 /// interior, or definition body. The caller owns increment/decrement and the
 /// iterative skip policy when this returns false.
 pub(super) fn can_descend(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool {
@@ -106,10 +108,13 @@ pub(super) fn can_descend(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool 
     false
 }
 
-/// Parses one complete construct inside a real parenthesis group. Scope events
-/// retain the original group's identity and delimiters while its interior gains
-/// grammar nodes. Beyond the recursion limit the whole group stays under Error.
-pub(super) fn parse_parenthesized(
+/// Wraps a real parenthesis group in a tuple node and parses its interior.
+/// Requires `at_parentheses(cursor)`; the wrapper starts at the group's opener,
+/// leaving preceding trivia with its parent.
+/// The callback recognizes either the element list or one standalone definition.
+/// Scope events retain group identity and delimiters. Beyond the recursion limit
+/// the whole group stays under Error, with no tuple node or recursive descent.
+pub(super) fn parse_tuple_group(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
@@ -124,6 +129,10 @@ pub(super) fn parse_parenthesized(
         record_error(cursor, events, start);
         return Ok(());
     }
+    events.push(Event::Start {
+        kind: GrammarKind::Tuple,
+        position,
+    });
     cursor.bump();
     events.push(Event::GroupStart { position });
     let mut inner = Cursor::new(cursor.cst, id).unwrap();
@@ -131,6 +140,9 @@ pub(super) fn parse_parenthesized(
     parse_scope(&mut inner, events, recovery, parse, starts);
     recovery.depth -= 1;
     events.push(Event::GroupEnd);
+    events.push(Event::Finish {
+        position: cursor.position(),
+    });
     Ok(())
 }
 

@@ -1,7 +1,7 @@
-//! Recursive-descent recognition of unions, references, definitions, and parentheses.
+//! Recursive-descent recognition of unions, references, definitions, and tuples.
 //!
 //! Each grammar rule has its own parser. Type references keep path segments as
-//! siblings, as do union operands. Generic arguments, parentheses, and definition
+//! siblings, as do union operands. Generic arguments, tuple interiors, and definition
 //! bodies recurse under one shared depth limit. Parsers consume a prefix of one
 //! scope, leaving enclosing punctuation to callers.
 //!
@@ -11,7 +11,7 @@
 //! skipped ranges as error nodes and leaving enclosing punctuation to its owner.
 
 use super::grammar::{
-    Event, GrammarKind, Recovery, at_parentheses, can_descend, parse_node, parse_parenthesized,
+    Event, GrammarKind, Recovery, at_parentheses, can_descend, parse_node, parse_tuple_group,
     record_error, skip_to, skip_unexpected,
 };
 use super::{Cursor, Expected, ParseError, definitions};
@@ -100,7 +100,7 @@ fn parse_atom(
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
     if at_parentheses(cursor) {
-        parse_parenthesized(cursor, events, recovery, parse_type, starts_type)
+        parse_tuple(cursor, events, recovery)
     } else if cursor.at(&Token::Type) {
         definitions::parse_definition(cursor, events, recovery)
     } else if matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
@@ -108,6 +108,71 @@ fn parse_atom(
     } else {
         Err(cursor.error(Expected::Item("type")))
     }
+}
+
+/// Parses a nonempty tuple, including the singleton form used for association.
+/// The original parenthesis group owns both real delimiters; its interior cursor
+/// cannot consume punctuation from an enclosing tuple or argument list.
+fn parse_tuple(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+) -> Result<(), ParseError> {
+    parse_tuple_group(cursor, events, recovery, parse_tuple_elements, starts_type)
+}
+
+/// Recognizes comma-separated full types within one tuple scope. Missing items
+/// and separators recover locally; empty lists and trailing commas are errors.
+/// Each iteration consumes input, changes the expected slot, or ends at the
+/// group's boundary. Skipped nested angle text cannot supply tuple separators.
+fn parse_tuple_elements(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+) -> Result<(), ParseError> {
+    let mut need_item = true;
+    let mut reported = false;
+    loop {
+        if cursor.peek().is_none() {
+            if need_item && !reported {
+                recovery.report(cursor.error(Expected::Item("type")));
+            }
+            return Ok(());
+        }
+        if need_item {
+            if starts_type(cursor) {
+                parse_type(cursor, events, recovery)?;
+                need_item = false;
+                reported = false;
+            } else {
+                if !reported {
+                    recovery.report(cursor.error(Expected::Item("type")));
+                }
+                if cursor.at(&Token::Comma) {
+                    let start = cursor.position();
+                    cursor.bump();
+                    record_error(cursor, events, start);
+                } else {
+                    skip_to(cursor, events, tuple_boundary, |_| false);
+                }
+                reported = true;
+            }
+        } else if cursor.eat(&Token::Comma).is_some() {
+            need_item = true;
+            reported = false;
+        } else {
+            recovery.report_once(cursor.error(Expected::Token(&Token::Comma)));
+            skip_to(cursor, events, tuple_boundary, |_| false);
+            need_item = starts_type(cursor);
+            reported = true;
+        }
+    }
+}
+
+/// Tuple recovery can resume at a full type or comma, but never at a raw `>`.
+/// Unlike angle-list recovery, it must consume stray angle closers to advance.
+fn tuple_boundary(cursor: &Cursor<'_>) -> bool {
+    starts_type(cursor) || cursor.at(&Token::Comma)
 }
 
 /// Parses one or more flat path segments. Consuming `::` commits to another
@@ -322,6 +387,243 @@ mod tests {
             .collect()
     }
 
+    /// Returns the source-ordered element nodes within a tuple's original group.
+    fn elements(cst: &Cst, tuple: crate::source::CstId) -> Vec<crate::source::CstId> {
+        operands(
+            cst,
+            child(
+                cst,
+                tuple,
+                CstKind::Group(crate::token::Delimiter::Parenthesis),
+            ),
+        )
+    }
+
+    #[test]
+    fn tuples_parse_references_declarations_and_unions_as_full_elements() {
+        let source = " /*lead*/ (Foo, type Bar<A>, Baz | Qux) //tail";
+        let cst = checked(source);
+        assert!(cst.diagnostics().is_empty());
+        let ty = child(&cst, cst.root(), CstKind::Type);
+        let tuple = child(&cst, ty, CstKind::Tuple);
+        assert_eq!(
+            cst.source().slice(tuple),
+            Some("(Foo, type Bar<A>, Baz | Qux)")
+        );
+        let items = elements(&cst, tuple);
+        assert_eq!(
+            items
+                .iter()
+                .map(|id| cst.source().slice(*id).unwrap())
+                .collect::<Vec<_>>(),
+            ["Foo", " type Bar<A>", " Baz | Qux"]
+        );
+        assert!(
+            items
+                .iter()
+                .all(|id| cst.node(*id).unwrap().kind() == CstKind::Type)
+        );
+        child(&cst, items[0], CstKind::TypeRef);
+        let definition = child(&cst, items[1], CstKind::TypeDefinition);
+        child(&cst, definition, CstKind::TypeParameters);
+        child(&cst, items[2], CstKind::Union);
+        assert!(
+            cst.tree(tuple)
+                .unwrap()
+                .to_string()
+                .starts_with("Tuple\n  Group(Parenthesis)\n")
+        );
+
+        for source in ["(Foo)", "((Foo))", "(type Bar<A>)", "(A | B)"] {
+            let cst = checked(source);
+            assert!(cst.diagnostics().is_empty());
+            let ty = child(&cst, cst.root(), CstKind::Type);
+            let tuple = child(&cst, ty, CstKind::Tuple);
+            assert_eq!(elements(&cst, tuple).len(), 1);
+        }
+        let cst = assert_parse_with("((type Bar<A> = (B, C)))", parse_type_definition);
+        assert!(cst.diagnostics().is_empty());
+        let tuple = child(&cst, cst.root(), CstKind::Tuple);
+        assert_eq!(elements(&cst, tuple).len(), 1);
+        // The standalone entry still accepts only one definition, not a tuple
+        // of multiple definitions or a tuple whose element is a plain reference.
+        for source in ["(type A, type B)", "(A)"] {
+            assert!(
+                !assert_parse_with(source, parse_type_definition)
+                    .diagnostics()
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn tuple_commas_end_definition_bodies_without_flattening_nested_associations() {
+        for (source, expected) in [
+            (
+                "(type A = B | C, D)",
+                Shape::Tuple(vec![
+                    Shape::Declaration(Some(Box::new(Shape::Union(vec![
+                        Shape::Ref(vec![]),
+                        Shape::Ref(vec![]),
+                    ])))),
+                    Shape::Ref(vec![]),
+                ]),
+            ),
+            (
+                "(A | type B = C, (D, E))",
+                Shape::Tuple(vec![
+                    Shape::Union(vec![
+                        Shape::Ref(vec![]),
+                        Shape::Declaration(Some(Box::new(Shape::Ref(vec![])))),
+                    ]),
+                    Shape::Tuple(vec![Shape::Ref(vec![]), Shape::Ref(vec![])]),
+                ]),
+            ),
+            (
+                "(A, B) | (C, D)",
+                Shape::Union(vec![
+                    Shape::Tuple(vec![Shape::Ref(vec![]), Shape::Ref(vec![])]),
+                    Shape::Tuple(vec![Shape::Ref(vec![]), Shape::Ref(vec![])]),
+                ]),
+            ),
+            (
+                "Box<(A, type B = (C, D)), E>",
+                Shape::Ref(vec![
+                    Shape::Tuple(vec![
+                        Shape::Ref(vec![]),
+                        Shape::Declaration(Some(Box::new(Shape::Tuple(vec![
+                            Shape::Ref(vec![]),
+                            Shape::Ref(vec![]),
+                        ])))),
+                    ]),
+                    Shape::Ref(vec![]),
+                ]),
+            ),
+        ] {
+            let cst = checked(source);
+            assert!(cst.diagnostics().is_empty(), "{source:?}");
+            assert_eq!(
+                lowered(&cst, child(&cst, cst.root(), CstKind::Type)),
+                expected,
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tuple_recovery_retains_later_elements_and_keeps_nested_commas_local() {
+        for (source, expected, names) in [
+            ("()", Expected::Item("type"), vec![]),
+            ("(A,)", Expected::Item("type"), vec!["A"]),
+            ("(A, B,)", Expected::Item("type"), vec!["A", " B"]),
+            ("(,A)", Expected::Item("type"), vec!["A"]),
+            ("(A,,B)", Expected::Item("type"), vec!["A", "B"]),
+            (
+                "(A B, C)",
+                Expected::Token(&Token::Comma),
+                vec!["A", " B", " C"],
+            ),
+            (
+                "(A (B, C), D)",
+                Expected::Token(&Token::Comma),
+                vec!["A", " (B, C)", " D"],
+            ),
+            ("(A, [B, C], D)", Expected::Item("type"), vec!["A", " D"]),
+            ("(A, = <B, C>, D)", Expected::Item("type"), vec!["A", " D"]),
+            ("(A, >, D)", Expected::Item("type"), vec!["A", " D"]),
+            ("(A |, B)", Expected::Item("type"), vec!["A |", " B"]),
+            (
+                "(type = A, B)",
+                Expected::Item("identifier"),
+                vec!["type = A", " B"],
+            ),
+        ] {
+            let cst = checked(source);
+            assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
+            assert_eq!(
+                cst.diagnostics()[0].kind,
+                crate::diagnostic::DiagnosticKind::ExpectedSyntax { expected }
+            );
+            let ty = child(&cst, cst.root(), CstKind::Type);
+            let tuple = child(&cst, ty, CstKind::Tuple);
+            let items: Vec<_> = elements(&cst, tuple)
+                .into_iter()
+                .filter(|id| cst.node(*id).unwrap().kind() == CstKind::Type)
+                .map(|id| cst.source().slice(id).unwrap())
+                .collect();
+            assert_eq!(items, names, "{source:?}");
+        }
+        for source in [
+            "(A, (B, C], D)",
+            "(A, /*🦀*/",
+            "(A, @, B)",
+            "Box<(A,, B), C>",
+        ] {
+            assert!(!checked(source).diagnostics().is_empty());
+        }
+    }
+
+    #[test]
+    fn tuple_width_is_iterative_and_depth_budget_is_restored_between_elements() {
+        let source = format!(
+            "({})",
+            (0..4096)
+                .map(|index| format!("type T{index} = A | B"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let cst = checked(&source);
+        assert!(cst.diagnostics().is_empty());
+        let ty = child(&cst, cst.root(), CstKind::Type);
+        let tuple = child(&cst, ty, CstKind::Tuple);
+        assert_eq!(elements(&cst, tuple).len(), 4096);
+
+        for depth in [crate::MAX_TYPE_NESTING, crate::MAX_TYPE_NESTING + 1, 4096] {
+            let source = format!("{}A{}", "(A, ".repeat(depth), ")".repeat(depth));
+            let cst = checked(&source);
+            assert_eq!(
+                cst.diagnostics().len(),
+                usize::from(depth > crate::MAX_TYPE_NESTING)
+            );
+        }
+        let source = format!(
+            "({}A{}, (B, type C = D | E))",
+            "(".repeat(4096),
+            ")".repeat(4096)
+        );
+        let cst = checked(&source);
+        assert_eq!(cst.diagnostics().len(), 1);
+        let ty = child(&cst, cst.root(), CstKind::Type);
+        let tuple = child(&cst, ty, CstKind::Tuple);
+        let items = elements(&cst, tuple);
+        let later = child(&cst, items[1], CstKind::Tuple);
+        assert_eq!(elements(&cst, later).len(), 2);
+    }
+
+    #[test]
+    fn tuple_recognition_consumes_one_group_without_mutating_the_grouped_tree() {
+        let source = " /*é*/ (Foo, type Bar<A>, Baz | Qux), Next";
+        let cst = group(lex(source));
+        let before = cst.tree(cst.root()).unwrap().to_string();
+        let spans = cst.source().span_count();
+        let mut cursor = Cursor::new(&cst, cst.root()).unwrap();
+        let mut events = Vec::new();
+        let mut recovery = Recovery::default();
+        super::parse_type(&mut cursor, &mut events, &mut recovery).unwrap();
+        assert!(recovery.diagnostics.is_empty());
+        assert_eq!(recovery.depth, 0);
+        assert!(cursor.at(&Token::Comma));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::Start {
+                kind: GrammarKind::Tuple,
+                ..
+            }
+        )));
+        assert_eq!(cst.source().span_count(), spans);
+        assert_eq!(cst.tree(cst.root()).unwrap().to_string(), before);
+    }
+
     #[test]
     fn enum_variants_are_bodyless_definitions_under_a_flat_union() {
         let cst = assert_parse_with(
@@ -389,7 +691,12 @@ mod tests {
         let ty = child(&cst, cst.root(), CstKind::Type);
         let members = operands(&cst, child(&cst, ty, CstKind::Union));
         assert_eq!(members.len(), 3);
-        let inner_type = child(&cst, members[1], CstKind::Type);
+        let group = child(
+            &cst,
+            members[1],
+            CstKind::Group(crate::token::Delimiter::Parenthesis),
+        );
+        let inner_type = child(&cst, group, CstKind::Type);
         let definition = child(&cst, inner_type, CstKind::TypeDefinition);
         let body = child(&cst, definition, CstKind::Type);
         assert_eq!(cst.source().slice(body), Some(" C"));
@@ -463,7 +770,7 @@ mod tests {
                 .to_string()
                 .contains("missing closer")
         );
-        for source in ["()", "(A, B)", "A | [B]", "A | {B}"] {
+        for source in ["()", "A | [B]", "A | {B}"] {
             assert!(!checked(source).diagnostics().is_empty());
         }
     }
@@ -536,6 +843,8 @@ mod tests {
             " /*é🦀*/ type boolean = (type true) | (type false)",
             "Box<(A | type B = (C | D)), type E> //tail",
             "(A | type B<T | (type C = D)",
+            " /*é🦀*/ (Foo, type Bar<A>, Baz | Qux) //tail",
+            "Box<(type A = B | C, (D, E)), type F>",
         ] {
             for end in 0..=source.len() {
                 if source.is_char_boundary(end) {
@@ -561,7 +870,15 @@ mod tests {
             } else if eat(tokens, position, "type") {
                 eat(tokens, position, "A") && (!eat(tokens, position, "=") || ty(tokens, position))
             } else if eat(tokens, position, "(") {
-                ty(tokens, position) && eat(tokens, position, ")")
+                if !ty(tokens, position) {
+                    return false;
+                }
+                while eat(tokens, position, ",") {
+                    if !ty(tokens, position) {
+                        return false;
+                    }
+                }
+                eat(tokens, position, ")")
             } else {
                 false
             }
@@ -582,14 +899,14 @@ mod tests {
     }
 
     #[test]
-    fn short_union_and_parenthesis_sequences_match_an_independent_recognizer() {
-        let alphabet = ["A", "|", "type", "=", "(", ")"];
+    fn short_union_and_tuple_sequences_match_an_independent_recognizer() {
+        let alphabet = ["A", "|", "type", "=", "(", ")", ","];
         for length in 0..=6 {
-            for mut code in 0..6usize.pow(length) {
+            for mut code in 0..alphabet.len().pow(length) {
                 let tokens: Vec<_> = (0..length)
                     .map(|_| {
-                        let token = alphabet[code % 6];
-                        code /= 6;
+                        let token = alphabet[code % alphabet.len()];
+                        code /= alphabet.len();
                         token
                     })
                     .collect();
@@ -603,14 +920,14 @@ mod tests {
         }
     }
 
-    /// Test recipes normalize parentheses away but retain union/declaration
-    /// association. Production output is independently lowered to the same shape.
+    /// Test recipes normalize singleton tuples away but retain multi-element
+    /// tuples and union/declaration association. CST output lowers independently.
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum Shape {
         Ref(Vec<Shape>),
         Union(Vec<Shape>),
         Declaration(Option<Box<Shape>>),
-        Parens(Box<Shape>),
+        Tuple(Vec<Shape>),
     }
 
     impl Shape {
@@ -632,13 +949,23 @@ mod tests {
                     .join(" /*é*/ | "),
                 Self::Declaration(None) => "type tag".into(),
                 Self::Declaration(Some(body)) => format!("type tag = {}", body.source()),
-                Self::Parens(inner) => format!("({})", inner.source()),
+                Self::Tuple(elements) => format!(
+                    "({})",
+                    elements
+                        .iter()
+                        .map(Self::source)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
             }
         }
 
         fn normalized(&self) -> Self {
             match self {
-                Self::Parens(inner) => inner.normalized(),
+                Self::Tuple(elements) if elements.len() == 1 => elements[0].normalized(),
+                Self::Tuple(elements) => {
+                    Self::Tuple(elements.iter().map(Self::normalized).collect())
+                }
                 Self::Ref(args) => Self::Ref(args.iter().map(Self::normalized).collect()),
                 Self::Union(members) => Self::Union(members.iter().map(Self::normalized).collect()),
                 Self::Declaration(body) => {
@@ -651,6 +978,19 @@ mod tests {
     fn lowered(cst: &Cst, id: crate::source::CstId) -> Shape {
         let node = cst.node(id).unwrap();
         match node.kind() {
+            CstKind::Tuple => {
+                let group = child(
+                    cst,
+                    id,
+                    CstKind::Group(crate::token::Delimiter::Parenthesis),
+                );
+                let elements = operands(cst, group);
+                if elements.len() == 1 {
+                    lowered(cst, elements[0])
+                } else {
+                    Shape::Tuple(elements.into_iter().map(|id| lowered(cst, id)).collect())
+                }
+            }
             CstKind::Type | CstKind::Group(_) => lowered(
                 cst,
                 *node
@@ -699,10 +1039,8 @@ mod tests {
         prop_oneof![Just(Shape::Ref(Vec::new())), Just(Shape::Declaration(None))]
             .prop_recursive(4, 48, 6, |inner| {
                 prop_oneof![
-                    inner
-                        .clone()
-                        .prop_map(|inner| Shape::Parens(Box::new(inner))),
                     prop::collection::vec(inner.clone(), 2..5).prop_map(Shape::Union),
+                    prop::collection::vec(inner.clone(), 1..5).prop_map(Shape::Tuple),
                     inner
                         .clone()
                         .prop_map(|inner| Shape::Declaration(Some(Box::new(inner)))),
@@ -714,7 +1052,7 @@ mod tests {
 
     proptest! {
         #[test]
-        fn generated_unions_definitions_and_parentheses_preserve_association(shape in shapes()) {
+        fn generated_unions_definitions_and_tuples_preserve_association(shape in shapes()) {
             let cst = checked(&shape.source());
             prop_assert!(cst.diagnostics().is_empty());
             prop_assert_eq!(lowered(&cst, child(&cst, cst.root(), CstKind::Type)), shape.normalized());
