@@ -152,10 +152,10 @@ fn parse_atom(
     }
 }
 
-/// Parses a nonempty tuple, including the singleton form used for association.
+/// Parses a possibly empty tuple, including singleton grouping and suffix tuples.
 /// The original parenthesis group owns both real delimiters; its interior cursor
 /// cannot consume punctuation from an enclosing tuple or argument list.
-fn parse_tuple(
+pub(super) fn parse_tuple(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
@@ -164,7 +164,8 @@ fn parse_tuple(
 }
 
 /// Recognizes comma-separated full types within one tuple scope. Missing items
-/// and separators recover locally; empty lists and trailing commas are errors.
+/// and separators recover locally; an empty list is valid, but trailing commas
+/// require another element.
 /// Each iteration consumes input, changes the expected slot, or ends at the
 /// group's boundary. Skipped nested angle text cannot supply tuple separators.
 fn parse_tuple_elements(
@@ -172,6 +173,9 @@ fn parse_tuple_elements(
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
+    if cursor.peek().is_none() {
+        return Ok(());
+    }
     let mut need_item = true;
     let mut reported = false;
     loop {
@@ -217,7 +221,8 @@ fn tuple_boundary(cursor: &Cursor<'_>) -> bool {
     starts_type(cursor) || cursor.at(&Token::Comma)
 }
 
-/// Parses one or more flat path segments. Consuming `::` commits to another
+/// Parses flat path segments followed by at most one optional tuple. The suffix
+/// belongs to the whole reference, not a segment. Consuming `::` commits to another
 /// segment: a missing identifier is diagnosed and synchronized locally, not
 /// silently accepted as the end of a valid prefix.
 fn parse_type_ref(
@@ -230,23 +235,32 @@ fn parse_type_ref(
         while cursor.eat(&Token::ColonColon).is_some() {
             if let Err(error) = parse_type_segment(cursor, events, recovery) {
                 recovery.report(error);
-                skip_unexpected(cursor, events, |token| {
-                    matches!(
-                        token,
-                        Some(
-                            Token::Identifier(_)
-                                | Token::ColonColon
-                                | Token::Comma
-                                | Token::GreaterThan
-                                | Token::Pipe
-                                | Token::Ampersand
-                        )
-                    )
-                });
+                skip_to(
+                    cursor,
+                    events,
+                    |cursor| {
+                        at_parentheses(cursor)
+                            || matches!(
+                                cursor.peek_token(),
+                                Some(
+                                    Token::Identifier(_)
+                                        | Token::ColonColon
+                                        | Token::Comma
+                                        | Token::GreaterThan
+                                        | Token::Pipe
+                                        | Token::Ampersand
+                                )
+                            )
+                    },
+                    |_| false,
+                );
                 if matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
                     parse_type_segment(cursor, events, recovery)?;
                 }
             }
+        }
+        if at_parentheses(cursor) {
+            parse_tuple(cursor, events, recovery)?;
         }
         Ok(())
     })
@@ -440,6 +454,153 @@ mod tests {
                 CstKind::Group(crate::token::Delimiter::Parenthesis),
             ),
         )
+    }
+
+    #[test]
+    fn empty_tuples_keep_real_delimiters_and_trivia_without_synthetic_elements() {
+        for source in ["()", "( /*é🦀*/ )", "(())", "Box<()>", "() & A | ((), B)"] {
+            assert!(checked(source).diagnostics().is_empty(), "{source:?}");
+        }
+        let cst = checked("( /*é🦀*/ )");
+        let ty = child(&cst, cst.root(), CstKind::Type);
+        let tuple = child(&cst, ty, CstKind::Tuple);
+        assert!(elements(&cst, tuple).is_empty());
+        let group = cst.node(cst.node(tuple).unwrap().children()[0]).unwrap();
+        assert!(group.opening_delimiter().is_some());
+        assert!(group.closing_delimiter().is_some());
+        assert!(group.children().iter().all(|id| cst.token(*id).is_some()));
+        let incomplete = checked("( /*é*/");
+        assert_eq!(incomplete.diagnostics().len(), 1);
+        assert!(matches!(
+            incomplete.diagnostics()[0].kind,
+            crate::diagnostic::DiagnosticKind::MissingClosingDelimiter { .. }
+        ));
+        for source in ["(,)", "(A,)", "Foo(,)", "Foo(A,)"] {
+            assert!(!checked(source).diagnostics().is_empty(), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn reference_tuple_suffixes_attach_after_the_entire_qualified_path() {
+        let source = " /*lead*/ module::Outer<A>::Inner<B> /*suffix*/ (Quxx, type Foo, ()) //tail";
+        let cst = checked(source);
+        assert!(cst.diagnostics().is_empty());
+        let ty = child(&cst, cst.root(), CstKind::Type);
+        let reference = child(&cst, ty, CstKind::TypeRef);
+        let tuple = child(&cst, reference, CstKind::Tuple);
+        assert_eq!(cst.source().slice(tuple), Some("(Quxx, type Foo, ())"));
+        assert_eq!(elements(&cst, tuple).len(), 3);
+        let segments: Vec<_> = operands(&cst, reference)
+            .into_iter()
+            .filter(|id| cst.node(*id).unwrap().kind() == CstKind::TypeSegment)
+            .collect();
+        assert_eq!(segments.len(), 3);
+        assert!(
+            segments
+                .iter()
+                .all(|id| !cst.node(*id).unwrap().children().iter().any(|id| cst
+                    .node(*id)
+                    .is_some_and(|node| node.kind() == CstKind::Tuple)))
+        );
+        for source in [
+            "Corge(Quxx, Foo)",
+            "Foo()",
+            "Foo (Bar)",
+            "Box<Foo(Bar), ()>",
+            "(A (B, C), D)",
+            "Foo(A) & Bar(B) | Baz()",
+        ] {
+            assert!(checked(source).diagnostics().is_empty(), "{source:?}");
+        }
+        let cst = checked("Foo() | Foo");
+        let ty = child(&cst, cst.root(), CstKind::Type);
+        let union = child(&cst, ty, CstKind::Union);
+        let references = operands(&cst, union);
+        assert_eq!(operands(&cst, references[0]).len(), 2); // Segment and empty suffix.
+        assert_eq!(operands(&cst, references[1]).len(), 1); // Absent suffix.
+    }
+
+    #[test]
+    fn tuple_suffixes_are_optional_once_only_and_not_per_segment_or_general_postfix() {
+        for source in [
+            "Foo(A)(B)",
+            "Foo(A)::Bar",
+            "Foo(A)<B>",
+            "(Foo)(Bar)",
+            "()(A)",
+        ] {
+            let cst = checked(source);
+            assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
+            assert_eq!(
+                cst.diagnostics()[0].kind,
+                crate::diagnostic::DiagnosticKind::ExpectedSyntax {
+                    expected: Expected::EndOfInput
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn reference_suffix_recovery_keeps_later_elements_and_path_errors_local() {
+        for (source, expected, count) in [
+            ("Foo(A,,B)", Expected::Item("type"), 2),
+            ("Foo(A,)", Expected::Item("type"), 1),
+            ("Foo(A |, B)", Expected::Item("type"), 2),
+            ("Foo(A, [B,C], D)", Expected::Item("type"), 2),
+            ("Foo(= <X,Y>, B)", Expected::Item("type"), 1),
+            ("Foo::(A, B)", Expected::Item("identifier"), 2),
+        ] {
+            let cst = checked(source);
+            assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
+            assert_eq!(
+                cst.diagnostics()[0].kind,
+                crate::diagnostic::DiagnosticKind::ExpectedSyntax { expected }
+            );
+            let ty = child(&cst, cst.root(), CstKind::Type);
+            let reference = child(&cst, ty, CstKind::TypeRef);
+            let tuple = child(&cst, reference, CstKind::Tuple);
+            assert_eq!(
+                elements(&cst, tuple)
+                    .into_iter()
+                    .filter(|id| cst.node(*id).unwrap().kind() == CstKind::Type)
+                    .count(),
+                count
+            );
+        }
+        for source in ["Foo(A, /*é*/", "Outer<Foo((A,B],D), Next>"] {
+            assert!(!checked(source).diagnostics().is_empty());
+        }
+    }
+
+    #[test]
+    fn suffix_tuple_nesting_shares_the_existing_budget_and_recognition_stays_immutable() {
+        for prefix in ["A(", "type A("] {
+            for depth in [crate::MAX_TYPE_NESTING, crate::MAX_TYPE_NESTING + 1, 4096] {
+                let cst = checked(&format!("{}A{}", prefix.repeat(depth), ")".repeat(depth)));
+                assert_eq!(
+                    cst.diagnostics().len(),
+                    usize::from(depth > crate::MAX_TYPE_NESTING)
+                );
+            }
+        }
+        let source = format!(
+            "(A({}B{}), C(), type D() = E())",
+            "A(".repeat(4096),
+            ")".repeat(4096)
+        );
+        assert_eq!(checked(&source).diagnostics().len(), 1);
+        let cst = group(lex("A<B>::C /*suffix*/ ((), type D), Next"));
+        let before = cst.tree(cst.root()).unwrap().to_string();
+        let spans = cst.source().span_count();
+        let mut cursor = Cursor::new(&cst, cst.root()).unwrap();
+        let mut events = Vec::new();
+        let mut recovery = Recovery::default();
+        super::parse_type(&mut cursor, &mut events, &mut recovery).unwrap();
+        assert!(recovery.diagnostics.is_empty());
+        assert_eq!(recovery.depth, 0);
+        assert!(cursor.at(&Token::Comma));
+        assert_eq!(cst.source().span_count(), spans);
+        assert_eq!(cst.tree(cst.root()).unwrap().to_string(), before);
     }
 
     #[test]
@@ -711,7 +872,6 @@ mod tests {
     #[test]
     fn tuple_recovery_retains_later_elements_and_keeps_nested_commas_local() {
         for (source, expected, names) in [
-            ("()", Expected::Item("type"), vec![]),
             ("(A,)", Expected::Item("type"), vec!["A"]),
             ("(A, B,)", Expected::Item("type"), vec!["A", " B"]),
             ("(,A)", Expected::Item("type"), vec!["A"]),
@@ -720,11 +880,6 @@ mod tests {
                 "(A B, C)",
                 Expected::Token(&Token::Comma),
                 vec!["A", " B", " C"],
-            ),
-            (
-                "(A (B, C), D)",
-                Expected::Token(&Token::Comma),
-                vec!["A", " (B, C)", " D"],
             ),
             ("(A, [B, C], D)", Expected::Item("type"), vec!["A", " D"]),
             ("(A, = <B, C>, D)", Expected::Item("type"), vec!["A", " D"]),
@@ -968,7 +1123,7 @@ mod tests {
                 .to_string()
                 .contains("missing closer")
         );
-        for source in ["()", "A | [B]", "A | {B}"] {
+        for source in ["A | [B]", "A | {B}"] {
             assert!(!checked(source).diagnostics().is_empty());
         }
     }
@@ -1045,6 +1200,8 @@ mod tests {
             "Box<(type A = B | C, (D, E)), type F>",
             " /*é🦀*/ A & (type B<T> = C | D & E) | F //tail",
             "Box<(A & type B = C | D, E & F), G & H>",
+            " /*é🦀*/ type Foo<A, B>(Bar, type Baz) = Corge(Quxx, Foo)",
+            "module::Foo<A>((), type Baz(Qux) = Corge()) & Bar() | () //tail",
         ] {
             for end in 0..=source.len() {
                 if source.is_char_boundary(end) {
@@ -1066,22 +1223,31 @@ mod tests {
         }
         fn atom(tokens: &[&str], position: &mut usize) -> bool {
             if eat(tokens, position, "A") {
-                true
+                tokens.get(*position) != Some(&"(") || tuple(tokens, position)
             } else if eat(tokens, position, "type") {
-                eat(tokens, position, "A") && (!eat(tokens, position, "=") || ty(tokens, position))
-            } else if eat(tokens, position, "(") {
+                eat(tokens, position, "A")
+                    && (tokens.get(*position) != Some(&"(") || tuple(tokens, position))
+                    && (!eat(tokens, position, "=") || ty(tokens, position))
+            } else {
+                tuple(tokens, position)
+            }
+        }
+        fn tuple(tokens: &[&str], position: &mut usize) -> bool {
+            if !eat(tokens, position, "(") {
+                return false;
+            }
+            if eat(tokens, position, ")") {
+                return true;
+            }
+            if !ty(tokens, position) {
+                return false;
+            }
+            while eat(tokens, position, ",") {
                 if !ty(tokens, position) {
                     return false;
                 }
-                while eat(tokens, position, ",") {
-                    if !ty(tokens, position) {
-                        return false;
-                    }
-                }
-                eat(tokens, position, ")")
-            } else {
-                false
             }
+            eat(tokens, position, ")")
         }
         fn intersection(tokens: &[&str], position: &mut usize) -> bool {
             if !atom(tokens, position) {
@@ -1136,9 +1302,11 @@ mod tests {
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum Shape {
         Ref(Vec<Shape>),
+        RefWithTuple(Vec<Shape>, Vec<Shape>),
         Union(Vec<Shape>),
         Intersection(Vec<Shape>),
         Declaration(Option<Box<Shape>>),
+        DeclarationWithTuple(Vec<Shape>, Option<Box<Shape>>),
         Tuple(Vec<Shape>),
     }
 
@@ -1154,6 +1322,11 @@ mod tests {
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
+                Self::RefWithTuple(arguments, elements) => format!(
+                    "{}{}",
+                    Self::Ref(arguments.clone()).source(),
+                    Self::Tuple(elements.clone()).source()
+                ),
                 Self::Union(members) => members
                     .iter()
                     .map(|member| format!("({})", member.source()))
@@ -1166,6 +1339,13 @@ mod tests {
                     .join(" /*é*/ & "),
                 Self::Declaration(None) => "type tag".into(),
                 Self::Declaration(Some(body)) => format!("type tag = {}", body.source()),
+                Self::DeclarationWithTuple(elements, body) => format!(
+                    "type tag{}{}",
+                    Self::Tuple(elements.clone()).source(),
+                    body.as_ref()
+                        .map(|body| format!(" = {}", body.source()))
+                        .unwrap_or_default()
+                ),
                 Self::Tuple(elements) => format!(
                     "({})",
                     elements
@@ -1184,6 +1364,10 @@ mod tests {
                     Self::Tuple(elements.iter().map(Self::normalized).collect())
                 }
                 Self::Ref(args) => Self::Ref(args.iter().map(Self::normalized).collect()),
+                Self::RefWithTuple(args, elements) => Self::RefWithTuple(
+                    args.iter().map(Self::normalized).collect(),
+                    elements.iter().map(Self::normalized).collect(),
+                ),
                 Self::Union(members) => Self::Union(members.iter().map(Self::normalized).collect()),
                 Self::Intersection(members) => {
                     Self::Intersection(members.iter().map(Self::normalized).collect())
@@ -1191,6 +1375,10 @@ mod tests {
                 Self::Declaration(body) => {
                     Self::Declaration(body.as_ref().map(|body| Box::new(body.normalized())))
                 }
+                Self::DeclarationWithTuple(elements, body) => Self::DeclarationWithTuple(
+                    elements.iter().map(Self::normalized).collect(),
+                    body.as_ref().map(|body| Box::new(body.normalized())),
+                ),
             }
         }
     }
@@ -1231,31 +1419,58 @@ mod tests {
                     .map(|id| lowered(cst, id))
                     .collect(),
             ),
-            CstKind::TypeDefinition => Shape::Declaration(
-                node.children()
+            CstKind::TypeDefinition => {
+                let body = node
+                    .children()
                     .iter()
                     .find(|id| {
                         cst.node(**id)
                             .is_some_and(|node| node.kind() == CstKind::Type)
                     })
-                    .map(|id| Box::new(lowered(cst, *id))),
-            ),
+                    .map(|id| Box::new(lowered(cst, *id)));
+                if let Some(tuple) = node.children().iter().find(|id| {
+                    cst.node(**id)
+                        .is_some_and(|node| node.kind() == CstKind::Tuple)
+                }) {
+                    Shape::DeclarationWithTuple(
+                        elements(cst, *tuple)
+                            .into_iter()
+                            .map(|id| lowered(cst, id))
+                            .collect(),
+                        body,
+                    )
+                } else {
+                    Shape::Declaration(body)
+                }
+            }
             CstKind::TypeRef => {
                 let segment = child(cst, id, CstKind::TypeSegment);
                 let arguments = cst.node(segment).unwrap().children().iter().find(|id| {
                     cst.node(**id)
                         .is_some_and(|node| node.kind() == CstKind::GenericArguments)
                 });
-                Shape::Ref(
-                    arguments
-                        .map(|id| {
-                            operands(cst, *id)
-                                .into_iter()
-                                .map(|id| lowered(cst, id))
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                )
+                let arguments = arguments
+                    .map(|id| {
+                        operands(cst, *id)
+                            .into_iter()
+                            .map(|id| lowered(cst, id))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if let Some(tuple) = node.children().iter().find(|id| {
+                    cst.node(**id)
+                        .is_some_and(|node| node.kind() == CstKind::Tuple)
+                }) {
+                    Shape::RefWithTuple(
+                        arguments,
+                        elements(cst, *tuple)
+                            .into_iter()
+                            .map(|id| lowered(cst, id))
+                            .collect(),
+                    )
+                } else {
+                    Shape::Ref(arguments)
+                }
             }
             _ => panic!("unexpected valid recipe node: {:?}", node.kind()),
         }
@@ -1267,7 +1482,19 @@ mod tests {
                 prop_oneof![
                     prop::collection::vec(inner.clone(), 2..5).prop_map(Shape::Union),
                     prop::collection::vec(inner.clone(), 2..5).prop_map(Shape::Intersection),
-                    prop::collection::vec(inner.clone(), 1..5).prop_map(Shape::Tuple),
+                    prop::collection::vec(inner.clone(), 0..5).prop_map(Shape::Tuple),
+                    (
+                        prop::collection::vec(inner.clone(), 0..4),
+                        prop::collection::vec(inner.clone(), 0..4)
+                    )
+                        .prop_map(|(args, elements)| Shape::RefWithTuple(args, elements)),
+                    (
+                        prop::collection::vec(inner.clone(), 0..4),
+                        prop::option::of(inner.clone())
+                    )
+                        .prop_map(|(elements, body)| {
+                            Shape::DeclarationWithTuple(elements, body.map(Box::new))
+                        }),
                     inner
                         .clone()
                         .prop_map(|inner| Shape::Declaration(Some(Box::new(inner)))),
@@ -1506,7 +1733,7 @@ mod tests {
 
     #[test]
     fn a_type_parser_leaves_enclosing_syntax_and_trailing_trivia_to_its_caller() {
-        for suffix in [", B", ">", " = B", " B", " (B)", " /*tail*/ ", " /*é*/"] {
+        for suffix in [", B", ">", " = B", " B", " [B]", " /*tail*/ ", " /*é*/"] {
             let source = format!("A<B>::C{suffix}");
             let tree = group(lex(source));
             let mut cursor = Cursor::new(&tree, tree.root()).unwrap();

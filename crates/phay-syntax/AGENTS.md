@@ -66,14 +66,19 @@ modules.
   compiler stages.
 - Parse every recognized parenthesis type group as a tuple, including singletons.
   Keep one original group child under each `Tuple` node, with full type elements
-  inside the group. Empty tuples and trailing commas are errors. Do not normalize
+  inside the group. Empty tuples are valid; trailing commas are errors. Do not normalize
   singleton tuples away in the lossless CST. The standalone definition entry
   accepts only singleton wrappers around one definition, not multi-element tuples.
 - Keep parameter declarations distinct from type arguments. Parameters accept
   single identifiers only, with an optional empty list; trailing commas remain
   errors. Do not resolve parameter references or reject duplicates in syntax.
+- Allow one optional tuple after an entire reference path and one after a
+  definition's optional parameters, before its optional `=` body. Retain the tuple
+  as a direct child of `TypeRef` or `TypeDefinition`, not a path segment or body.
+  Trivia does not prevent suffix attachment. Do not infer suffix semantics or arity.
 - Preserve a visible `=` or following `type` while recovering definition headers,
-  even inside unbalanced skipped angle text. Preserve `|` and `&` as well.
+  even inside unbalanced skipped angle text. Preserve `|`, `&`, and tuple suffix
+  groups as well, so an incomplete parameter list does not discard later syntax.
 - Accept definitions in every type position, with optional bodies everywhere.
   Explicit bodies consume a full following union; only an enclosing boundary
   ends them. Leave enum scoping and contextual declaration restrictions to later

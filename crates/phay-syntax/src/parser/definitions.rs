@@ -1,19 +1,21 @@
 //! Optional-body type definitions and identifier-only parameter declarations.
 //!
-//! The body delegates to the type parser. Header recovery preserves visible `=`
-//! and `type` tokens, as well as `|` and `&`, even inside unbalanced angle text;
+//! Header tuples and the body delegate to the type parser. Header recovery
+//! preserves a following tuple, visible `=` and `type` tokens, as well as `|` and
+//! `&`, even inside unbalanced angle text;
 //! fixed groups remain atomic. No binding or name checks occur.
 
 use super::grammar::{
     Event, GrammarKind, Recovery, at_parentheses, can_descend, parse_node, parse_tuple_group,
-    record_error, skip_to, skip_until_boundary,
+    record_error, skip_to,
 };
 use super::{Cursor, Expected, ParseError, types};
 use crate::token::Token;
 
 /// Recognizes one definition, including singleton tuple wrappers. Initial failure is
 /// non-consuming; once committed, all emitted events finish even with missing
-/// header fields or explicit body syntax. Without `=`, the declaration is
+/// header fields, tuple elements, or explicit body syntax. The optional tuple
+/// follows parameter declarations and precedes `=`. Without `=`, the declaration is
 /// bodyless and leaves following infix/list punctuation to its owner. With `=`,
 /// its body consumes a complete type under the shared recursion budget.
 pub(super) fn parse_definition(
@@ -43,23 +45,24 @@ pub(super) fn parse_definition(
                 cursor.bump();
             } else {
                 recovery.report(cursor.error(Expected::Item("identifier")));
-                skip_until_boundary(
+                skip_to(
                     cursor,
                     events,
-                    |token| {
-                        matches!(
-                            token,
-                            Some(
-                                Token::Identifier(_)
-                                    | Token::LessThan
-                                    | Token::Equals
-                                    | Token::Type
-                                    | Token::Pipe
-                                    | Token::Ampersand
-                                    | Token::Comma
-                                    | Token::GreaterThan
+                    |cursor| {
+                        at_parentheses(cursor)
+                            || matches!(
+                                cursor.peek_token(),
+                                Some(
+                                    Token::Identifier(_)
+                                        | Token::LessThan
+                                        | Token::Equals
+                                        | Token::Type
+                                        | Token::Pipe
+                                        | Token::Ampersand
+                                        | Token::Comma
+                                        | Token::GreaterThan
+                                )
                             )
-                        )
                     },
                     header_boundary,
                 );
@@ -69,6 +72,9 @@ pub(super) fn parse_definition(
             }
             if cursor.at(&Token::LessThan) {
                 parse_parameters(cursor, events, recovery)?;
+            }
+            if at_parentheses(cursor) {
+                types::parse_tuple(cursor, events, recovery)?;
             }
             if cursor.eat(&Token::Equals).is_none() {
                 return Ok(());
@@ -116,7 +122,8 @@ pub(super) fn starts_definition(cursor: &Cursor<'_>) -> bool {
 /// Parses a possibly empty list of single identifier declarations, not types.
 /// `need_name` distinguishes a comma's required successor from a valid empty list.
 /// Recovery skips nested angle text iteratively and leaves `=` or a following
-/// `type`, `|`, or `&` unconsumed when a closer is missing. No parameter nesting is legal.
+/// `type`, `|`, `&`, or tuple suffix unconsumed when a closer is missing.
+/// No parameter nesting is legal.
 fn parse_parameters(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
@@ -139,7 +146,7 @@ fn parse_parameters(
                     cursor.bump();
                     return Ok(());
                 }
-                if cursor.peek().is_none() || header_boundary(cursor.peek_token()) {
+                if cursor.peek().is_none() || header_boundary(cursor) {
                     if !reported {
                         let expected = if need_name && !allow_empty {
                             Expected::Item("identifier")
@@ -168,12 +175,7 @@ fn parse_parameters(
                             cursor.bump();
                             record_error(cursor, events, start);
                         } else {
-                            skip_until_boundary(
-                                cursor,
-                                events,
-                                parameter_boundary,
-                                header_boundary,
-                            );
+                            skip_to(cursor, events, parameter_boundary, header_boundary);
                         }
                         allow_empty = false;
                         reported = true;
@@ -185,7 +187,7 @@ fn parse_parameters(
                     if !reported {
                         recovery.report(cursor.error(Expected::Token(&Token::Comma)));
                     }
-                    skip_until_boundary(cursor, events, parameter_boundary, header_boundary);
+                    skip_to(cursor, events, parameter_boundary, header_boundary);
                     need_name = matches!(cursor.peek_token(), Some(Token::Identifier(_)));
                     reported = true;
                 }
@@ -195,28 +197,31 @@ fn parse_parameters(
 }
 
 /// Synchronizes parameter errors without entering nested lists or fixed groups.
-fn parameter_boundary(token: Option<&Token>) -> bool {
-    matches!(
-        token,
-        Some(
-            Token::Identifier(_)
-                | Token::Comma
-                | Token::GreaterThan
-                | Token::Equals
-                | Token::Type
-                | Token::Pipe
-                | Token::Ampersand
+fn parameter_boundary(cursor: &Cursor<'_>) -> bool {
+    at_parentheses(cursor)
+        || matches!(
+            cursor.peek_token(),
+            Some(
+                Token::Identifier(_)
+                    | Token::Comma
+                    | Token::GreaterThan
+                    | Token::Equals
+                    | Token::Type
+                    | Token::Pipe
+                    | Token::Ampersand
+            )
         )
-    )
 }
 
-/// These tokens cannot occur within a parameter declaration or nested malformed
-/// parameter text; preserve it even when skipped angle brackets are unbalanced.
-fn header_boundary(token: Option<&Token>) -> bool {
-    matches!(
-        token,
-        Some(Token::Equals | Token::Type | Token::Pipe | Token::Ampersand)
-    )
+/// Header markers and tuple groups cannot occur in parameter declarations.
+/// Preserve them even when skipped angle brackets are unbalanced, so tuple
+/// elements and the body can still be recognized after a missing `>`.
+fn header_boundary(cursor: &Cursor<'_>) -> bool {
+    at_parentheses(cursor)
+        || matches!(
+            cursor.peek_token(),
+            Some(Token::Equals | Token::Type | Token::Pipe | Token::Ampersand)
+        )
 }
 
 #[cfg(test)]
@@ -289,6 +294,84 @@ mod tests {
                 assert!(node.children().iter().all(|id| cst.node(*id).is_none()));
             }
         }
+    }
+
+    #[test]
+    fn optional_header_tuples_are_distinct_from_parameters_and_bodies() {
+        for (source, parameters, tuple, body) in [
+            ("type Foo", false, None, None),
+            ("type Foo()", false, Some("()"), None),
+            ("type Foo<>()", true, Some("()"), None),
+            (
+                "type Foo<A, B>(Bar, type Baz)",
+                true,
+                Some("(Bar, type Baz)"),
+                None,
+            ),
+            (
+                "type Baz(Qux) = Corge",
+                false,
+                Some("(Qux)"),
+                Some(" Corge"),
+            ),
+            (
+                "type Foo<A>(type Bar(B), ()) = Corge(A)",
+                true,
+                Some("(type Bar(B), ())"),
+                Some(" Corge(A)"),
+            ),
+            ("type Foo = ()", false, None, Some(" ()")),
+        ] {
+            let cst = parse(source);
+            assert!(cst.diagnostics().is_empty(), "{source:?}");
+            let definition = child(&cst, cst.root(), CstKind::TypeDefinition).unwrap();
+            assert_eq!(
+                child(&cst, definition, CstKind::TypeParameters).is_some(),
+                parameters
+            );
+            assert_eq!(
+                child(&cst, definition, CstKind::Tuple).map(|id| cst.source().slice(id).unwrap()),
+                tuple
+            );
+            assert_eq!(
+                child(&cst, definition, CstKind::Type).map(|id| cst.source().slice(id).unwrap()),
+                body
+            );
+        }
+        for source in ["type Foo()(A)", "type Foo(A)<B>", "type Foo<A>(B,)", "()"] {
+            assert!(!parse(source).diagnostics().is_empty(), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn header_recovery_preserves_tuple_suffixes_before_explicit_bodies() {
+        for (source, expected) in [
+            ("type (A) = B", ExpectedSyntax::Item("identifier")),
+            (
+                "type Foo<T(A) = B",
+                ExpectedSyntax::Token(&Token::GreaterThan),
+            ),
+            ("type Foo<T<(A) = B", ExpectedSyntax::Token(&Token::Comma)),
+            ("type Foo<T,(A) = B", ExpectedSyntax::Item("identifier")),
+            ("type Foo(A,) = B", ExpectedSyntax::Item("type")),
+        ] {
+            let cst = parse(source);
+            assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
+            assert_eq!(
+                cst.diagnostics()[0].kind,
+                DiagnosticKind::ExpectedSyntax { expected }
+            );
+            let definition = child(&cst, cst.root(), CstKind::TypeDefinition).unwrap();
+            assert!(child(&cst, definition, CstKind::Tuple).is_some());
+            let body = child(&cst, definition, CstKind::Type).unwrap();
+            assert_eq!(cst.source().slice(body), Some(" B"));
+        }
+        let source = " /*é*/ type Foo /*params*/ <T> /*tuple*/ ( /*empty*/ ) /*eq*/ = Bar()";
+        let cst = parse(source);
+        assert!(cst.diagnostics().is_empty());
+        let definition = child(&cst, cst.root(), CstKind::TypeDefinition).unwrap();
+        let tuple = child(&cst, definition, CstKind::Tuple).unwrap();
+        assert_eq!(cst.source().slice(tuple), Some("( /*empty*/ )"));
     }
 
     #[test]
@@ -494,6 +577,8 @@ mod tests {
             " /*é🦀*/ type F<T,U> = Outer<T>::Inner<U> //end\r\n",
             "type F<T<X = Body<@> /*unterminated",
             "type F<[T)> = Body type Next<> = Other",
+            " /*é🦀*/ type Foo<A, B>(Bar, type Baz) = Corge(Quxx, Foo)",
+            "type Foo<T<(A,, B) = Corge() /*unterminated",
         ] {
             for end in 0..=source.len() {
                 if source.is_char_boundary(end) {
@@ -524,6 +609,9 @@ mod tests {
             if tokens.get(*position) == Some(&"type") {
                 return definition(tokens, position);
             }
+            if tokens.get(*position) == Some(&"(") {
+                return tuple(tokens, position);
+            }
             if !eat(tokens, position, "N") {
                 return false;
             }
@@ -540,9 +628,29 @@ mod tests {
                     return false;
                 }
             }
-            true
+            tokens.get(*position) != Some(&"(") || tuple(tokens, position)
+        }
+        fn tuple(tokens: &[&str], position: &mut usize) -> bool {
+            if !eat(tokens, position, "(") {
+                return false;
+            }
+            if eat(tokens, position, ")") {
+                return true;
+            }
+            if !ty(tokens, position) {
+                return false;
+            }
+            while eat(tokens, position, ",") {
+                if !ty(tokens, position) {
+                    return false;
+                }
+            }
+            eat(tokens, position, ")")
         }
         fn definition(tokens: &[&str], position: &mut usize) -> bool {
+            if eat(tokens, position, "(") {
+                return definition(tokens, position) && eat(tokens, position, ")");
+            }
             if !eat(tokens, position, "type") || !eat(tokens, position, "N") {
                 return false;
             }
@@ -559,7 +667,8 @@ mod tests {
                     return false;
                 }
             }
-            !eat(tokens, position, "=") || ty(tokens, position)
+            (tokens.get(*position) != Some(&"(") || tuple(tokens, position))
+                && (!eat(tokens, position, "=") || ty(tokens, position))
         }
         let mut position = 0;
         definition(tokens, &mut position) && position == tokens.len()
@@ -567,13 +676,13 @@ mod tests {
 
     #[test]
     fn all_short_header_sequences_agree_with_an_independent_recognizer() {
-        let alphabet = ["type", "N", "<", ">", ",", "="];
+        let alphabet = ["type", "N", "<", ">", ",", "=", "(", ")"];
         for length in 0..=6 {
-            for mut code in 0..6usize.pow(length) {
+            for mut code in 0..alphabet.len().pow(length) {
                 let tokens: Vec<_> = (0..length)
                     .map(|_| {
-                        let token = alphabet[code % 6];
-                        code /= 6;
+                        let token = alphabet[code % alphabet.len()];
+                        code /= alphabet.len();
                         token
                     })
                     .collect();
@@ -588,15 +697,24 @@ mod tests {
         #[test]
         fn generated_parameter_declarations_preserve_names_and_body(
             parameters in prop::option::of(prop::collection::vec(prop::sample::select(vec!["T", "U", "_X", "forall"]), 0..8)),
-            body in prop::sample::select(vec!["T", "module::Box<T>", "Outer<Inner<T>,U>::Tail<A>"]),
+            tuple in prop::option::of(prop::collection::vec(prop::sample::select(vec!["A", "()", "type B", "C(D)", "E & F | G"]), 0..5)),
+            body in prop::sample::select(vec!["T", "module::Box<T>", "Outer<Inner<T>,U>::Tail<A>", "()", "Qux()", "Box<T>(A, type B)"]),
         ) {
             let header = parameters.as_ref().map(|names| format!(" /*params*/ < /*inside*/ {} >", names.join(" /*,*/ , "))).unwrap_or_default();
-            let cst = parse(&format!(" /*é*/ type Name{header} = {body} //tail"));
+            let suffix = tuple.as_ref().map(|elements| format!(" /*tuple*/ ( /*inside*/ {} )", elements.join(", "))).unwrap_or_default();
+            let cst = parse(&format!(" /*é*/ type Name{header}{suffix} = {body} //tail"));
             prop_assert!(cst.diagnostics().is_empty());
             let definition = child(&cst, cst.root(), CstKind::TypeDefinition).unwrap();
             let actual = child(&cst, definition, CstKind::TypeParameters);
             prop_assert_eq!(actual.is_some(), parameters.is_some());
             if let (Some(id), Some(names)) = (actual, parameters) { prop_assert_eq!(parameter_names(&cst, id), names); }
+            let actual = child(&cst, definition, CstKind::Tuple);
+            prop_assert_eq!(actual.is_some(), tuple.is_some());
+            if let (Some(id), Some(elements)) = (actual, tuple) {
+                let group = cst.node(id).unwrap().children()[0];
+                let count = cst.node(group).unwrap().children().iter().filter(|id| cst.node(**id).is_some_and(|node| node.kind() == CstKind::Type)).count();
+                prop_assert_eq!(count, elements.len());
+            }
             let body_id = child(&cst, definition, CstKind::Type).unwrap();
             let expected_body = format!(" {body}");
             prop_assert_eq!(cst.source().slice(body_id), Some(expected_body.as_str()));

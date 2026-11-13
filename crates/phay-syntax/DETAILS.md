@@ -262,8 +262,8 @@ Type             = Union
 Union            = Intersection { "|" Intersection }
 Intersection     = TypeAtom { "&" TypeAtom }
 TypeAtom         = TypeRef | TypeDefinition | Tuple
-Tuple            = "(" Type { "," Type } ")"
-TypeRef          = TypeSegment { "::" TypeSegment }
+Tuple            = "(" [ Type { "," Type } ] ")"
+TypeRef          = TypeSegment { "::" TypeSegment } [ Tuple ]
 TypeSegment      = Identifier [ GenericArguments ]
 GenericArguments = "<" Type { "," Type } ">"
 ```
@@ -274,16 +274,23 @@ and cannot end with a comma. This grammar recognizes spelling and structure only
 it does not resolve names or decide how many arguments a named type accepts.
 
 Tuples contain full types: `(Foo, type Bar<A>, Baz | Qux)` has three elements.
-They must be nonempty and cannot end with a comma. A singleton `(Foo)` denotes
+They may be empty (`()`) but cannot end with a comma. A singleton `(Foo)` denotes
 the same type as `Foo`, so singleton tuples also express grouping. The syntax
 parser retains all tuple nodes, including singletons; semantic normalization
 belongs to later stages.
+
+A reference may end in one tuple after its entire path, as in `Corge(Quxx, Foo)`
+or `module::Outer<A>::Inner<B>(C, type D)`. The tuple is not part of a path
+segment, so no further `::` or generic arguments follow it. Trivia before a
+suffix does not stop attachment: `Foo (Bar)` is one reference with a tuple, not
+two tuple elements with a missing comma. These are syntax rules only; the parser
+does not assign meaning or check arity for the suffix.
 
 `parse_type_definition(lexed)` recognizes one `DefinitionInput`, using the same
 `Type` rule for an explicit body:
 
 ```text
-TypeDefinition = "type" Identifier [ TypeParameters ] [ "=" Type ]
+TypeDefinition = "type" Identifier [ TypeParameters ] [ Tuple ] [ "=" Type ]
 TypeParameters = "<" [ Identifier { "," Identifier } ] ">"
 DefinitionInput = TypeDefinition | "(" DefinitionInput ")"
 ```
@@ -296,6 +303,11 @@ Parameter declarations have their own `TypeParameters` node kind, distinct from
 the body's `GenericArguments`. Their binding and semantic "forall" interpretation,
 duplicate-name checks, and resolution of body references belong to later compiler
 stages. Syntax parsing preserves declarations without performing those checks.
+
+An optional tuple follows the parameters, before any `=` body. It uses the same
+tuple rule as standalone and reference-suffix tuples, so its elements are full
+types, including nested definitions: `type Foo<A, B>(Bar, type Baz)`. It can be
+empty and is independent of the optional body, as in `type Baz(Qux) = Corge`.
 Bodies are optional in all positions, including the standalone definition entry
 point, which accepts `DefinitionInput`. The type parser accepts definitions as
 operands everywhere, including generic arguments. Thus `type boolean = type true
@@ -354,8 +366,13 @@ Each recognized tuple adds a `Tuple` wrapper whose sole child is the original
 parenthesis group. Its span matches the group's span, leaving preceding trivia
 outside the tuple. Elements live inside that group alongside commas and trivia.
 Keeping the group under a wrapper preserves its identity and structural kind
-instead of reclassifying or duplicating it; singleton and multi-element tuples
-therefore follow one representation and parsing path.
+instead of reclassifying or duplicating it; all tuple sizes therefore follow one
+representation and parsing path.
+Empty tuple interiors create no element nodes; their real delimiter tokens keep
+the tuple and group nonempty as CST nodes. A suffix is a direct `Tuple` child of
+its `TypeRef` or `TypeDefinition`, separate from reference segments, parameter
+declarations, and the definition's optional body. Keeping an explicit empty
+suffix distinct from an absent one leaves interpretation to later stages.
 
 The root ID and all previously allocated spans stay valid, with no detached arena
 nodes or duplicated token occurrences. Grammar nodes can be allocated after the
@@ -389,13 +406,14 @@ nodes. Initial recognition errors change no events, while committed constructs
 complete their events after local recovery. The root suppresses an extra
 end-of-input error at a token already explained by a missing path segment.
 
-Definition headers preserve a visible `=` or following `type`, even inside
-unbalanced skipped angle text. This lets an incomplete parameter list finish
-without discarding the body or treating a second declaration as more parameters.
-Fixed groups remain atomic. Header recovery avoids repeated expectations at one
+Definition headers preserve a tuple suffix, visible `=`, or following `type`, even
+inside unbalanced skipped angle text. This lets an incomplete parameter list
+finish without discarding the suffix or body, or treating a second declaration
+as more parameters. Other skipped fixed groups remain atomic. Header recovery avoids repeated expectations at one
 boundary; missing fields still produce no empty placeholder nodes. Parameter
-recognition loops over identifiers and never invokes the type parser; only the
-body does, so parameter declarations do not consume the recursive nesting budget.
+recognition loops over identifiers and never invokes the type parser; header
+tuples and explicit bodies do, so parameter declarations do not consume the
+recursive nesting budget.
 Header recovery also preserves `|` and `&`, allowing an incomplete declaration in
 a union or intersection to finish before the next operand.
 

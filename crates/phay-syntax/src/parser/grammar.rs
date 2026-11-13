@@ -18,7 +18,7 @@ pub(super) enum GrammarKind {
     TypeParameters,
     /// A type expression containing a reference, infix form, definition, or tuple.
     Type,
-    /// A tuple around one original parenthesis group, including singleton tuples.
+    /// A tuple around one original parenthesis group, including empty/singleton tuples.
     Tuple,
     /// Two or more union operands, retained as a flat sequence with real pipes.
     Union,
@@ -181,30 +181,20 @@ pub(super) fn parse_node(
 pub(super) fn skip_unexpected(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
-    stop: impl FnMut(Option<&Token>) -> bool,
-) {
-    skip_until_boundary(cursor, events, stop, |_| false);
-}
-
-/// Like `skip_unexpected`, but a known enclosing boundary stops even inside
-/// unbalanced angle text. Declaration headers use this for `=` and `type`, which
-/// cannot be part of a valid parameter name at any nesting depth.
-pub(super) fn skip_until_boundary(
-    cursor: &mut Cursor<'_>,
-    events: &mut Vec<Event>,
     mut stop: impl FnMut(Option<&Token>) -> bool,
-    boundary: impl Fn(Option<&Token>) -> bool,
 ) {
     skip_to(
         cursor,
         events,
         |cursor| stop(cursor.peek_token()),
-        |cursor| boundary(cursor.peek_token()),
+        |_| false,
     );
 }
 
 /// Cursor-aware synchronization for grammars that can resume at parenthesis
 /// groups as well as tokens. Raw child positions remain local to this scope.
+/// `boundary` stops even inside unbalanced angle text, preserving a definition's
+/// visible tuple suffix or body marker while recovering its parameter list.
 pub(super) fn skip_to(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,

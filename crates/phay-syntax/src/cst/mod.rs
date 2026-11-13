@@ -43,7 +43,8 @@ pub enum CstKind {
     Root,
     /// A delimiter group, possibly missing its closing token.
     Group(Delimiter),
-    /// A `type` declaration with a name, optional parameters, and an optional body.
+    /// A `type` declaration with a name, optional parameters, an optional header
+    /// tuple, and an optional body.
     TypeDefinition,
     /// Identifier-only parameter declarations; an empty list is valid.
     TypeParameters,
@@ -51,6 +52,7 @@ pub enum CstKind {
     Type,
     /// A tuple whose sole child is its original parenthesis group. Parsed
     /// elements are children of that group, interleaved with commas and trivia.
+    /// An empty tuple retains only real delimiters and trivia inside the group.
     /// A singleton tuple preserves grouping syntax; it denotes its element's type.
     /// Delimiter accessors belong to the child group, not this wrapper.
     Tuple,
@@ -59,7 +61,8 @@ pub enum CstKind {
     /// A flat sequence of intersection operands and `&` tokens; recovery may omit
     /// operands. Intersections bind tighter than unions.
     Intersection,
-    /// A flat, source-ordered sequence of qualified type segments.
+    /// A flat, source-ordered sequence of qualified type segments followed by an
+    /// optional `Tuple` child for the whole reference.
     TypeRef,
     /// An identifier with optional generic arguments.
     TypeSegment,

@@ -42,13 +42,18 @@ pub const MAX_TYPE_NESTING: usize = 64;
 /// TypeScript, `&` binds tighter: `A | B & C` means `A | (B & C)`. A singleton
 /// tuple changes grouping: `(A | B) & C`.
 ///
-/// Tuple and argument lists are nonempty and reject trailing commas. A tuple is
-/// a parenthesized list of full types: `(Foo, type Bar<A>, Baz | Qux)`. A
-/// one-element tuple `(Foo)` denotes the same type as `Foo`, while retaining its
+/// Tuples are possibly empty parenthesized lists of full types:
+/// `()`, `(Foo, type Bar<A>, Baz | Qux)`. Generic argument lists must be nonempty;
+/// neither list allows trailing commas. A one-element tuple `(Foo)` denotes the
+/// same type as `Foo`, while retaining its
 /// own [`CstKind::Tuple`] node in the CST. Definitions, including bodyless
 /// `type Name`, are accepted in every type position; context restrictions,
 /// enum scoping, name resolution, and other semantic validation belong to later
 /// compiler stages.
+///
+/// A reference may end in one tuple suffix, as in `module::Foo<A>(B, type C)`.
+/// The suffix belongs to the whole path, not an individual segment, and may be
+/// separated from it by trivia. Its meaning and arity are not checked here.
 ///
 /// Errors are available through [`Cst::diagnostics`]. Recovery retains skipped
 /// input in [`CstKind::Error`] nodes and resumes at local path/list/infix boundaries.
@@ -81,12 +86,16 @@ pub fn parse_type(lexed: crate::Lexed) -> Cst {
 
 /// Parses one definition, optionally inside singleton tuples, into a lossless CST.
 ///
-/// Syntax is `type Name [<Parameters>] [= Type]`. The parameter list may be absent,
-/// empty, or contain comma-separated identifier names. Parameters are declarations,
+/// Syntax is `type Name [<Parameters>] [Tuple] [= Type]`. The parameter list may be
+/// absent, empty, or contain comma-separated identifier names. Parameters are declarations,
 /// not type expressions; qualified names, nested argument lists, and trailing
 /// commas are errors. Their binding and
 /// "forall" interpretation, duplicate-name checks, and name resolution belong to
 /// later semantic analysis, not this parser.
+///
+/// An optional header tuple follows those parameters and contains full types,
+/// including declarations: `type Foo<A, B>(Bar, type Baz)`. It may be empty and
+/// remains separate from the optional `=` body in the CST.
 ///
 /// The body is optional even for a standalone definition. If `=` is present,
 /// its body is a complete type, including the whole following union. For example,
@@ -98,8 +107,8 @@ pub fn parse_type(lexed: crate::Lexed) -> Cst {
 /// returns a CST retaining all tokens, trivia, and malformed input. Missing syntax
 /// is diagnosed without synthetic tokens or empty placeholder nodes. Skipped
 /// source is retained under [`CstKind::Error`]; recovery stops parameter lists at
-/// `=` so a missing `>` does not discard the body. Additional significant input,
-/// including a second definition, is an error. A union or intersection of
+/// a tuple or `=` so a missing `>` does not discard the suffix or body. Additional
+/// significant input, including a second definition, is an error. A union or intersection of
 /// definitions is a type expression, not one definition; use [`parse_type`] for
 /// that input or for multi-element tuples. Singleton wrappers use [`CstKind::Tuple`]
 /// just as in [`parse_type`], but their interiors must contain one definition.
@@ -716,7 +725,7 @@ mod tests {
             .iter()
             .filter(|diagnostic| diagnostic.span.start == cst.source().text().len())
             .collect();
-        assert_eq!(at_eof.len(), 5);
+        assert_eq!(at_eof.len(), 4);
         assert!(matches!(
             at_eof[0].kind,
             DiagnosticKind::UnterminatedBlockComment { .. }

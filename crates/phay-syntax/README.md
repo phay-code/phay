@@ -132,15 +132,18 @@ not the number of siblings.
 
 `parse_type(lexed)` groups fixed delimiters and parses one type, returning a `Cst`
 even when input is malformed. A type reference is a flat `::`-separated path;
-each segment is an identifier with optional generic arguments. Arguments are
-themselves types, separated by commas inside `<` and `>`. Lists must be nonempty
+each segment is an identifier with optional generic arguments. The entire path
+may end in one tuple suffix: `Corge(Quxx, Foo)` or `module::Foo<A>(B, type C)`.
+The suffix is not attached to individual path segments. Trivia is allowed before
+it, so `Foo (Bar)` also has a suffix. Generic arguments are themselves types,
+separated by commas inside `<` and `>`. Argument lists must be nonempty
 and cannot have trailing commas. Types can be combined with union `|` and
 intersection `&` operators, or collected in parenthesized, comma-separated tuples:
 `(Foo, type Bar<A>, Baz | Qux)`. Tuple elements are full types, including
 definitions, unions, and intersections. A one-element tuple `(Foo)` denotes the
 same type as `Foo`, so it also makes grouping explicit.
-Empty tuples and trailing commas are errors. Brackets, braces, and literals are
-not type forms yet.
+The empty tuple `()` is valid; trailing commas remain errors. Brackets, braces,
+and literals are not type forms yet.
 
 As in TypeScript, `&` binds more tightly than `|`: `A | B & C` means
 `A | (B & C)`. A singleton tuple overrides precedence: `(A | B) & C`.
@@ -169,6 +172,8 @@ let ty = tuple.node(tuple.root()).unwrap().children()[0];
 let tuple_node = tuple.node(ty).unwrap().children()[0];
 assert_eq!(tuple.node(tuple_node).unwrap().kind(), CstKind::Tuple);
 assert!(parse_type(lex("(Foo)")).diagnostics().is_empty());
+assert!(parse_type(lex("()")).diagnostics().is_empty());
+assert!(parse_type(lex("Corge(Quxx, Foo)")).diagnostics().is_empty());
 assert!(!parse_type(lex("(Foo,)")).diagnostics().is_empty());
 
 let mixed = parse_type(lex("A | B & C"));
@@ -183,10 +188,12 @@ assert!(union.children().iter().any(|id|
 Grammar nodes have kinds `Type`, `TypeRef`, `TypeSegment`, and `GenericArguments`.
 Union operands form one flat `Union` node; intersection operands form a flat
 `Intersection` node. Each is emitted only when its operator occurs, so single
-operands get no redundant infix node. Every tuple, including a singleton, has a
-`Tuple` node whose sole child is the original `Group(Parenthesis)`. The group
+operands get no redundant infix node. Every tuple, including an empty or singleton
+tuple, has a `Tuple` node whose sole child is the original `Group(Parenthesis)`. The group
 retains its real delimiters and contains the parsed elements, commas, and trivia.
 Use the group's delimiter accessors to inspect its opener and closer.
+A reference's suffix is a direct `Tuple` child of `TypeRef`, after its segments.
+Absent and empty suffixes remain distinct: `Foo` has no tuple, while `Foo()` does.
 Skipped malformed input appears under `Error` nodes without losing tokens.
 Recovered nodes can be incomplete or contain invalid grammar; their kinds do not
 guarantee validity. Argument lists expose real opening and closing tokens through
@@ -232,14 +239,20 @@ checks. Function syntax itself is not implemented.
 
 ## Type definitions
 
-`parse_type_definition(lexed)` parses `type Name [<Parameters>] [= Type]`, optionally
-surrounded by parentheses. The body is optional, including for a standalone
+`parse_type_definition(lexed)` parses `type Name [<Parameters>] [Tuple] [= Type]`,
+optionally surrounded by parentheses. The body is optional, including for a standalone
 definition. If `=` is present, a body is required. The parameter
 list may be absent, empty (`<>`), or contain comma-separated identifier names.
 Parameters are declarations, not types: `T` is allowed, but `module::T` and
 `Box<T>` are not. Trailing commas are errors. The body uses the type
 grammar described above, including unions, intersections, declarations, and its
 shared depth limit.
+
+The optional header tuple follows the parameters and precedes `=`. Its elements
+are full types, not identifier-only declarations, and it may be empty. For
+example, `type Foo<A, B>(Bar, type Baz)` has two generic parameters and a tuple
+containing a reference and a declaration; `type Baz(Qux) = Corge` also has a body.
+The parser records these forms without deciding the tuple suffix's meaning.
 
 ```rust
 use phay_syntax::{cst::CstKind, lex, parse_type_definition};
@@ -254,15 +267,19 @@ assert_eq!(cst.source().slice(definition), Some(source));
 assert!(parse_type_definition(lex("type Count = Int")).diagnostics().is_empty());
 assert!(parse_type_definition(lex("type Unit<> = Core::Unit")).diagnostics().is_empty());
 assert!(parse_type_definition(lex("(type tag)")).diagnostics().is_empty());
+assert!(parse_type_definition(lex("type Foo<A, B>(Bar, type Baz)")).diagnostics().is_empty());
+assert!(parse_type_definition(lex("type Baz(Qux) = Corge")).diagnostics().is_empty());
 let broken = parse_type_definition(lex("type Box<T,> = T"));
 assert_eq!(broken.diagnostics()[0].to_string(), "expected identifier");
 ```
 
 Definitions have kind `TypeDefinition`, with an optional `TypeParameters` node
-containing identifier tokens and an optional `Type` node for the body. Parameter
-lists expose their real delimiters through the same accessors as argument lists.
+containing identifier tokens, an optional direct `Tuple` child for the header
+suffix, and an optional `Type` node for the body. Parameter lists expose their real
+delimiters through the same accessors as argument lists.
 Malformed input remains in the CST, with local recovery and no synthetic tokens.
-An incomplete parameter list can stop at `=` so the body is still parsed.
+An incomplete parameter list can stop at a tuple or `=` so the suffix and body
+are still parsed.
 Extra significant input, including a second definition, is an error.
 Use `parse_type` for a union or intersection of definitions or a multi-element
 tuple. These are type expressions, not single definitions. Singleton wrappers

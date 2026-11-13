@@ -8,7 +8,8 @@
 //! [`parse_type`] also groups its input, then recognizes one type: references,
 //! unions, intersections, definitions, and tuples (including singleton grouping).
 //! Grammar errors recover locally while preserving all original tokens.
-//! [`parse_type_definition`] recognizes `type Name [<Parameters>] [= Type]`,
+//! References may end in a tuple, as in `Foo<A>(B)`, and tuples may be empty.
+//! [`parse_type_definition`] recognizes `type Name [<Parameters>] [Tuple] [= Type]`,
 //! optionally inside singleton tuples, with identifier-only parameter declarations.
 //!
 //! Inspect [`Lexed::tokens`] for the flat stream, or pass the result to [`group`]
