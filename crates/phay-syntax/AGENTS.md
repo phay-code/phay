@@ -38,6 +38,9 @@ modules.
   integer/decimal/rational classification and exact spelling. Do not convert
   numeric values or validate rational denominators.
   Rationals require adjacent digit runs around `/`; preserve comment openers.
+- Retain one leading `-` inside a numeric token only when an ASCII digit
+  immediately follows it. Standalone or whitespace-separated `-` remains invalid.
+  Interpret the sign only in later stages; rational denominators remain digit runs.
 - Add fixed token variants and spelling entries in `src/token.rs`. Keep
   operators longest-first and keywords alphabetical; preserve table invariant
   tests and update the exhaustive test category match for new variants.

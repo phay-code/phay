@@ -73,15 +73,24 @@ CR or LF, leaving line endings to whitespace scanning. Block comments track
 nesting with a depth counter, so nested comments do not consume call-stack space.
 Whitespace runs and individual comments remain separate trivia tokens.
 
-After an initial run of ASCII digits, the scanner accepts either a dot and
+All numeric forms may begin with one adjacent `-` followed by an ASCII digit.
+The sign remains in the token spelling without computing a negative value.
+A standalone `-` is invalid, and whitespace or comments cannot join it to a
+later number. Repeated signs recover token by token: `--1` produces an invalid
+`-` followed by integer `-1`. Without an intervening operator, `1-2` is integer
+`1` followed by integer `-2`; the lexer does not infer subtraction.
+
+After the initial digit run, the scanner accepts either a dot and
 another digit run (decimal), or a slash and another digit run (rational).
-A rational follows `[0-9]+/[0-9]+`; its single token includes the slash, with no
+A rational follows `-?[0-9]+/[0-9]+`; its single token includes the slash, with no
 whitespace or comments inside it. This keeps fractional spelling lexical rather
 than constructing a division expression. Values are not converted or reduced,
 and zero denominators are not checked. `1/2/3` becomes a rational, a slash, and an
 integer. The denominator ends at its last digit, so `1/2.3` becomes rational `1/2`,
 invalid `.`, and integer `3`. Comment openers remain intact: `1//2` starts a line
 comment after integer `1`, and `1/*2*/` retains a block comment.
+The optional sign belongs to the whole rational, not its denominator: `1/-2`
+is integer `1`, slash, and integer `-2`.
 
 Token recognition is not validation of a larger construct. For example, `12e3`
 becomes an integer and an identifier rather than an invalid number. Grammar

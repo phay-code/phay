@@ -75,6 +75,8 @@ pub enum Token {
 ///
 /// [`crate::lex`] retains leading and trailing zeros without numeric conversion
 /// or range checks. These variants classify spelling, not machine numeric types.
+/// Each spelling may include one adjacent leading `-`; interpreting that sign
+/// as a negative value belongs to later stages.
 /// Constructing a value does not validate its spelling.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NumericLiteral {

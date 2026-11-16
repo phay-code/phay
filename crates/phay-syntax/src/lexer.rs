@@ -15,7 +15,8 @@ use crate::token::{KEYWORDS, NumericLiteral, OPERATORS, Token};
 ///
 /// Identifiers use `[A-Za-z_][A-Za-z0-9_]*`. Numbers contain ASCII digits, with
 /// digits on both sides of `.` for decimals or `/` for rationals. No whitespace
-/// is allowed inside a numeric token, and rational denominators may be zero.
+/// is allowed inside a numeric token. One adjacent leading `-` is retained as
+/// part of any numeric spelling, and rational denominators may be zero.
 /// All forms use [`Token::NumericLiteral`], with [`NumericLiteral`] retaining
 /// their classification and exact spelling without numeric conversion.
 /// Strings and comments accept UTF-8 text. Quoted strings retain escapes without
@@ -185,7 +186,14 @@ impl Scanner {
         if ch.is_ascii_alphabetic() || ch == '_' {
             return self.scan_identifier();
         }
-        if ch.is_ascii_digit() {
+        if ch.is_ascii_digit()
+            || (ch == '-'
+                && self
+                    .remaining()
+                    .as_bytes()
+                    .get(1)
+                    .is_some_and(u8::is_ascii_digit))
+        {
             return self.scan_number();
         }
         if ch == '"' {
@@ -225,12 +233,16 @@ impl Scanner {
         }
     }
 
-    /// Requires an ASCII digit at the cursor. Scans an integer, decimal, or
-    /// rational. A dot or slash is consumed only when immediately followed by an
-    /// ASCII digit; decimal and denominator runs end the token. This leaves
-    /// comment openers and incomplete slash forms to the main scan loop.
+    /// Requires an ASCII digit, or `-` immediately followed by one, at the cursor.
+    /// Scans an integer, decimal, or rational, retaining an optional leading `-`.
+    /// A dot or slash is consumed only when immediately followed by an ASCII
+    /// digit; decimal and denominator runs end the token. This leaves comment
+    /// openers and incomplete slash forms to the main scan loop.
     fn scan_number(&mut self) -> Token {
         let start = self.offset;
+        if self.peek() == Some('-') {
+            self.offset += 1;
+        }
         self.scan_digits();
         if self.remaining().starts_with('.')
             && self
@@ -534,7 +546,7 @@ mod tests {
     fn fragmented_source() -> impl Strategy<Value = String> {
         let fragment = prop_oneof![
             4 => prop::sample::select(vec![
-                "type", "name", "0", "001.25", "123/456", "1/0", ".", "/", "//", "/*", "*/",
+                "type", "name", "0", "001.25", "123/456", "1/0", "-", "--", "-42", "-1.5", "-1/0", ".", "/", "//", "/*", "*/",
                 "!", "&", "|", ",", "(", ")", "{", "}", "[", "]", "=", "<", ">", ":", "::",
                 "\"", "\\", "\\q", "\\\"", "\\\\", "\"café\"", "é", "🦀", "@",
                 " ", "\t", "\r", "\n", "\r\n", "\0",
@@ -559,20 +571,20 @@ mod tests {
                 !KEYWORDS.iter().any(|(keyword, _)| *keyword == name)
             })
             .prop_map(|text| (text.clone(), Token::Identifier(text)));
-        let integer = "[0-9]{1,40}".prop_map(|text| {
+        let integer = "-?[0-9]{1,40}".prop_map(|text| {
             (
                 text.clone(),
                 Token::NumericLiteral(NumericLiteral::Integer(text)),
             )
         });
-        let decimal = ("[0-9]{1,40}", "[0-9]{1,40}").prop_map(|(whole, fraction)| {
+        let decimal = ("-?[0-9]{1,40}", "[0-9]{1,40}").prop_map(|(whole, fraction)| {
             let text = format!("{whole}.{fraction}");
             (
                 text.clone(),
                 Token::NumericLiteral(NumericLiteral::Decimal(text)),
             )
         });
-        let rational = ("[0-9]{1,40}", "[0-9]{1,40}").prop_map(|(numerator, denominator)| {
+        let rational = ("-?[0-9]{1,40}", "[0-9]{1,40}").prop_map(|(numerator, denominator)| {
             let text = format!("{numerator}/{denominator}");
             (
                 text.clone(),
@@ -735,6 +747,7 @@ mod tests {
             "type Name = (Int | [123, 001.050]) // café\r\n",
             "foo<baz::qux<A, B>>::bar<corge>",
             "001/002, 1/0, 1/ /*é*/ 2, 3//4\r\n5/6",
+            "-42, -001.0200, -123/000, --1, - /*é*/ 2, 1/-2",
             r#""café 🦀 \" \\ \n \r \t \0 \q"type"#,
             "/* outer\n /* nested 🦀 */ é */type",
             "@é\"bad\\q\\\r\ntype Next = Int /* unclosed",
@@ -1400,22 +1413,154 @@ mod tests {
 
     #[test]
     fn numbers_preserve_spelling_without_conversion() {
-        for integer in ["0", "001", "123", "99999999999999999999999999999999999999"] {
+        for integer in [
+            "0",
+            "001",
+            "123",
+            "99999999999999999999999999999999999999",
+            "-0",
+            "-001",
+            "-123",
+        ] {
             assert_tokens(
                 integer,
                 &[Token::NumericLiteral(NumericLiteral::Integer(
                     integer.into(),
                 ))],
             );
+            assert_diagnostics(integer, &[]);
         }
-        for decimal in ["0.0", "001.0200", "123.456"] {
+        for decimal in [
+            "0.0",
+            "001.0200",
+            "123.456",
+            "-0.0",
+            "-001.0200",
+            "-123.456",
+        ] {
             assert_tokens(
                 decimal,
                 &[Token::NumericLiteral(NumericLiteral::Decimal(
                     decimal.into(),
                 ))],
             );
+            assert_diagnostics(decimal, &[]);
         }
+    }
+
+    #[test]
+    fn negative_signs_require_adjacency_and_repeated_signs_recover_individually() {
+        for (spelling, literal) in [
+            ("42", NumericLiteral::Integer("42".into())),
+            ("1.5", NumericLiteral::Decimal("1.5".into())),
+            ("1/2", NumericLiteral::Rational("1/2".into())),
+        ] {
+            for gap in [" ", "\t", "\r\n", "/*é*/"] {
+                let source = format!("-{gap}{spelling}");
+                assert_tokens(
+                    &source,
+                    &[
+                        Token::Invalid("-".into()),
+                        Token::Trivia(gap.into()),
+                        Token::NumericLiteral(literal.clone()),
+                    ],
+                );
+                assert_diagnostics(
+                    &source,
+                    &[Diagnostic {
+                        kind: DiagnosticKind::UnrecognizedCharacter { character: '-' },
+                        span: Span { start: 0, end: 1 },
+                    }],
+                );
+            }
+        }
+        for count in 1..=4 {
+            let source = format!("{}1.5", "-".repeat(count));
+            let mut expected = vec![Token::Invalid("-".into()); count - 1];
+            expected.push(Token::NumericLiteral(NumericLiteral::Decimal(
+                "-1.5".into(),
+            )));
+            assert_tokens(&source, &expected);
+            let errors: Vec<_> = (0..count - 1)
+                .map(|start| Diagnostic {
+                    kind: DiagnosticKind::UnrecognizedCharacter { character: '-' },
+                    span: Span {
+                        start,
+                        end: start + 1,
+                    },
+                })
+                .collect();
+            assert_diagnostics(&source, &errors);
+        }
+        assert_tokens("-", &[Token::Invalid("-".into())]);
+        assert_diagnostics(
+            "-",
+            &[Diagnostic {
+                kind: DiagnosticKind::UnrecognizedCharacter { character: '-' },
+                span: Span { start: 0, end: 1 },
+            }],
+        );
+        assert_tokens(
+            "-.5",
+            &[
+                Token::Invalid("-".into()),
+                Token::Invalid(".".into()),
+                Token::NumericLiteral(NumericLiteral::Integer("5".into())),
+            ],
+        );
+    }
+
+    #[test]
+    fn signed_numbers_preserve_token_comment_and_rational_boundaries() {
+        let integer = |text: &str| Token::NumericLiteral(NumericLiteral::Integer(text.into()));
+        let rational = |text: &str| Token::NumericLiteral(NumericLiteral::Rational(text.into()));
+        for (source, expected) in [
+            ("1-2", vec![integer("1"), integer("-2")]),
+            ("1/-2", vec![integer("1"), Token::Slash, integer("-2")]),
+            ("-1/-2", vec![integer("-1"), Token::Slash, integer("-2")]),
+            (
+                "-1//2\n-3/4",
+                vec![
+                    integer("-1"),
+                    Token::Trivia("//2".into()),
+                    Token::Trivia("\n".into()),
+                    rational("-3/4"),
+                ],
+            ),
+            (
+                "-1/*2*/-3.5",
+                vec![
+                    integer("-1"),
+                    Token::Trivia("/*2*/".into()),
+                    Token::NumericLiteral(NumericLiteral::Decimal("-3.5".into())),
+                ],
+            ),
+            (
+                "-1/2..-3",
+                vec![rational("-1/2"), Token::DotDot, integer("-3")],
+            ),
+        ] {
+            assert_tokens(source, &expected);
+            assert_diagnostics(source, &[]);
+        }
+    }
+
+    #[test]
+    fn negative_numeric_spellings_inside_strings_and_comments_stay_in_payloads() {
+        let source = "\"-42\" /*-1.5*/ //-1/2\n-3";
+        assert_tokens(
+            source,
+            &[
+                Token::StringLiteral("\"-42\"".into()),
+                Token::Trivia(" ".into()),
+                Token::Trivia("/*-1.5*/".into()),
+                Token::Trivia(" ".into()),
+                Token::Trivia("//-1/2".into()),
+                Token::Trivia("\n".into()),
+                Token::NumericLiteral(NumericLiteral::Integer("-3".into())),
+            ],
+        );
+        assert_diagnostics(source, &[]);
     }
 
     #[test]
@@ -1426,6 +1571,9 @@ mod tests {
             "0/1".to_owned(),
             "1/0".to_owned(),
             "0/000".to_owned(),
+            "-00123/004560".to_owned(),
+            "-1/0".to_owned(),
+            "-0/000".to_owned(),
             format!("{}/{}", "9".repeat(4096), "0".repeat(4096)),
         ] {
             assert_tokens(
@@ -1605,9 +1753,9 @@ mod tests {
             );
         }
         assert_tokens(
-            "-1",
+            "+1",
             &[
-                Token::Invalid("-".into()),
+                Token::Invalid("+".into()),
                 Token::NumericLiteral(NumericLiteral::Integer("1".into())),
             ],
         );

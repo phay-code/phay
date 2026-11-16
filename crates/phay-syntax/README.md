@@ -51,8 +51,11 @@ not validate path or record grammar.
 Identifiers use `[A-Za-z_][A-Za-z0-9_]*`. Integers contain ASCII digits;
 decimals require digits on both sides of the dot. Rationals use `[0-9]+/[0-9]+`,
 with no whitespace around the slash; `123 / 456` remains separate tokens.
-Zero denominators are accepted without value validation. Signs, exponents, digit
-separators, suffixes, and base prefixes are not recognized as part of a numeric literal.
+Each numeric form may have one adjacent leading `-`, as in `-42`, `-1.5`, or
+`-123/456`. The sign is retained without interpreting its value. A standalone
+`-` or one separated from the digits by whitespace or a comment remains invalid.
+Zero denominators are accepted without value validation. Plus signs, exponents,
+digit separators, suffixes, and base prefixes are not part of a numeric literal.
 For example, `12e3` becomes an integer and an identifier, not a lexical error.
 
 Numeric tokens use `Token::NumericLiteral` with a `NumericLiteral` payload that
@@ -61,13 +64,13 @@ distinguishes integer, decimal, and rational spellings:
 ```rust
 use phay_syntax::{lex, token::{NumericLiteral, Token}};
 
-let lexed = lex("007 001.0200 123/456");
+let lexed = lex("007 -001.0200 -123/456");
 assert_eq!(lexed.tokens()[0],
     Token::NumericLiteral(NumericLiteral::Integer("007".into())));
 assert_eq!(lexed.tokens()[2],
-    Token::NumericLiteral(NumericLiteral::Decimal("001.0200".into())));
+    Token::NumericLiteral(NumericLiteral::Decimal("-001.0200".into())));
 assert_eq!(lexed.tokens()[4],
-    Token::NumericLiteral(NumericLiteral::Rational("123/456".into())));
+    Token::NumericLiteral(NumericLiteral::Rational("-123/456".into())));
 ```
 
 Strings and comments accept UTF-8 text, and block comments nest. Literal values
