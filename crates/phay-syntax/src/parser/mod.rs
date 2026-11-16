@@ -34,7 +34,7 @@ mod types;
 pub const MAX_TYPE_NESTING: usize = 64;
 
 /// Parses one complete type, including references, unions, intersections, definitions,
-/// tuples, and records.
+/// tuples, records, and string singleton types.
 ///
 /// Consumes lexical output, groups fixed delimiters, and always returns a lossless
 /// CST. Original tokens, IDs, text, and lexical diagnostics are retained.
@@ -60,6 +60,11 @@ pub const MAX_TYPE_NESTING: usize = 64;
 /// `{ foo: SomeType, bar: type OtherType, .. }`. Property values are full types.
 /// Records may be empty and permit a trailing comma. Marker placement and
 /// multiplicity, duplicate names, and other semantic restrictions are not checked.
+///
+/// String literals are singleton types: `"open" | "closed"`. Their original
+/// tokens are retained under [`CstKind::StringLiteralType`], without decoding
+/// escapes or computing type meaning. Malformed strings keep their lexical
+/// diagnostics. Numeric literal types are not supported.
 ///
 /// Errors are available through [`Cst::diagnostics`]. Recovery retains skipped
 /// input in [`CstKind::Error`] nodes and resumes at local path/list/infix boundaries.
@@ -523,12 +528,25 @@ mod tests {
                     assert!(matches!(
                         constructs[0],
                         CstKind::TypeRef
+                            | CstKind::StringLiteralType
                             | CstKind::Union
                             | CstKind::Intersection
                             | CstKind::TypeDefinition
                             | CstKind::Tuple
                             | CstKind::Record
                             | CstKind::Error
+                    ));
+                }
+                if node.kind() == CstKind::StringLiteralType {
+                    let significant: Vec<_> = node
+                        .children()
+                        .iter()
+                        .filter(|id| !matches!(cst.token(**id), Some(Token::Trivia(_))))
+                        .collect();
+                    assert_eq!(significant.len(), 1);
+                    assert!(matches!(
+                        cst.token(*significant[0]),
+                        Some(Token::StringLiteral(_))
                     ));
                 }
                 if matches!(node.kind(), CstKind::Tuple | CstKind::Record) {
@@ -654,7 +672,7 @@ mod tests {
                 vec!["B", " C"],
             ),
             ("A<::B,C>", Expected::Item("type"), vec!["B", "C"]),
-            ("A<\"x,y>\",B>", Expected::Item("type"), vec!["B"]),
+            ("A<[\"x,y>\"],B>", Expected::Item("type"), vec!["B"]),
         ] {
             let cst = assert_parse(source);
             assert_eq!(cst.diagnostics().len(), 1, "{source:?}");

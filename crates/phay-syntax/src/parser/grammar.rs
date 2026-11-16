@@ -16,8 +16,10 @@ pub(super) enum GrammarKind {
     TypeDefinition,
     /// Identifier-only parameter declarations; an empty list is valid.
     TypeParameters,
-    /// A type expression containing a reference, infix form, definition, tuple, or record.
+    /// A type expression containing an atom or infix form.
     Type,
+    /// One original string literal token used as a singleton type, with leading trivia.
+    StringLiteralType,
     /// A tuple around one original parenthesis group, including empty/singleton tuples.
     Tuple,
     /// A record around its original brace group.

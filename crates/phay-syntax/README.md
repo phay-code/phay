@@ -145,7 +145,16 @@ definitions, unions, and intersections. One-element tuples `(Foo)` and `(Foo,)` 
 same type as `Foo`, so it also makes grouping explicit.
 The empty tuple `()` is valid. All lists allow one trailing comma after an
 element, but comma-only lists such as `(,)` and `Foo<,>` are errors. Brace-delimited
-records are also types; brackets and literals are not type forms yet.
+records and string literals are also types; brackets and numeric literals are
+not type forms yet.
+
+A string literal used as a type denotes exactly that string value, a *singleton
+type*. For example, `"open" | "closed"` describes either of two string values.
+String types can occur anywhere a type is expected, including generic arguments
+(`Box<"tag">`), tuples, definition bodies, and record values
+(`{ kind: "circle", radius: Number }`). Record property names remain identifiers.
+The parser retains spelling and escapes without decoding values or checking
+singleton-type semantics.
 
 As in TypeScript, `&` binds more tightly than `|`: `A | B & C` means
 `A | (B & C)`. A singleton tuple overrides precedence: `(A | B) & C`.
@@ -180,6 +189,10 @@ assert!(parse_type(lex("(Foo,)")).diagnostics().is_empty());
 assert!(parse_type(lex("Box<Foo,>")).diagnostics().is_empty());
 assert!(!parse_type(lex("(,)")).diagnostics().is_empty());
 
+let status = parse_type(lex(r#"type Status = "open" | "closed""#));
+assert!(status.diagnostics().is_empty());
+assert!(parse_type(lex(r#"Box<"tag">"#)).diagnostics().is_empty());
+
 let mixed = parse_type(lex("A | B & C"));
 assert!(mixed.diagnostics().is_empty());
 let ty = mixed.node(mixed.root()).unwrap().children()[0];
@@ -198,6 +211,9 @@ retains its real delimiters and contains the parsed elements, commas, and trivia
 Use the group's delimiter accessors to inspect its opener and closer.
 A reference's suffix is a direct `Tuple` child of `TypeRef`, after its segments.
 Absent and empty suffixes remain distinct: `Foo` has no tuple, while `Foo()` does.
+Each string type has a `StringLiteralType` node containing the original
+`StringLiteral` token and any leading trivia. Malformed strings keep this shape
+and their lexical diagnostics.
 Skipped malformed input appears under `Error` nodes without losing tokens.
 Recovered nodes can be incomplete or contain invalid grammar; their kinds do not
 guarantee validity. Argument lists expose real opening and closing tokens through

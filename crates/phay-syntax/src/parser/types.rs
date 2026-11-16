@@ -1,5 +1,5 @@
 //! Recursive-descent recognition of unions, intersections, references, definitions,
-//! tuples, and records.
+//! tuples, records, and string literal types.
 //!
 //! Each grammar rule has its own parser. Type references keep path segments as
 //! siblings, as do operands within a union or intersection. Intersections bind
@@ -39,12 +39,12 @@ pub(super) fn parse_type(
     })
 }
 
-/// Types can begin with a reference, a declaration, a tuple, or a record group.
+/// Types can begin with a reference, declaration, tuple, record, or string literal.
 /// This deliberately permits declarations in generic arguments and both infix forms.
 pub(super) fn starts_type(cursor: &Cursor<'_>) -> bool {
     matches!(
         cursor.peek_token(),
-        Some(Token::Identifier(_) | Token::Type)
+        Some(Token::Identifier(_) | Token::Type | Token::StringLiteral(_))
     ) || at_parentheses(cursor)
         || at_group(cursor, Delimiter::Brace)
 }
@@ -150,9 +150,32 @@ fn parse_atom(
         definitions::parse_definition(cursor, events, recovery)
     } else if matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
         parse_type_ref(cursor, events, recovery)
+    } else if matches!(cursor.peek_token(), Some(Token::StringLiteral(_))) {
+        parse_string_literal_type(cursor, events)
     } else {
         Err(cursor.error(Expected::Item("type")))
     }
+}
+
+/// Parses one string token as a singleton type without decoding its spelling.
+/// Lexically malformed strings retain this shape and their existing diagnostics.
+/// No suffix or recursive nesting budget belongs to a literal.
+fn parse_string_literal_type(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+) -> Result<(), ParseError> {
+    if !matches!(cursor.peek_token(), Some(Token::StringLiteral(_))) {
+        return Err(cursor.error(Expected::Item("type")));
+    }
+    parse_node(
+        GrammarKind::StringLiteralType,
+        cursor,
+        events,
+        |cursor, _| {
+            cursor.bump();
+            Ok(())
+        },
+    )
 }
 
 /// Parses a possibly empty tuple, including singleton grouping and suffix tuples.
@@ -420,6 +443,249 @@ mod tests {
                 CstKind::Group(crate::token::Delimiter::Parenthesis),
             ),
         )
+    }
+
+    #[test]
+    fn string_literal_types_are_valid_in_every_type_position() {
+        for source in [
+            r#""""#,
+            r#""é🦀""#,
+            r#""quote: \" slash: \\ newline: \n return: \r tab: \t nul: \0""#,
+            r#""open" | "closed""#,
+            r#""tag" & Named"#,
+            r#"Box<"tag", ("open" | "closed"),>"#,
+            r#"("first", "second",)"#,
+            r#"module::Foo<"tag">("value",)"#,
+            r#"type Tag<T>("header",) = "body""#,
+            r#"{ kind: "circle", radius: Number, nested: { kind: "point" } }"#,
+            r#"Box<type Tag = "a" | "b">"#,
+            r#"A<"x,y>",B>"#,
+        ] {
+            assert!(checked(source).diagnostics().is_empty(), "{source:?}");
+        }
+        for source in [
+            r#"type Status = "open" | "closed""#,
+            r#"(type Tag("header",) = "body",)"#,
+        ] {
+            assert!(
+                assert_parse_with(source, parse_type_definition)
+                    .diagnostics()
+                    .is_empty()
+            );
+        }
+        for source in [
+            "12",
+            "1.2",
+            r#"{ "kind": "circle" }"#,
+            r#"type "name" = A"#,
+            r#"type Tag<"parameter"> = A"#,
+            r#""tag"<A>"#,
+            r#""tag"::Name"#,
+            r#""tag"(A)"#,
+        ] {
+            assert!(!checked(source).diagnostics().is_empty(), "{source:?}");
+        }
+        for source in [r#""tag""#, r#"("tag",)"#] {
+            assert!(
+                !assert_parse_with(source, parse_type_definition)
+                    .diagnostics()
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn string_literal_nodes_preserve_the_original_token_spelling_and_trivia() {
+        let spelling = r#""é🦀 \" \\ \n | & : .. <>(){}[]""#;
+        let source = format!(" /*lead*/ {spelling} /*tail*/ ");
+        let cst = checked(&source);
+        assert!(cst.diagnostics().is_empty());
+        let ty = child(&cst, cst.root(), CstKind::Type);
+        let literal = child(&cst, ty, CstKind::StringLiteralType);
+        let token = cst
+            .node(literal)
+            .unwrap()
+            .children()
+            .iter()
+            .copied()
+            .find(|id| matches!(cst.token(*id), Some(Token::StringLiteral(_))))
+            .unwrap();
+        assert_eq!(
+            cst.source().slice(literal),
+            Some(format!(" /*lead*/ {spelling}").as_str())
+        );
+        assert_eq!(cst.source().slice(token), Some(spelling));
+        assert_eq!(
+            cst.token(token),
+            Some(&Token::StringLiteral(spelling.to_owned()))
+        );
+        assert_eq!(
+            cst.node(cst.root())
+                .unwrap()
+                .children()
+                .last()
+                .and_then(|id| cst.source().slice(*id)),
+            Some(" ")
+        );
+        assert_eq!(
+            cst.tree(cst.root()).unwrap().to_string(),
+            concat!(
+                "Root\n",
+                "  Type\n",
+                "    StringLiteralType\n",
+                "      Trivia \" \"\n",
+                "      Trivia \"/*lead*/\"\n",
+                "      Trivia \" \"\n",
+                "      StringLiteral \"\\\"é🦀 \\\\\\\" \\\\\\\\ \\\\n | & : .. <>(){}[]\\\"\"\n",
+                "  Trivia \" \"\n",
+                "  Trivia \"/*tail*/\"\n",
+                "  Trivia \" \"",
+            )
+        );
+    }
+
+    #[test]
+    fn string_literal_operands_follow_existing_precedence_and_body_association() {
+        let literal = |text: &str| Shape::StringLiteral(format!("\"{text}\""));
+        for (source, expected) in [
+            (
+                r#""a" | "b" & A"#,
+                Shape::Union(vec![
+                    literal("a"),
+                    Shape::Intersection(vec![literal("b"), Shape::Ref(vec![])]),
+                ]),
+            ),
+            (
+                r#"("a" | "b") & "c""#,
+                Shape::Intersection(vec![
+                    Shape::Union(vec![literal("a"), literal("b")]),
+                    literal("c"),
+                ]),
+            ),
+            (
+                r#""a" & type Tag = "b" | "c""#,
+                Shape::Intersection(vec![
+                    literal("a"),
+                    Shape::Declaration(Some(Box::new(Shape::Union(vec![
+                        literal("b"),
+                        literal("c"),
+                    ])))),
+                ]),
+            ),
+        ] {
+            let cst = checked(source);
+            assert!(cst.diagnostics().is_empty());
+            assert_eq!(
+                lowered(&cst, child(&cst, cst.root(), CstKind::Type)),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_strings_remain_literal_types_with_only_their_lexical_errors() {
+        for source in [
+            r#""\q""#,
+            "\"unterminated",
+            "\"dangling\\",
+            "{ kind: \"open\n, next: \"closed\" }",
+        ] {
+            let lexical = lex(source).diagnostics().to_vec();
+            assert!(!lexical.is_empty());
+            let cst = checked(source);
+            assert_eq!(cst.diagnostics(), lexical);
+            assert!(
+                cst.tree(cst.root())
+                    .unwrap()
+                    .to_string()
+                    .contains("StringLiteralType")
+            );
+        }
+    }
+
+    #[test]
+    fn string_type_recovery_retains_later_operands_arguments_and_properties() {
+        for (source, expected, count) in [
+            (r#"Box<"a" "b">"#, Expected::Token(&Token::Comma), 2),
+            (r#"("a" "b",)"#, Expected::Token(&Token::Comma), 2),
+            (r#"Box<"a" |, "b">"#, Expected::Item("type"), 2),
+            (r#"("a" & , "b")"#, Expected::Item("type"), 2),
+            (r#"{ kind: , next: "ok" }"#, Expected::Item("type"), 1),
+            (
+                r#"{ kind "a", next: "b" }"#,
+                Expected::Token(&Token::Colon),
+                2,
+            ),
+            (r#"= "ok""#, Expected::Item("type"), 1),
+            (r#""a" "b""#, Expected::EndOfInput, 1),
+        ] {
+            let cst = checked(source);
+            assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
+            assert_eq!(
+                cst.diagnostics()[0].kind,
+                crate::diagnostic::DiagnosticKind::ExpectedSyntax { expected },
+                "{source:?}"
+            );
+            assert_eq!(
+                cst.tree(cst.root())
+                    .unwrap()
+                    .to_string()
+                    .matches("StringLiteralType")
+                    .count(),
+                count,
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn string_type_recognition_is_immutable_and_leaves_enclosing_syntax() {
+        let cst = group(lex(r#" /*lead*/ "tag" /*tail*/, Next"#));
+        let before = cst.tree(cst.root()).unwrap().to_string();
+        let spans = cst.source().span_count();
+        let mut cursor = Cursor::new(&cst, cst.root()).unwrap();
+        let mut events = Vec::new();
+        parse_type(&mut cursor, &mut events).unwrap();
+        assert_eq!(nodes(&events, cursor.position()).len(), 2);
+        assert_eq!(
+            text(&cst, &cursor, 0..cursor.position()),
+            r#" /*lead*/ "tag""#
+        );
+        assert_eq!(
+            text(&cst, &cursor, cursor.position()..cursor.children.len()),
+            " /*tail*/, Next"
+        );
+        assert!(cursor.at(&Token::Comma));
+        assert_eq!(cst.source().span_count(), spans);
+        assert_eq!(cst.tree(cst.root()).unwrap().to_string(), before);
+    }
+
+    #[test]
+    fn string_literal_types_add_no_recursive_nesting_cost_and_truncate_losslessly() {
+        for (prefix, suffix) in [("Box<", ">"), ("(", ")"), ("{x:", "}"), ("type T = ", "")] {
+            for depth in [crate::MAX_TYPE_NESTING, crate::MAX_TYPE_NESTING + 1] {
+                let cst = checked(&format!(
+                    "{}\"tag\"{}",
+                    prefix.repeat(depth),
+                    suffix.repeat(depth)
+                ));
+                assert_eq!(
+                    cst.diagnostics().len(),
+                    usize::from(depth > crate::MAX_TYPE_NESTING)
+                );
+            }
+        }
+        for source in [
+            r#" /*é🦀*/ type Status = "open" | "closed" & Named"#,
+            r#"Box<"é🦀 \" \\ \n", {kind: "circle"}, ("a", "b",)>"#,
+            "{ kind: \"broken\n, next: \"ok\" }",
+        ] {
+            for end in 0..=source.len() {
+                if source.is_char_boundary(end) {
+                    checked(&source[..end]);
+                }
+            }
+        }
     }
 
     #[test]
@@ -1354,7 +1620,9 @@ mod tests {
             }
         }
         fn atom(tokens: &[&str], position: &mut usize) -> bool {
-            if eat(tokens, position, "A") {
+            if eat(tokens, position, "\"s\"") {
+                true
+            } else if eat(tokens, position, "A") {
                 tokens.get(*position) != Some(&"(") || tuple(tokens, position)
             } else if eat(tokens, position, "type") {
                 eat(tokens, position, "A")
@@ -1438,6 +1706,7 @@ mod tests {
         for alphabet in [
             ["A", "|", "&", "type", "=", "(", ")", ","],
             ["A", "{", "}", ":", "..", ",", "type", "="],
+            ["A", "\"s\"", "|", "&", "(", ")", ",", "="],
         ] {
             for length in 0..=6 {
                 for mut code in 0..alphabet.len().pow(length) {
@@ -1463,6 +1732,8 @@ mod tests {
     /// tuples and infix/declaration association. CST output lowers independently.
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum Shape {
+        /// Exact literal spelling, not its decoded string value.
+        StringLiteral(String),
         Ref(Vec<Shape>),
         RefWithTuple(Vec<Shape>, Vec<Shape>),
         Union(Vec<Shape>),
@@ -1494,6 +1765,7 @@ mod tests {
                 source
             };
             match self {
+                Self::StringLiteral(spelling) => spelling.clone(),
                 Self::Ref(arguments) if arguments.is_empty() => "A".into(),
                 Self::Ref(arguments) => format!("A<{}>", list(arguments)),
                 Self::RefWithTuple(arguments, elements) => format!(
@@ -1562,6 +1834,7 @@ mod tests {
 
         fn normalized(&self) -> Self {
             match self {
+                Self::StringLiteral(spelling) => Self::StringLiteral(spelling.clone()),
                 Self::Tuple(elements) if elements.len() == 1 => elements[0].normalized(),
                 Self::Tuple(elements) => {
                     Self::Tuple(elements.iter().map(Self::normalized).collect())
@@ -1595,6 +1868,15 @@ mod tests {
     fn lowered(cst: &Cst, id: crate::source::CstId) -> Shape {
         let node = cst.node(id).unwrap();
         match node.kind() {
+            CstKind::StringLiteralType => Shape::StringLiteral(
+                node.children()
+                    .iter()
+                    .find_map(|id| match cst.token(*id) {
+                        Some(Token::StringLiteral(spelling)) => Some(spelling.clone()),
+                        _ => None,
+                    })
+                    .unwrap(),
+            ),
             CstKind::Record => {
                 let group = child(cst, id, CstKind::Group(Delimiter::Brace));
                 Shape::Record(
@@ -1708,33 +1990,44 @@ mod tests {
     }
 
     fn shapes() -> BoxedStrategy<Shape> {
-        prop_oneof![Just(Shape::Ref(Vec::new())), Just(Shape::Declaration(None))]
-            .prop_recursive(4, 48, 6, |inner| {
-                prop_oneof![
-                    prop::collection::vec(inner.clone(), 2..5).prop_map(Shape::Union),
-                    prop::collection::vec(inner.clone(), 2..5).prop_map(Shape::Intersection),
-                    prop::collection::vec(inner.clone(), 0..5).prop_map(Shape::Tuple),
-                    prop::collection::vec(prop::option::of(inner.clone()), 0..5)
-                        .prop_map(Shape::Record),
-                    (
-                        prop::collection::vec(inner.clone(), 0..4),
-                        prop::collection::vec(inner.clone(), 0..4)
-                    )
-                        .prop_map(|(args, elements)| Shape::RefWithTuple(args, elements)),
-                    (
-                        prop::collection::vec(inner.clone(), 0..4),
-                        prop::option::of(inner.clone())
-                    )
-                        .prop_map(|(elements, body)| {
-                            Shape::DeclarationWithTuple(elements, body.map(Box::new))
-                        }),
-                    inner
-                        .clone()
-                        .prop_map(|inner| Shape::Declaration(Some(Box::new(inner)))),
-                    prop::collection::vec(inner, 1..4).prop_map(Shape::Ref),
-                ]
-            })
-            .boxed()
+        prop_oneof![
+            Just(Shape::Ref(Vec::new())),
+            Just(Shape::Declaration(None)),
+            prop::sample::select(vec![
+                r#""""#,
+                r#""tag""#,
+                r#""é🦀""#,
+                r#""\"\\\n\t\0""#,
+                r#""|&,:..{}[]()<>""#
+            ])
+            .prop_map(|spelling| Shape::StringLiteral(spelling.to_owned())),
+        ]
+        .prop_recursive(4, 48, 6, |inner| {
+            prop_oneof![
+                prop::collection::vec(inner.clone(), 2..5).prop_map(Shape::Union),
+                prop::collection::vec(inner.clone(), 2..5).prop_map(Shape::Intersection),
+                prop::collection::vec(inner.clone(), 0..5).prop_map(Shape::Tuple),
+                prop::collection::vec(prop::option::of(inner.clone()), 0..5)
+                    .prop_map(Shape::Record),
+                (
+                    prop::collection::vec(inner.clone(), 0..4),
+                    prop::collection::vec(inner.clone(), 0..4)
+                )
+                    .prop_map(|(args, elements)| Shape::RefWithTuple(args, elements)),
+                (
+                    prop::collection::vec(inner.clone(), 0..4),
+                    prop::option::of(inner.clone())
+                )
+                    .prop_map(|(elements, body)| {
+                        Shape::DeclarationWithTuple(elements, body.map(Box::new))
+                    }),
+                inner
+                    .clone()
+                    .prop_map(|inner| Shape::Declaration(Some(Box::new(inner)))),
+                prop::collection::vec(inner, 1..4).prop_map(Shape::Ref),
+            ]
+        })
+        .boxed()
     }
 
     proptest! {
@@ -1985,7 +2278,7 @@ mod tests {
 
     #[test]
     fn invalid_type_starts_fail_without_consuming_or_recording_a_node() {
-        for source in ["", " /*é*/ ", "12", "\"A\"", "::A", "<A>", "[A]", "@", "é"] {
+        for source in ["", " /*é*/ ", "12", "1.2", "::A", "<A>", "[A]", "@", "é"] {
             let tree = group(lex(source));
             let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
             let expected = cursor.error(Expected::Item("type"));

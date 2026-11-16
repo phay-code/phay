@@ -27,9 +27,9 @@ Spans are stored separately from tokens and tree nodes.
 No stage resolves names, checks types, or performs semantic validation.
 The crate is independent of `phay-typing`; a later compiler crate will consume
 both libraries. `parse_type` and `parse_type_definition` group lexical output and
-recognize one type or definition, including unions, intersections, tuples, and records,
-adding grammar nodes and recovering locally. Other type forms, expression
-grammar, and whole programs are not implemented.
+recognize one type or definition, including unions, intersections, tuples, records,
+and string literal types, adding grammar nodes and recovering locally. Other
+type forms, expression grammar, and whole programs are not implemented.
 
 Tokenization, grouping, and grammar parsing are hand-written and specific to
 phay, rather than provided by a configurable parsing library.
@@ -264,7 +264,7 @@ policies around these strict helpers.
 Type             = Union
 Union            = Intersection { "|" Intersection }
 Intersection     = TypeAtom { "&" TypeAtom }
-TypeAtom         = TypeRef | TypeDefinition | Tuple | Record
+TypeAtom         = TypeRef | TypeDefinition | Tuple | Record | StringLiteral
 Tuple            = "(" [ Type { "," Type } [ "," ] ] ")"
 Record           = "{" [ RecordItem { "," RecordItem } [ "," ] ] "}"
 RecordItem       = Property | ".."
@@ -291,6 +291,12 @@ They may be empty or contain `..` markers, with optional trailing commas.
 placement or multiplicity restriction on markers. It accepts
 `{ foo: A, .., bar: B, .., }` and retains duplicate property names for later
 semantic checks. Property names must be identifiers, not strings or expressions.
+
+String literals denote singleton types, each containing exactly one string value.
+For example, `"open" | "closed"` is a union of two singleton types. Strings use
+the same atom precedence and type positions as references, so `Box<"tag">` and
+`{ kind: "circle" }` need no context-specific rules. String literals have no path,
+generic-argument, or tuple suffix. Numeric literal types are unsupported.
 
 A reference may end in one tuple after its entire path, as in `Corge(Quxx, Foo)`
 or `module::Outer<A>::Inner<B>(C, type D)`. The tuple is not part of a path
@@ -369,6 +375,13 @@ scope; each public entry point diagnoses extra significant input after its const
 and retains it in an error node. Seeing `::` or `<` commits to completing that
 construct, rather than accepting the prefix before it when the remaining
 construct is malformed.
+
+The string literal rule wraps one original token in `StringLiteralType`, with
+any consumed leading trivia. An explicit grammar node distinguishes its use as
+a type without changing token identity or storing a decoded value. Even
+lexically malformed strings retain this shape and their existing diagnostics;
+recognition does not validate their spelling again. Literal decoding and
+singleton-type interpretation belong to later stages.
 
 Shared support in `parser/grammar.rs` records start and finish events at raw
 cursor positions, plus explicit group-entry and group-exit events. Positions are
@@ -453,11 +466,11 @@ a union or intersection to finish before the next operand.
 
 Recursive recognition is bounded by `MAX_TYPE_NESTING` (64 active constructs).
 Argument lists, tuple/record interiors, and definition bodies share this budget;
-flat unions and intersections, paths, and parameter declarations do not consume
-it. Rejected lists and bodies are skipped iteratively, while rejected fixed groups stay
-atomic under an error node. The budget is restored for following operands and
-arguments. CST construction, leaf traversal, rendering, and destruction remain
-iterative regardless of rejected input depth.
+flat unions and intersections, paths, string literals, and parameter declarations
+do not consume it. Rejected lists and bodies are skipped iteratively, while
+rejected fixed groups stay atomic under an error node. The budget is restored
+for following operands and arguments. CST construction, leaf traversal,
+rendering, and destruction remain iterative regardless of rejected input depth.
 
 Focused grammar errors use the next token's span, only a fixed group's opener,
 or a zero-width scope boundary. Nesting-limit errors highlight the rejected `<`,

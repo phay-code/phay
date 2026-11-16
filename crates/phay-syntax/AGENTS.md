@@ -23,7 +23,7 @@ modules.
 | `src/diagnostic.rs` | Lexical/grouping/grammar diagnostic data, short messages, and stable merging. |
 | `src/lexer.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
 | `src/parser/mod.rs` | Public single-construct entry points, private cursor/list helpers, and shared end-to-end verification. |
-| `src/parser/types.rs` | Union/intersection/reference/tuple rules, permissive definition operands, and local recovery. |
+| `src/parser/types.rs` | Union/intersection/reference/tuple/string-literal rules, permissive definition operands, and local recovery. |
 | `src/parser/records.rs` | Record atoms, identifier properties with full type values, open markers, and local recovery. |
 | `src/parser/definitions.rs` | Definition headers, possibly empty identifier parameter lists, and declaration recovery. |
 | `src/parser/grammar.rs` | Shared grammar events, recovery state, and iterative synchronization helpers. |
@@ -74,6 +74,10 @@ modules.
   `Record` node, with `RecordProperty` nodes and real `..` tokens in source order.
   Property names are identifiers and values are full types. Preserve every marker
   and duplicate property; defer placement, multiplicity, and uniqueness checks.
+- Accept string literal tokens in every type position under `StringLiteralType`
+  nodes. Preserve original spelling and lexical diagnostics without decoding
+  escapes or interpreting singleton types. Literals have no suffix or recursive
+  nesting cost. Numeric literal types and string-named record properties are unsupported.
 - Keep parameter declarations distinct from type arguments. Parameters accept
   single identifiers only, with an optional empty list and a trailing comma after
   a name. Do not resolve parameter references or reject duplicates in syntax.
