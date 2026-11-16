@@ -57,6 +57,10 @@ pub enum Token {
     LessThan,
     /// `>`.
     GreaterThan,
+    /// The `def` keyword.
+    Def,
+    /// The `let` keyword.
+    Let,
     /// The `type` keyword.
     Type,
     /// An identifier's original spelling.
@@ -118,7 +122,11 @@ pub const OPERATORS: &[(&str, Token)] = &[
 ///
 /// Match only after scanning a complete identifier. Entries contain only fixed
 /// tokens, never variants with string payloads.
-pub const KEYWORDS: &[(&str, Token)] = &[("type", Token::Type)];
+pub const KEYWORDS: &[(&str, Token)] = &[
+    ("def", Token::Def),
+    ("let", Token::Let),
+    ("type", Token::Type),
+];
 
 /// A delimiter pair recognized independently of the language grammar.
 ///
@@ -280,6 +288,8 @@ mod tests {
             Token::LessThan,
             Token::GreaterThan,
             Token::Slash,
+            Token::Def,
+            Token::Let,
             Token::Type,
             Token::Identifier("(".into()),
             Token::StringLiteral("\"()\"".into()),
@@ -357,7 +367,7 @@ mod tests {
                 | Token::Equals
                 | Token::LessThan
                 | Token::GreaterThan => Some(OPERATORS),
-                Token::Type => Some(KEYWORDS),
+                Token::Def | Token::Let | Token::Type => Some(KEYWORDS),
                 Token::Identifier(_)
                 | Token::StringLiteral(_)
                 | Token::NumericLiteral(_)
@@ -404,7 +414,13 @@ mod tests {
     }
 
     #[test]
-    fn type_is_a_keyword() {
-        assert!(KEYWORDS.contains(&("type", Token::Type)));
+    fn keyword_spellings_map_to_their_tokens() {
+        for entry in [
+            ("def", Token::Def),
+            ("let", Token::Let),
+            ("type", Token::Type),
+        ] {
+            assert!(KEYWORDS.contains(&entry), "missing keyword {entry:?}");
+        }
     }
 }

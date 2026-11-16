@@ -1398,6 +1398,16 @@ mod tests {
             "x_2",
             "Type",
             "TYPE",
+            "define",
+            "def_name",
+            "def1",
+            "Def",
+            "DEF",
+            "letter",
+            "let_value",
+            "let1",
+            "Let",
+            "LET",
         ] {
             assert_tokens(name, &[Token::Identifier(name.into())]);
         }
@@ -1409,6 +1419,34 @@ mod tests {
                 Token::Identifier("Type".into()),
             ],
         );
+        assert_tokens(
+            "def let type",
+            &[
+                Token::Def,
+                Token::Trivia(" ".into()),
+                Token::Let,
+                Token::Trivia(" ".into()),
+                Token::Type,
+            ],
+        );
+        assert_diagnostics("def let type", &[]);
+    }
+
+    #[test]
+    fn new_keywords_preserve_trivia_and_stay_inside_string_and_comment_payloads() {
+        let source = "def/*let*/let//def\n\"def let\"";
+        assert_tokens(
+            source,
+            &[
+                Token::Def,
+                Token::Trivia("/*let*/".into()),
+                Token::Let,
+                Token::Trivia("//def".into()),
+                Token::Trivia("\n".into()),
+                Token::StringLiteral("\"def let\"".into()),
+            ],
+        );
+        assert_diagnostics(source, &[]);
     }
 
     #[test]

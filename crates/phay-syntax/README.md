@@ -41,8 +41,11 @@ assert_eq!(reconstructed, source); // Includes the comment and line ending.
 
 The fixed vocabulary is:
 
-- Keyword: `type`. A longer identifier such as `type_name` is not a keyword.
+- Keywords: `def`, `let`, `type`. Longer names such as `define`, `let_value`,
+  and `type_name` remain identifiers. Keyword matching is case-sensitive.
 - Symbols: `::`, `:`, `..`, `/`, `!`, `&`, `|`, `,`, `(`, `)`, `{`, `}`, `[`, `]`, `=`, `<`, `>`.
+
+`def` and `let` are recognized by the lexer but have no parser rules yet.
 
 `::` is one token, preferred over `:` when the colons are adjacent. `..` is also
 one token; a lone `.` remains unrecognized input. Recognizing these symbols does

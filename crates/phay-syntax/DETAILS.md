@@ -53,7 +53,10 @@ the inner variant's name as the numeric token label.
 the scanning implementation. Adding a fixed token requires an enum variant and
 a table entry, not a change to scanning control flow. The operator table is
 longest-first so the scanner takes the first match without sorting at runtime.
-Keyword lookup follows scanning of a complete identifier.
+Keyword lookup follows scanning of a complete identifier and is case-sensitive.
+The keywords are `def`, `let`, and `type`; longer names such as `define` and
+`let_value` remain identifiers. Only `type` has declaration grammar; `def` and
+`let` are currently lexical keywords without parser rules.
 
 Path qualification uses a single `::` token, so whitespace or comments cannot
 split the separator into a path operator. The operator table prefers `::` to the
