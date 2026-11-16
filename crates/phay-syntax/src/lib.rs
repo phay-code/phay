@@ -7,8 +7,8 @@
 //! comments, and malformed text. Literals retain spellings rather than decoded values.
 //! [`parse_type`] also groups its input, then recognizes one type: references,
 //! unions, intersections, definitions, tuples (including singleton grouping),
-//! records with identifier properties and `..` markers, and singleton types for
-//! strings and numbers.
+//! records with identifier properties and `..` markers, function types such as
+//! `(A, B) -> C`, and singleton types for strings and numbers.
 //! Grammar errors recover locally while preserving all original tokens.
 //! References may end in a tuple, as in `Foo<A>(B)`, and tuples may be empty.
 //! [`parse_type_definition`] recognizes `type Name [<Parameters>] [Tuple] [= Type]`,

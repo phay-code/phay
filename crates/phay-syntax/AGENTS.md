@@ -24,6 +24,7 @@ modules.
 | `src/lexer.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
 | `src/parser/mod.rs` | Public single-construct entry points, private cursor/list helpers, and shared end-to-end verification. |
 | `src/parser/types.rs` | Union/intersection/reference/tuple/literal rules, permissive definition operands, and local recovery. |
+| `src/parser/functions.rs` | Tuple-prefixed function types, full return types, and local recovery. |
 | `src/parser/records.rs` | Record atoms, identifier properties with full type values, open markers, and local recovery. |
 | `src/parser/definitions.rs` | Definition headers, possibly empty identifier parameter lists, and declaration recovery. |
 | `src/parser/grammar.rs` | Shared grammar events, recovery state, and iterative synchronization helpers. |
@@ -69,14 +70,20 @@ modules.
   end-of-input error at a token already explained by a missing path segment.
 - Keep type-reference segments and operands within unions/intersections flat, with
   separate parsers for grammar rules. Intersections bind tighter than unions.
-  Generic arguments, tuple/record interiors, and definition bodies recurse
-  back into type parsing; leave name resolution and generic arity checks to later
-  compiler stages.
+  Generic arguments, tuple/record interiors, definition bodies, and function
+  returns recurse back into type parsing; leave name resolution and generic
+  arity checks to later compiler stages.
 - Parse every recognized parenthesis type group as a tuple, including singletons.
   Keep one original group child under each `Tuple` node, with full type elements
   inside the group. Empty tuples and trailing commas after elements are valid. Do not normalize
   singleton tuples away in the lossless CST. The standalone definition entry
   accepts only singleton wrappers around one definition, not multi-element tuples.
+- Parse `Tuple "->" Type` as a function type only in type-atom positions.
+  Retain the parameter `Tuple` under `FunctionType`; reference and definition-header
+  suffixes remain tuples, not functions. Complete return types make arrows
+  right-associative and consume following unions/intersections. Emit a function
+  wrapper only when its real arrow occurs; preserve incomplete functions after
+  recovery without synthesizing return types.
 - Parse brace type groups as records. Keep one original brace group under each
   `Record` node, with `RecordProperty` nodes and real `..` tokens in source order.
   Property names are identifiers and values are full types. Preserve every marker
@@ -115,7 +122,8 @@ modules.
   skipped ranges as error nodes. Strict list helpers themselves do not recover.
   Intersection recovery must leave union pipes to the enclosing union parser.
 - Check `MAX_TYPE_NESTING` before entering an argument list, tuple/record interior,
-  or definition body. All share one budget; restore it for following elements.
+  definition body, or function return type. All share one budget; restore it for
+  following elements.
   Skip rejected lists/bodies iteratively and rejected groups atomically.
 - Materialize events only after immutable cursors drop. Retain the existing root
   ID/span, replace its edges, and keep every old and new arena entry reachable

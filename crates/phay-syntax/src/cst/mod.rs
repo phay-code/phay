@@ -50,7 +50,7 @@ pub enum CstKind {
     /// after a name are valid.
     TypeParameters,
     /// A type expression: a reference, union, intersection, definition, tuple,
-    /// record, or literal type.
+    /// record, function, or literal type.
     Type,
     /// A string singleton type, retaining one original `StringLiteral` token and
     /// any leading trivia. Quotes and escapes are not decoded. Lexically malformed
@@ -67,6 +67,12 @@ pub enum CstKind {
     /// comma; it denotes its element's type.
     /// Delimiter accessors belong to the child group, not this wrapper.
     Tuple,
+    /// A parameter `Tuple`, `->`, and a full return `Type`, with intervening trivia.
+    /// Parameters remain inside the tuple's original parenthesis group.
+    /// Return types consume complete unions and intersections; chained arrows
+    /// associate to the right. Recovery may omit required syntax or retain
+    /// depth-rejected parameters/returns under `Error` nodes.
+    FunctionType,
     /// A record whose sole child is its original brace group. The group contains
     /// `RecordProperty` nodes and `..` tokens in source order, with real commas,
     /// delimiters, and trivia. Marker placement and duplicate names are unchecked.

@@ -24,6 +24,8 @@ pub(super) enum GrammarKind {
     NumericLiteralType,
     /// A tuple around one original parenthesis group, including empty/singleton tuples.
     Tuple,
+    /// A parameter tuple, real arrow, and complete return type, possibly recovered.
+    FunctionType,
     /// A record around its original brace group.
     Record,
     /// A property name, colon, and full type, possibly incomplete after recovery.
@@ -48,7 +50,7 @@ pub(super) enum GrammarKind {
 pub(super) struct Recovery {
     /// Emission-ordered errors, with innermost-first missing closers at shared EOF.
     pub(super) diagnostics: Vec<Diagnostic>,
-    /// Active argument lists, tuple/record interiors, and definition bodies.
+    /// Active argument lists, tuple/record interiors, definition bodies, and function returns.
     pub(super) depth: usize,
 }
 
@@ -108,8 +110,8 @@ pub(super) fn at_group(cursor: &Cursor<'_>, delimiter: Delimiter) -> bool {
 }
 
 /// Checks the shared recursion budget before entering a list, tuple/record
-/// interior, or definition body. The caller owns increment/decrement and the
-/// iterative skip policy when this returns false.
+/// interior, definition body, or function return. The caller owns increment/
+/// decrement and the iterative skip policy when this returns false.
 pub(super) fn can_descend(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool {
     if recovery.depth < MAX_TYPE_NESTING {
         return true;

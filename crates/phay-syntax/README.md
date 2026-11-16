@@ -47,7 +47,7 @@ The fixed vocabulary is:
   `[`, `]`, `=`, `<`, `>`.
 
 `def` and `let` are recognized by the lexer but have no parser rules yet.
-`->` is one atomic `Arrow` token; function types are not parsed yet.
+`->` is one atomic `Arrow` token.
 
 `::` is one token, preferred over `:` when the colons are adjacent. `..` is also
 one token; a lone `.` remains unrecognized input. Recognizing these symbols does
@@ -173,6 +173,13 @@ element, but comma-only lists such as `(,)` and `Foo<,>` are errors. Brace-delim
 records, string literals, and numeric literals are also types. Brackets are not
 type forms yet.
 
+Function types use a parameter tuple and a return type: `() -> R`, `(A) -> B`,
+or `(A, B,) -> C`. Each return is a complete type, so `(A) -> B | C` returns
+`B | C`, and `(A) -> (B) -> C` associates to the right. Group the whole function
+when it is an operand of a larger union: `((A) -> B) | C`.
+Parameters must be parenthesized; `A -> B` is invalid. Reference and definition
+header suffixes remain ordinary tuples, so `Foo(A) -> B` is also invalid.
+
 A string or numeric literal used as a type denotes exactly that value, a
 *singleton type*. For example, `"open" | "closed"` describes either of two string
 values, while `42 | -1.5 | -1/2` describes any of three numbers. Literal types can
@@ -226,6 +233,12 @@ let literal = numeric.node(ty).unwrap().children()[0];
 assert_eq!(numeric.node(literal).unwrap().kind(), CstKind::NumericLiteralType);
 assert_eq!(numeric.source().slice(literal), Some("-001/000"));
 assert!(parse_type(lex("type Code = 42 | -1.5 | -1/2")).diagnostics().is_empty());
+let function = parse_type(lex("(A, B) -> C | D"));
+assert!(function.diagnostics().is_empty());
+let ty = function.node(function.root()).unwrap().children()[0];
+let signature = function.node(ty).unwrap().children()[0];
+assert_eq!(function.node(signature).unwrap().kind(), CstKind::FunctionType);
+assert!(parse_type(lex("Box<(A) -> B, () -> C>")).diagnostics().is_empty());
 
 let mixed = parse_type(lex("A | B & C"));
 assert!(mixed.diagnostics().is_empty());
@@ -249,6 +262,9 @@ Each literal type has a `StringLiteralType` or `NumericLiteralType` node contain
 the original `StringLiteral` or `NumericLiteral` token and any leading trivia.
 Numeric tokens retain their `Integer`, `Decimal`, or `Rational` variant.
 Malformed strings keep their literal-type shape and lexical diagnostics.
+A `FunctionType` contains the parameter `Tuple`, real `Arrow` token, and return
+`Type`, with trivia retained between them. Missing return types produce diagnostics,
+not empty placeholder nodes.
 Skipped malformed input appears under `Error` nodes without losing tokens.
 Recovered nodes can be incomplete or contain invalid grammar; their kinds do not
 guarantee validity. Argument lists expose real opening and closing tokens through
@@ -260,8 +276,8 @@ usually stays at the root or enclosing parsed group. No missing tokens or
 empty placeholder nodes are synthesized.
 
 Recursive nesting is limited to `MAX_TYPE_NESTING` (64 active constructs).
-Generic argument lists, tuple/record interiors, and definition bodies share the
-budget; flat unions, intersections, and paths do not consume it. Deeper input
+Generic argument lists, tuple/record interiors, definition bodies, and function
+returns share the budget; flat unions, intersections, and paths do not consume it. Deeper input
 receives an error and is retained without further recursive recognition. Names
 and generic argument counts are not resolved or semantically checked.
 
@@ -313,7 +329,7 @@ The same body rule applies inside intersections: `A & type B = C | D` means
 `A & (type B = (C | D))`, not `(A & (type B = C)) | D`.
 Enum variant scoping and rejection of declarations in inappropriate contexts
 belong to later compiler stages; this parser preserves their syntax for those
-checks. Function syntax itself is not implemented.
+checks. Function expressions and value declarations are not implemented.
 
 ## Type definitions
 

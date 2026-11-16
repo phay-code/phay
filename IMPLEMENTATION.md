@@ -12,8 +12,8 @@ test inventories, or historical benchmark logs.
 Diagnostics in `phay-syntax` provide structured syntax errors and short messages,
 but no source excerpts, line/column conversion, or terminal/editor rendering.
 Add the remaining type and expression grammar beyond references, unions, intersections,
-definitions, tuples, records, and string and numeric singleton types. Add a
-program-level parser for multiple definitions.
+definitions, tuples, records, function types, and string and numeric singleton
+types. Add a program-level parser for multiple definitions.
 Keep recovery local as more grammatical contexts become available; the standalone
 type and definition entry points reject additional significant input rather than
 parsing another construct.
@@ -27,8 +27,9 @@ Numeric conversion and rational zero-denominator validation also belong to later
 compiler stages.
 
 Type parsing limits active recursive constructs to 64: argument lists,
-tuple and record interiors, and definition bodies share the budget. Supporting deeper
-valid types requires revisiting that limit or replacing recursive recognition;
+tuple and record interiors, definition bodies, and function return types share
+the budget. Supporting deeper valid types requires revisiting that limit or
+replacing recursive recognition;
 rejected text is retained and skipped iteratively.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 

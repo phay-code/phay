@@ -21,6 +21,7 @@ use crate::token::Token;
 
 mod build;
 mod definitions;
+mod functions;
 mod grammar;
 mod records;
 mod types;
@@ -29,12 +30,13 @@ mod types;
 ///
 /// Deeper input is preserved in an error node and skipped iteratively, rather
 /// than descending further on the call stack. Generic argument lists,
-/// tuple/record interiors, and definition bodies share this budget. Flat unions and
-/// intersections, paths, and parameter declarations do not consume it.
+/// tuple/record interiors, definition bodies, and function return types share this
+/// budget. Flat unions and intersections, paths, and parameter declarations do
+/// not consume it.
 pub const MAX_TYPE_NESTING: usize = 64;
 
 /// Parses one complete type, including references, unions, intersections, definitions,
-/// tuples, records, and singleton types for strings and numbers.
+/// tuples, records, function types, and singleton types for strings and numbers.
 ///
 /// Consumes lexical output, groups fixed delimiters, and always returns a lossless
 /// CST. Original tokens, IDs, text, and lexical diagnostics are retained.
@@ -55,6 +57,13 @@ pub const MAX_TYPE_NESTING: usize = 64;
 /// A reference may end in one tuple suffix, as in `module::Foo<A>(B, type C)`.
 /// The suffix belongs to the whole path, not an individual segment, and may be
 /// separated from it by trivia. Its meaning and arity are not checked here.
+///
+/// Function types use a parameter tuple and a complete return type: `() -> R`,
+/// `(A, B) -> C`. Arrows associate to the right, and returns include following
+/// unions/intersections: `(A) -> (B) -> C | D` means `(A) -> ((B) -> (C | D))`.
+/// Group the entire function to put it in a larger union: `((A) -> B) | C`.
+/// Parameter names, type-parameter annotations, and function expressions are not
+/// parsed here. A reference suffix such as `Foo(A)` is not a function parameter list.
 ///
 /// Records contain comma-separated identifier properties and `..` markers:
 /// `{ foo: SomeType, bar: type OtherType, .. }`. Property values are full types.
@@ -536,6 +545,7 @@ mod tests {
                             | CstKind::Intersection
                             | CstKind::TypeDefinition
                             | CstKind::Tuple
+                            | CstKind::FunctionType
                             | CstKind::Record
                             | CstKind::Error
                     ));
@@ -568,6 +578,25 @@ mod tests {
                         })
                     );
                     assert_eq!(cst.source().span(group), Some(span));
+                }
+                if node.kind() == CstKind::FunctionType {
+                    let mut significant = node
+                        .children()
+                        .iter()
+                        .copied()
+                        .filter(|id| !matches!(cst.token(*id), Some(Token::Trivia(_))));
+                    let parameters = significant.next().unwrap();
+                    assert!(matches!(
+                        cst.node(parameters).unwrap().kind(),
+                        CstKind::Tuple | CstKind::Error
+                    ));
+                    assert_eq!(cst.token(significant.next().unwrap()), Some(&Token::Arrow));
+                    for returned in significant {
+                        assert!(matches!(
+                            cst.node(returned).unwrap().kind(),
+                            CstKind::Type | CstKind::Error
+                        ));
+                    }
                 }
                 stack.extend(node.children().iter().rev().copied());
             } else {

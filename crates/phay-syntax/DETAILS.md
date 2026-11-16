@@ -28,9 +28,9 @@ No stage resolves names, checks types, or performs semantic validation.
 The crate is independent of `phay-typing`; a later compiler crate will consume
 both libraries. `parse_type` and `parse_type_definition` group lexical output and
 recognize one type or definition, including unions, intersections, tuples, records,
-and literal types for strings and numbers. Both parsers add grammar nodes and
-recover locally. Other type forms, expression grammar, and whole programs are not
-implemented.
+function types, and literal types for strings and numbers. Both parsers add
+grammar nodes and recover locally. Other type forms, expression grammar, and whole
+programs are not implemented.
 
 Tokenization, grouping, and grammar parsing are hand-written and specific to
 phay, rather than provided by a configurable parsing library.
@@ -60,7 +60,6 @@ The keywords are `def`, `let`, and `type`; longer names such as `define` and
 
 `->` is one `Arrow` token, not a negative sign followed by `>`. Negative numeric
 spellings remain unchanged: `-1->-2` is an integer, an arrow, and an integer.
-Function-type parsing is not implemented.
 
 Path qualification uses a single `::` token, so whitespace or comments cannot
 split the separator into a path operator. The operator table prefers `::` to the
@@ -297,9 +296,10 @@ policies around these strict helpers.
 Type             = Union
 Union            = Intersection { "|" Intersection }
 Intersection     = TypeAtom { "&" TypeAtom }
-TypeAtom         = TypeRef | TypeDefinition | Tuple | Record
+TypeAtom         = TypeRef | TypeDefinition | Tuple | FunctionType | Record
                  | StringLiteral | NumericLiteral
 Tuple            = "(" [ Type { "," Type } [ "," ] ] ")"
+FunctionType     = Tuple "->" Type
 Record           = "{" [ RecordItem { "," RecordItem } [ "," ] ] "}"
 RecordItem       = Property | ".."
 Property         = Identifier ":" Type
@@ -318,6 +318,18 @@ They may be empty (`()`) or end with one trailing comma. Singletons `(Foo)` and
 `(Foo,)` denote the same type as `Foo`, so singleton tuples also express grouping. The syntax
 parser retains all tuple nodes, including singletons; semantic normalization
 belongs to later stages.
+
+Function types use a tuple as their parameter list: `() -> R`, `(A) -> B`, or
+`(A, B,) -> C`. A return is a complete `Type`, so `(A) -> B | C & D` includes the
+union and intersection in its return. This also makes arrows right-associative:
+`(A) -> (B) -> C` means `(A) -> ((B) -> C)`. To combine the whole function with
+another operand, group it: `((A) -> B) | C`. In `X | (A) -> B | C`, the outer
+union contains `X` and a function returning `B | C`.
+Only a tuple type atom can introduce a function. A reference's tuple suffix and
+a definition's header tuple remain distinct syntax, so `A -> B` and
+`Foo(A) -> B` are invalid. Parameter elements and return types use the full type
+grammar, including declarations, nested functions, and records. Parameter names,
+annotations, and constraints are not part of this rule.
 
 Records contain full types as property values: `{ foo: A | B, bar: type C }`.
 They may be empty or contain `..` markers, with optional trailing commas.
@@ -398,13 +410,13 @@ An explicit body also remains greedy inside an intersection: `A & type B = C | D
 means `A & (type B = (C | D))`.
 
 Type rules have separate recursive-descent functions in `parser/types.rs`;
-record rules live in `parser/records.rs`, and definition and parameter rules
-live in `parser/definitions.rs`. The
+record and function rules live in `parser/records.rs` and `parser/functions.rs`,
+and definition and parameter rules live in `parser/definitions.rs`. The
 type-reference, union, and intersection parsers loop over siblings rather than
 building binary trees. Generic arguments, tuple elements, record property values,
-and definition bodies call back into the type parser. Lists own their angle
-delimiters, while tuple and record interiors use
-separate cursor scopes. Parsers consume one prefix within a cursor's
+definition bodies, and function returns call back into the type parser. Lists own
+their angle delimiters, while tuple and record interiors use separate cursor scopes.
+Parsers consume one prefix within a cursor's
 scope; each public entry point diagnoses extra significant input after its construct
 and retains it in an error node. Seeing `::` or `<` commits to completing that
 construct, rather than accepting the prefix before it when the remaining
@@ -454,6 +466,13 @@ its `TypeRef` or `TypeDefinition`, separate from reference segments, parameter
 declarations, and the definition's optional body. Keeping an explicit empty
 suffix distinct from an absent one leaves interpretation to later stages.
 
+For a tuple type atom, recognition reserves a provisional function event before
+parsing the tuple. A following `->` activates it; otherwise it allocates no node.
+This distinguishes tuples from function types without backtracking or moving
+events. A `FunctionType` retains the parameter `Tuple`, its real arrow, and the
+return `Type` as children, with leading/intervening trivia. The parameter tuple
+keeps its original group, span, and delimiters.
+
 The root ID and all previously allocated spans stay valid, with no detached arena
 nodes or duplicated token occurrences. Grammar nodes can be allocated after the
 root or enclosing group, unlike grouping's child-before-parent allocation order.
@@ -486,6 +505,13 @@ nodes. Initial recognition errors change no events, while committed constructs
 complete their events after local recovery. The root suppresses an extra
 end-of-input error at a token already explained by a missing path segment.
 
+An arrow commits a tuple atom to a function even when its return is missing.
+Return recovery resumes at a type start, comma, or `>` without consuming an
+enclosing list separator or closer. Over-depth returns are retained iteratively,
+including their infix operators, rather than recursively recognized. If the
+parameter tuple already exceeded the depth limit, its return is skipped without
+a second diagnostic for that rejected function.
+
 Record-property recovery preserves commas, markers, and a visible next
 `name :` property when a type is missing. This two-item lookahead stays inside
 the current brace scope. A bare colon can resume a property with a missing name,
@@ -503,7 +529,8 @@ Header recovery also preserves `|` and `&`, allowing an incomplete declaration i
 a union or intersection to finish before the next operand.
 
 Recursive recognition is bounded by `MAX_TYPE_NESTING` (64 active constructs).
-Argument lists, tuple/record interiors, and definition bodies share this budget;
+Argument lists, tuple/record interiors, definition bodies, and function returns
+share this budget;
 flat unions and intersections, paths, literal types, and parameter declarations
 do not consume it. Rejected lists and bodies are skipped iteratively, while
 rejected fixed groups stay atomic under an error node. The budget is restored
@@ -512,6 +539,6 @@ rendering, and destruction remain iterative regardless of rejected input depth.
 
 Focused grammar errors use the next token's span, only a fixed group's opener,
 or a zero-width scope boundary. Nesting-limit errors highlight the rejected `<`,
-tuple/record opener, or first body item.
+tuple/record opener, or first body/return item.
 Monotone consumption keeps grammar diagnostics ordered, allowing a stable linear
 merge with existing lexical/grouping errors without sorting or deduplication.

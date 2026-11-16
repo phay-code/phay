@@ -3,9 +3,10 @@
 //!
 //! Each grammar rule has its own parser. Type references keep path segments as
 //! siblings, as do operands within a union or intersection. Intersections bind
-//! tighter than unions. Generic arguments, tuple/record interiors, and definition bodies
-//! recurse under one shared depth limit. Parsers consume a prefix of one scope,
-//! leaving enclosing punctuation to callers.
+//! tighter than unions. Generic arguments, tuple/record interiors, definition
+//! bodies, and function returns recurse under one shared depth limit. Record and
+//! function atoms delegate to their own modules. Parsers consume a prefix of one
+//! scope, leaving enclosing punctuation to callers.
 //!
 //! Output records nested grammar boundaries at raw cursor positions, not owned
 //! syntax nodes. This leaves source IDs and the grouped CST untouched and avoids
@@ -16,7 +17,7 @@ use super::grammar::{
     Event, GrammarKind, Recovery, at_group, at_parentheses, can_descend, parse_group,
     parse_group_items, parse_node, record_error, skip_to, skip_unexpected,
 };
-use super::{Cursor, Expected, ParseError, definitions, records};
+use super::{Cursor, Expected, ParseError, definitions, functions, records};
 use crate::token::{Delimiter, Token};
 
 /// Parses one `Type`. Unrecognized significant input fails
@@ -137,15 +138,16 @@ fn parse_infix_chain(
     Ok(())
 }
 
-/// Definitions bind their optional RHS through a complete Type. A parenthesized
-/// atom gives that RHS a real scope boundary rather than changing precedence.
+/// Definitions and function types consume complete right-hand types. A tuple
+/// prefix becomes a function only when followed by an arrow; reference and
+/// definition header suffixes remain ordinary tuples.
 fn parse_atom(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
     if at_parentheses(cursor) {
-        parse_tuple(cursor, events, recovery)
+        functions::parse_tuple_or_function(cursor, events, recovery)
     } else if at_group(cursor, Delimiter::Brace) {
         records::parse_record(cursor, events, recovery)
     } else if cursor.at(&Token::Type) {
@@ -1858,7 +1860,7 @@ mod tests {
             } else if tokens.get(*position) == Some(&"{") {
                 record(tokens, position)
             } else {
-                tuple(tokens, position)
+                tuple(tokens, position) && (!eat(tokens, position, "->") || ty(tokens, position))
             }
         }
         fn record(tokens: &[&str], position: &mut usize) -> bool {
@@ -1935,6 +1937,7 @@ mod tests {
             ["A", "{", "}", ":", "..", ",", "type", "="],
             ["0", "\"s\"", "|", "&", "(", ")", ",", "="],
             ["A", "-1.5", "-1/2", "{", "}", ":", ",", ".."],
+            ["A", "(", ")", "->", "|", "&", ",", "type"],
         ] {
             for length in 0..=6 {
                 for mut code in 0..alphabet.len().pow(length) {
@@ -1971,6 +1974,7 @@ mod tests {
         Declaration(Option<Box<Shape>>),
         DeclarationWithTuple(Vec<Shape>, Option<Box<Shape>>),
         Tuple(Vec<Shape>),
+        Function(Vec<Shape>, Box<Shape>),
         /// None is a `..` item; Some is a property's type, preserving item order.
         Record(Vec<Option<Shape>>),
     }
@@ -2042,6 +2046,11 @@ mod tests {
                         .unwrap_or_default()
                 ),
                 Self::Tuple(elements) => format!("({})", list(elements)),
+                Self::Function(parameters, returned) => format!(
+                    "({}) -> {}",
+                    list(parameters),
+                    returned.source_with_trailing_commas(trailing)
+                ),
                 Self::Record(items) => {
                     let mut source = items
                         .iter()
@@ -2075,6 +2084,10 @@ mod tests {
                 Self::Tuple(elements) => {
                     Self::Tuple(elements.iter().map(Self::normalized).collect())
                 }
+                Self::Function(parameters, returned) => Self::Function(
+                    parameters.iter().map(Self::normalized).collect(),
+                    Box::new(returned.normalized()),
+                ),
                 Self::Record(items) => Self::Record(
                     items
                         .iter()
@@ -2104,6 +2117,13 @@ mod tests {
     fn lowered(cst: &Cst, id: crate::source::CstId) -> Shape {
         let node = cst.node(id).unwrap();
         match node.kind() {
+            CstKind::FunctionType => Shape::Function(
+                elements(cst, child(cst, id, CstKind::Tuple))
+                    .into_iter()
+                    .map(|id| lowered(cst, id))
+                    .collect(),
+                Box::new(lowered(cst, child(cst, id, CstKind::Type))),
+            ),
             CstKind::NumericLiteralType => Shape::NumericLiteral(
                 node.children()
                     .iter()
@@ -2264,6 +2284,9 @@ mod tests {
                 prop::collection::vec(inner.clone(), 0..5).prop_map(Shape::Tuple),
                 prop::collection::vec(prop::option::of(inner.clone()), 0..5)
                     .prop_map(Shape::Record),
+                (prop::collection::vec(inner.clone(), 0..4), inner.clone()).prop_map(
+                    |(parameters, returned)| Shape::Function(parameters, Box::new(returned))
+                ),
                 (
                     prop::collection::vec(inner.clone(), 0..4),
                     prop::collection::vec(inner.clone(), 0..4)
@@ -2312,7 +2335,7 @@ mod tests {
         }
 
         #[test]
-        fn malformed_infix_streams_preserve_all_scopes(parts in prop::collection::vec(prop::sample::select(vec!["A", "type", "=", "|", "&", "::", ":", "..", "<", ">", ",", "(", ")", "[", "]", "{", "}", "/*é*/", "@", "\"|&):..}\"", "42", "-001.0200", "-1/2", "1/0", "1e3", "- 1", "--1"]), 0..100)) {
+        fn malformed_infix_streams_preserve_all_scopes(parts in prop::collection::vec(prop::sample::select(vec!["A", "type", "=", "->", "|", "&", "::", ":", "..", "<", ">", ",", "(", ")", "[", "]", "{", "}", "/*é*/", "@", "\"|&):..}\"", "42", "-001.0200", "-1/2", "1/0", "1e3", "- 1", "--1"]), 0..100)) {
             checked(&parts.join(" "));
         }
     }
