@@ -58,6 +58,10 @@ The keywords are `def`, `let`, and `type`; longer names such as `define` and
 `let_value` remain identifiers. Only `type` has declaration grammar; `def` and
 `let` are currently lexical keywords without parser rules.
 
+`->` is one `Arrow` token, not a negative sign followed by `>`. Negative numeric
+spellings remain unchanged: `-1->-2` is an integer, an arrow, and an integer.
+Function-type parsing is not implemented.
+
 Path qualification uses a single `::` token, so whitespace or comments cannot
 split the separator into a path operator. The operator table prefers `::` to the
 single `:` token used in record properties. `..` is one token for record openness;

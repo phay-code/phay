@@ -29,6 +29,8 @@ pub enum Token {
     Colon,
     /// `..`.
     DotDot,
+    /// `->`.
+    Arrow,
     /// `/`.
     Slash,
     /// `!`.
@@ -101,6 +103,7 @@ pub enum NumericLiteral {
 pub const OPERATORS: &[(&str, Token)] = &[
     ("::", Token::ColonColon),
     ("..", Token::DotDot),
+    ("->", Token::Arrow),
     (":", Token::Colon),
     ("/", Token::Slash),
     ("!", Token::Bang),
@@ -285,6 +288,7 @@ mod tests {
             Token::ColonColon,
             Token::Colon,
             Token::DotDot,
+            Token::Arrow,
             Token::LessThan,
             Token::GreaterThan,
             Token::Slash,
@@ -353,6 +357,7 @@ mod tests {
                 Token::ColonColon
                 | Token::Colon
                 | Token::DotDot
+                | Token::Arrow
                 | Token::Slash
                 | Token::Bang
                 | Token::Ampersand
@@ -393,6 +398,7 @@ mod tests {
             ("::", Token::ColonColon),
             (":", Token::Colon),
             ("..", Token::DotDot),
+            ("->", Token::Arrow),
             ("/", Token::Slash),
             ("!", Token::Bang),
             ("&", Token::Ampersand),

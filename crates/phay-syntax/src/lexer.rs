@@ -546,7 +546,7 @@ mod tests {
     fn fragmented_source() -> impl Strategy<Value = String> {
         let fragment = prop_oneof![
             4 => prop::sample::select(vec![
-                "type", "name", "0", "001.25", "123/456", "1/0", "-", "--", "-42", "-1.5", "-1/0", ".", "/", "//", "/*", "*/",
+                "type", "name", "0", "001.25", "123/456", "1/0", "-", "--", "->", "-42", "-1.5", "-1/0", ".", "/", "//", "/*", "*/",
                 "!", "&", "|", ",", "(", ")", "{", "}", "[", "]", "=", "<", ">", ":", "::",
                 "\"", "\\", "\\q", "\\\"", "\\\\", "\"café\"", "é", "🦀", "@",
                 " ", "\t", "\r", "\n", "\r\n", "\0",
@@ -748,6 +748,7 @@ mod tests {
             "foo<baz::qux<A, B>>::bar<corge>",
             "001/002, 1/0, 1/ /*é*/ 2, 3//4\r\n5/6",
             "-42, -001.0200, -123/000, --1, - /*é*/ 2, 1/-2",
+            "(-42)->(/*é*/-1.5)->-1/2",
             r#""café 🦀 \" \\ \n \r \t \0 \q"type"#,
             "/* outer\n /* nested 🦀 */ é */type",
             "@é\"bad\\q\\\r\ntype Next = Int /* unclosed",
@@ -1484,6 +1485,75 @@ mod tests {
             );
             assert_diagnostics(decimal, &[]);
         }
+    }
+
+    #[test]
+    fn arrows_are_atomic_without_changing_negative_numeric_literals() {
+        let integer = |text: &str| Token::NumericLiteral(NumericLiteral::Integer(text.into()));
+        for (source, expected) in [
+            ("->", vec![Token::Arrow]),
+            ("->>", vec![Token::Arrow, Token::GreaterThan]),
+            ("->->", vec![Token::Arrow, Token::Arrow]),
+            ("1->2", vec![integer("1"), Token::Arrow, integer("2")]),
+            ("->-42", vec![Token::Arrow, integer("-42")]),
+            (
+                "-42->-1.5->-1/2",
+                vec![
+                    integer("-42"),
+                    Token::Arrow,
+                    Token::NumericLiteral(NumericLiteral::Decimal("-1.5".into())),
+                    Token::Arrow,
+                    Token::NumericLiteral(NumericLiteral::Rational("-1/2".into())),
+                ],
+            ),
+        ] {
+            assert_tokens(source, &expected);
+            assert_diagnostics(source, &[]);
+        }
+        assert_tokens("-->", &[Token::Invalid("-".into()), Token::Arrow]);
+        assert_diagnostics(
+            "-->",
+            &[Diagnostic {
+                kind: DiagnosticKind::UnrecognizedCharacter { character: '-' },
+                span: Span { start: 0, end: 1 },
+            }],
+        );
+    }
+
+    #[test]
+    fn arrows_require_adjacency_and_remain_inside_strings_and_comments() {
+        for gap in [" ", "\n", "/*é*/"] {
+            let source = format!("-{gap}>");
+            assert_tokens(
+                &source,
+                &[
+                    Token::Invalid("-".into()),
+                    Token::Trivia(gap.into()),
+                    Token::GreaterThan,
+                ],
+            );
+            assert_diagnostics(
+                &source,
+                &[Diagnostic {
+                    kind: DiagnosticKind::UnrecognizedCharacter { character: '-' },
+                    span: Span { start: 0, end: 1 },
+                }],
+            );
+        }
+        let source = "\"->\" /* -> */ // ->\n->";
+        assert_tokens(
+            source,
+            &[
+                Token::StringLiteral("\"->\"".into()),
+                Token::Trivia(" ".into()),
+                Token::Trivia("/* -> */".into()),
+                Token::Trivia(" ".into()),
+                Token::Trivia("// ->".into()),
+                Token::Trivia("\n".into()),
+                Token::Arrow,
+            ],
+        );
+        assert_diagnostics(source, &[]);
     }
 
     #[test]

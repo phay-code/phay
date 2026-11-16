@@ -43,9 +43,11 @@ The fixed vocabulary is:
 
 - Keywords: `def`, `let`, `type`. Longer names such as `define`, `let_value`,
   and `type_name` remain identifiers. Keyword matching is case-sensitive.
-- Symbols: `::`, `:`, `..`, `/`, `!`, `&`, `|`, `,`, `(`, `)`, `{`, `}`, `[`, `]`, `=`, `<`, `>`.
+- Symbols: `::`, `:`, `..`, `->`, `/`, `!`, `&`, `|`, `,`, `(`, `)`, `{`, `}`,
+  `[`, `]`, `=`, `<`, `>`.
 
 `def` and `let` are recognized by the lexer but have no parser rules yet.
+`->` is one atomic `Arrow` token; function types are not parsed yet.
 
 `::` is one token, preferred over `:` when the colons are adjacent. `..` is also
 one token; a lone `.` remains unrecognized input. Recognizing these symbols does
