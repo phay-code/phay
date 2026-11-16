@@ -22,18 +22,19 @@ use crate::token::Token;
 mod build;
 mod definitions;
 mod grammar;
+mod records;
 mod types;
 
 /// Maximum simultaneously active recursive type constructs accepted by the parsers.
 ///
 /// Deeper input is preserved in an error node and skipped iteratively, rather
 /// than descending further on the call stack. Generic argument lists,
-/// tuple interiors, and definition bodies share this budget. Flat unions and
+/// tuple/record interiors, and definition bodies share this budget. Flat unions and
 /// intersections, paths, and parameter declarations do not consume it.
 pub const MAX_TYPE_NESTING: usize = 64;
 
 /// Parses one complete type, including references, unions, intersections, definitions,
-/// and tuples.
+/// tuples, and records.
 ///
 /// Consumes lexical output, groups fixed delimiters, and always returns a lossless
 /// CST. Original tokens, IDs, text, and lexical diagnostics are retained.
@@ -55,12 +56,17 @@ pub const MAX_TYPE_NESTING: usize = 64;
 /// The suffix belongs to the whole path, not an individual segment, and may be
 /// separated from it by trivia. Its meaning and arity are not checked here.
 ///
+/// Records contain comma-separated identifier properties and `..` markers:
+/// `{ foo: SomeType, bar: type OtherType, .. }`. Property values are full types.
+/// Records may be empty and permit a trailing comma. Marker placement and
+/// multiplicity, duplicate names, and other semantic restrictions are not checked.
+///
 /// Errors are available through [`Cst::diagnostics`]. Recovery retains skipped
 /// input in [`CstKind::Error`] nodes and resumes at local path/list/infix boundaries.
 /// Missing syntax adds no synthetic tokens or empty placeholder nodes. Additional
 /// significant input after the type is an error, not a second parsed type.
 /// Leading trivia is attached to the construct consuming it; trailing trivia is
-/// retained under its root or parenthesis group unless consumed during recovery.
+/// retained under its root or enclosing parsed group unless consumed during recovery.
 /// An argument list begins at its `<`, leaving preceding trivia with the segment.
 ///
 /// Recursive descent is bounded by [`MAX_TYPE_NESTING`]. Beyond that limit, an
@@ -158,7 +164,7 @@ fn parse_complete(
     cst
 }
 
-/// Recognizes one complete construct in a root or parenthesis interior. Recovery
+/// Recognizes one complete construct in a root or parsed group interior. Recovery
 /// cannot consume the enclosing group's own closer, which is outside the cursor.
 fn parse_scope(
     cursor: &mut Cursor<'_>,
@@ -521,15 +527,20 @@ mod tests {
                             | CstKind::Intersection
                             | CstKind::TypeDefinition
                             | CstKind::Tuple
+                            | CstKind::Record
                             | CstKind::Error
                     ));
                 }
-                if node.kind() == CstKind::Tuple {
+                if matches!(node.kind(), CstKind::Tuple | CstKind::Record) {
                     assert_eq!(node.children().len(), 1);
                     let group = node.children()[0];
                     assert_eq!(
                         cst.node(group).unwrap().kind(),
-                        CstKind::Group(crate::token::Delimiter::Parenthesis)
+                        CstKind::Group(if node.kind() == CstKind::Tuple {
+                            crate::token::Delimiter::Parenthesis
+                        } else {
+                            crate::token::Delimiter::Brace
+                        })
                     );
                     assert_eq!(cst.source().span(group), Some(span));
                 }

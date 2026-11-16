@@ -27,7 +27,7 @@ Spans are stored separately from tokens and tree nodes.
 No stage resolves names, checks types, or performs semantic validation.
 The crate is independent of `phay-typing`; a later compiler crate will consume
 both libraries. `parse_type` and `parse_type_definition` group lexical output and
-recognize one type or definition, including unions, intersections, and tuples,
+recognize one type or definition, including unions, intersections, tuples, and records,
 adding grammar nodes and recovering locally. Other type forms, expression
 grammar, and whole programs are not implemented.
 
@@ -49,8 +49,10 @@ longest-first so the scanner takes the first match without sorting at runtime.
 Keyword lookup follows scanning of a complete identifier.
 
 Path qualification uses a single `::` token, so whitespace or comments cannot
-split the separator. A lone `:` is unrecognized input. The token does not itself
-parse a path or change automatic delimiter grouping.
+split the separator into a path operator. The operator table prefers `::` to the
+single `:` token used in record properties. `..` is one token for record openness;
+a lone `.` is unrecognized input. These tokens do not themselves parse paths or
+records, or change automatic delimiter grouping.
 
 ## Scanning
 
@@ -262,8 +264,11 @@ policies around these strict helpers.
 Type             = Union
 Union            = Intersection { "|" Intersection }
 Intersection     = TypeAtom { "&" TypeAtom }
-TypeAtom         = TypeRef | TypeDefinition | Tuple
+TypeAtom         = TypeRef | TypeDefinition | Tuple | Record
 Tuple            = "(" [ Type { "," Type } [ "," ] ] ")"
+Record           = "{" [ RecordItem { "," RecordItem } [ "," ] ] "}"
+RecordItem       = Property | ".."
+Property         = Identifier ":" Type
 TypeRef          = TypeSegment { "::" TypeSegment } [ Tuple ]
 TypeSegment      = Identifier [ GenericArguments ]
 GenericArguments = "<" Type { "," Type } [ "," ] ">"
@@ -279,6 +284,13 @@ They may be empty (`()`) or end with one trailing comma. Singletons `(Foo)` and
 `(Foo,)` denote the same type as `Foo`, so singleton tuples also express grouping. The syntax
 parser retains all tuple nodes, including singletons; semantic normalization
 belongs to later stages.
+
+Records contain full types as property values: `{ foo: A | B, bar: type C }`.
+They may be empty or contain `..` markers, with optional trailing commas.
+`{}` is closed and `{ .. }` requests openness, but the syntax parser imposes no
+placement or multiplicity restriction on markers. It accepts
+`{ foo: A, .., bar: B, .., }` and retains duplicate property names for later
+semantic checks. Property names must be identifiers, not strings or expressions.
 
 A reference may end in one tuple after its entire path, as in `Corge(Quxx, Foo)`
 or `module::Outer<A>::Inner<B>(C, type D)`. The tuple is not part of a path
@@ -346,10 +358,12 @@ An explicit body also remains greedy inside an intersection: `A & type B = C | D
 means `A & (type B = (C | D))`.
 
 Type rules have separate recursive-descent functions in `parser/types.rs`;
-definition and parameter rules live in `parser/definitions.rs`. The
+record rules live in `parser/records.rs`, and definition and parameter rules
+live in `parser/definitions.rs`. The
 type-reference, union, and intersection parsers loop over siblings rather than
-building binary trees. Generic arguments, tuple elements, and definition bodies call back into the
-type parser. Lists own their angle delimiters, while parenthesis interiors use
+building binary trees. Generic arguments, tuple elements, record property values,
+and definition bodies call back into the type parser. Lists own their angle
+delimiters, while tuple and record interiors use
 separate cursor scopes. Parsers consume one prefix within a cursor's
 scope; each public entry point diagnoses extra significant input after its construct
 and retains it in an error node. Seeing `::` or `<` commits to completing that
@@ -371,14 +385,20 @@ original group's child edges without changing its identity, span, or completion
 metadata. The sink appends grammar nodes and spans together and replaces the
 original root's child edges.
 
-Each recognized tuple adds a `Tuple` wrapper whose sole child is the original
-parenthesis group. Its span matches the group's span, leaving preceding trivia
-outside the tuple. Elements live inside that group alongside commas and trivia.
+Each recognized tuple or record adds a `Tuple` or `Record` wrapper whose sole
+child is the original parenthesis or brace group. Its span matches the group's
+span, leaving preceding trivia outside the wrapper. Elements live inside that
+group alongside commas and trivia.
 Keeping the group under a wrapper preserves its identity and structural kind
 instead of reclassifying or duplicating it; all tuple sizes therefore follow one
 representation and parsing path.
-Empty tuple interiors create no element nodes; their real delimiter tokens keep
-the tuple and group nonempty as CST nodes. A suffix is a direct `Tuple` child of
+Record interiors contain `RecordProperty` nodes and real `..` tokens in source
+order, not a map or an open/closed flag. This preserves duplicate names and every
+marker occurrence without performing semantic validation. Tuple and record lists
+share the group-local comma-list recovery helper; their individual grammar rules
+still recognize their own items.
+Empty tuple and record interiors create no element nodes; their real delimiter
+tokens keep the wrapper and group nonempty as CST nodes. A suffix is a direct `Tuple` child of
 its `TypeRef` or `TypeDefinition`, separate from reference segments, parameter
 declarations, and the definition's optional body. Keeping an explicit empty
 suffix distinct from an absent one leaves interpretation to later stages.
@@ -404,7 +424,7 @@ is represented by a diagnostic, not synthesized syntax.
 Rules report one expected token or item category at a time. Path recovery resumes
 at an identifier or `::`, without consuming an enclosing `|`, `&`, comma, or `>`.
 Intersection recovery leaves union pipes for the union rule. Both infix rules
-leave list punctuation and parenthesis boundaries for their owners. Tuple
+leave list punctuation and group boundaries for their owners. Tuple
 recovery resumes at a type start or comma, and its group's closer
 is outside the cursor. Stray `>` tokens are skipped rather than treated as tuple
 boundaries. Argument recovery resumes at any type start, comma, or `>`; a missing
@@ -414,6 +434,11 @@ so their internal commas cannot become outer synchronization points. Skipped ran
 nodes. Initial recognition errors change no events, while committed constructs
 complete their events after local recovery. The root suppresses an extra
 end-of-input error at a token already explained by a missing path segment.
+
+Record-property recovery preserves commas, markers, and a visible next
+`name :` property when a type is missing. This two-item lookahead stays inside
+the current brace scope. A bare colon can resume a property with a missing name,
+retaining its value; it still produces a syntax diagnostic.
 
 Definition headers preserve a tuple suffix, visible `=`, or following `type`, even
 inside unbalanced skipped angle text. This lets an incomplete parameter list
@@ -427,15 +452,15 @@ Header recovery also preserves `|` and `&`, allowing an incomplete declaration i
 a union or intersection to finish before the next operand.
 
 Recursive recognition is bounded by `MAX_TYPE_NESTING` (64 active constructs).
-Argument lists, tuple interiors, and definition bodies share this budget;
+Argument lists, tuple/record interiors, and definition bodies share this budget;
 flat unions and intersections, paths, and parameter declarations do not consume
-it. Rejected lists and bodies are skipped iteratively, while rejected parenthesis groups stay
+it. Rejected lists and bodies are skipped iteratively, while rejected fixed groups stay
 atomic under an error node. The budget is restored for following operands and
 arguments. CST construction, leaf traversal, rendering, and destruction remain
 iterative regardless of rejected input depth.
 
 Focused grammar errors use the next token's span, only a fixed group's opener,
 or a zero-width scope boundary. Nesting-limit errors highlight the rejected `<`,
-parenthesis opener, or first body item.
+tuple/record opener, or first body item.
 Monotone consumption keeps grammar diagnostics ordered, allowing a stable linear
 merge with existing lexical/grouping errors without sorting or deduplication.

@@ -1,4 +1,4 @@
-//! Iterative construction from flat grammar and parenthesis-scope events.
+//! Iterative construction from flat grammar and group-scope events.
 //!
 //! Each scope retains its original raw children. Gaps between boundaries attach
 //! to one parent only; entering a group preserves its identity and real delimiters
@@ -15,7 +15,7 @@ struct Frame {
     children: Vec<CstId>,
 }
 
-/// A root or parenthesis interior. Group children start with their real opener;
+/// A root or parsed group interior. Group children start with their real opener;
 /// the closer is held separately until all remaining interior trivia is attached.
 /// All ownership is flat: scopes and frames contain IDs, never nested nodes.
 struct Scope {
@@ -78,6 +78,8 @@ pub(super) fn apply(cst: &mut Cst, events: &[Event], diagnostics: Vec<Diagnostic
                     GrammarKind::TypeParameters => CstKind::TypeParameters,
                     GrammarKind::Type => CstKind::Type,
                     GrammarKind::Tuple => CstKind::Tuple,
+                    GrammarKind::Record => CstKind::Record,
+                    GrammarKind::RecordProperty => CstKind::RecordProperty,
                     GrammarKind::Union => CstKind::Union,
                     GrammarKind::Intersection => CstKind::Intersection,
                     GrammarKind::TypeRef => CstKind::TypeRef,

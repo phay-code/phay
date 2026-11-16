@@ -89,6 +89,8 @@ impl fmt::Debug for RenderedTree<'_> {
 fn token_name(token: &Token) -> &'static str {
     match token {
         Token::ColonColon => "ColonColon",
+        Token::Colon => "Colon",
+        Token::DotDot => "DotDot",
         Token::Slash => "Slash",
         Token::Bang => "Bang",
         Token::Ampersand => "Ampersand",
@@ -213,6 +215,8 @@ mod tests {
     fn token_labels_cover_fixed_vocabulary_and_payload_categories() {
         for (source, expected) in [
             ("::", "ColonColon \"::\""),
+            (":", "Colon \":\""),
+            ("..", "DotDot \"..\""),
             ("/", "Slash \"/\""),
             ("!", "Bang \"!\""),
             ("&", "Ampersand \"&\""),

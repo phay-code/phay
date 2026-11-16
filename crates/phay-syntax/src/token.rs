@@ -23,6 +23,10 @@
 pub enum Token {
     /// `::`.
     ColonColon,
+    /// `:`.
+    Colon,
+    /// `..`.
+    DotDot,
     /// `/`.
     Slash,
     /// `!`.
@@ -74,6 +78,8 @@ pub enum Token {
 /// Entries contain only fixed tokens, never variants with string payloads.
 pub const OPERATORS: &[(&str, Token)] = &[
     ("::", Token::ColonColon),
+    ("..", Token::DotDot),
+    (":", Token::Colon),
     ("/", Token::Slash),
     ("!", Token::Bang),
     ("&", Token::Ampersand),
@@ -251,6 +257,8 @@ mod tests {
     fn non_delimiters_and_delimiter_text_in_payloads_are_not_classified_as_pairs() {
         for token in [
             Token::ColonColon,
+            Token::Colon,
+            Token::DotDot,
             Token::LessThan,
             Token::GreaterThan,
             Token::Slash,
@@ -314,6 +322,8 @@ mod tests {
         fn table_for(token: &Token) -> Option<&'static [(&'static str, Token)]> {
             match token {
                 Token::ColonColon
+                | Token::Colon
+                | Token::DotDot
                 | Token::Slash
                 | Token::Bang
                 | Token::Ampersand
@@ -353,6 +363,8 @@ mod tests {
     fn operator_spellings_map_to_their_tokens() {
         let expected = [
             ("::", Token::ColonColon),
+            (":", Token::Colon),
+            ("..", Token::DotDot),
             ("/", Token::Slash),
             ("!", Token::Bang),
             ("&", Token::Ampersand),

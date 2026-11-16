@@ -6,7 +6,7 @@
 //! fixed groups remain atomic. No binding or name checks occur.
 
 use super::grammar::{
-    Event, GrammarKind, Recovery, at_parentheses, can_descend, parse_node, parse_tuple_group,
+    Event, GrammarKind, Recovery, at_parentheses, can_descend, parse_group, parse_node,
     record_error, skip_to,
 };
 use super::{Cursor, Expected, ParseError, types};
@@ -24,7 +24,8 @@ pub(super) fn parse_definition(
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
     if at_parentheses(cursor) {
-        return parse_tuple_group(
+        return parse_group(
+            GrammarKind::Tuple,
             cursor,
             events,
             recovery,

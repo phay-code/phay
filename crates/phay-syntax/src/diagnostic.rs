@@ -129,7 +129,7 @@ pub enum DiagnosticKind {
     },
     /// A type construct would exceed the supported recursive-descent depth.
     TypeNestingLimitExceeded {
-        /// Maximum active argument lists, tuple interiors, and definition bodies combined.
+        /// Maximum active argument lists, tuple/record interiors, and definition bodies combined.
         limit: usize,
     },
 }

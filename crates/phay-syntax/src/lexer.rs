@@ -958,23 +958,15 @@ mod tests {
     }
 
     #[test]
-    fn colon_runs_consume_pairs_and_report_only_unpaired_colons() {
+    fn colon_runs_prefer_path_separators_then_single_colons() {
         for count in 0..=9 {
             let text = ":".repeat(count);
             let mut expected = vec![Token::ColonColon; count / 2];
-            let mut diagnostics = Vec::new();
             if count % 2 != 0 {
-                expected.push(Token::Invalid(":".into()));
-                diagnostics.push(Diagnostic {
-                    kind: DiagnosticKind::UnrecognizedCharacter { character: ':' },
-                    span: Span {
-                        start: count - 1,
-                        end: count,
-                    },
-                });
+                expected.push(Token::Colon);
             }
             assert_tokens(&text, &expected);
-            assert_diagnostics(&text, &diagnostics);
+            assert_diagnostics(&text, &[]);
         }
     }
 
@@ -1026,29 +1018,75 @@ mod tests {
                 text,
                 &[
                     Token::Identifier("a".into()),
-                    Token::Invalid(":".into()),
+                    Token::Colon,
                     Token::Trivia(trivia.into()),
-                    Token::Invalid(":".into()),
+                    Token::Colon,
                     Token::Identifier("b".into()),
                 ],
             );
-            assert_diagnostics(
-                text,
-                &[
-                    Diagnostic {
-                        kind: DiagnosticKind::UnrecognizedCharacter { character: ':' },
-                        span: Span { start: 1, end: 2 },
-                    },
-                    Diagnostic {
-                        kind: DiagnosticKind::UnrecognizedCharacter { character: ':' },
-                        span: Span {
-                            start: second_colon,
-                            end: second_colon + 1,
-                        },
-                    },
-                ],
+            assert_diagnostics(text, &[]);
+            let lexed = lex(text);
+            assert_eq!(
+                lexed.source().span(lexed.token_id(3).unwrap()),
+                Some(Span {
+                    start: second_colon,
+                    end: second_colon + 1
+                })
             );
         }
+    }
+
+    #[test]
+    fn dot_runs_form_pairs_without_changing_decimal_scanning() {
+        for count in 0..=9 {
+            let text = ".".repeat(count);
+            let mut expected = vec![Token::DotDot; count / 2];
+            let mut diagnostics = Vec::new();
+            if count % 2 != 0 {
+                expected.push(Token::Invalid(".".into()));
+                diagnostics.push(Diagnostic {
+                    kind: DiagnosticKind::UnrecognizedCharacter { character: '.' },
+                    span: Span {
+                        start: count - 1,
+                        end: count,
+                    },
+                });
+            }
+            assert_tokens(&text, &expected);
+            assert_diagnostics(&text, &diagnostics);
+        }
+        assert_tokens(
+            "1..2 1.2..3",
+            &[
+                Token::IntegerLiteral("1".into()),
+                Token::DotDot,
+                Token::IntegerLiteral("2".into()),
+                Token::Trivia(" ".into()),
+                Token::DecimalLiteral("1.2".into()),
+                Token::DotDot,
+                Token::IntegerLiteral("3".into()),
+            ],
+        );
+        assert_diagnostics("1..2 1.2..3", &[]);
+    }
+
+    #[test]
+    fn record_punctuation_inside_strings_and_comments_stays_in_its_payload() {
+        let source = "\": ..\" /* : .. */ // : ..\n:..";
+        assert_tokens(
+            source,
+            &[
+                Token::StringLiteral("\": ..\"".into()),
+                Token::Trivia(" ".into()),
+                Token::Trivia("/* : .. */".into()),
+                Token::Trivia(" ".into()),
+                Token::Trivia("// : ..".into()),
+                Token::Trivia("\n".into()),
+                Token::Colon,
+                Token::DotDot,
+            ],
+        );
+        assert_diagnostics(source, &[]);
     }
 
     #[test]

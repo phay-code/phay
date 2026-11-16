@@ -42,10 +42,11 @@ assert_eq!(reconstructed, source); // Includes the comment and line ending.
 The fixed vocabulary is:
 
 - Keyword: `type`. A longer identifier such as `type_name` is not a keyword.
-- Symbols: `::`, `/`, `!`, `&`, `|`, `,`, `(`, `)`, `{`, `}`, `[`, `]`, `=`, `<`, `>`.
+- Symbols: `::`, `:`, `..`, `/`, `!`, `&`, `|`, `,`, `(`, `)`, `{`, `}`, `[`, `]`, `=`, `<`, `>`.
 
-`::` is one token; a lone `:` is unrecognized input. Recognizing a separator
-does not parse or validate a path.
+`::` is one token, preferred over `:` when the colons are adjacent. `..` is also
+one token; a lone `.` remains unrecognized input. Recognizing these symbols does
+not validate path or record grammar.
 
 Identifiers use `[A-Za-z_][A-Za-z0-9_]*`. Integers contain ASCII digits;
 decimals require digits on both sides of the dot. Signs, exponents, separators,
@@ -143,8 +144,8 @@ intersection `&` operators, or collected in parenthesized, comma-separated tuple
 definitions, unions, and intersections. One-element tuples `(Foo)` and `(Foo,)` denote the
 same type as `Foo`, so it also makes grouping explicit.
 The empty tuple `()` is valid. All lists allow one trailing comma after an
-element, but comma-only lists such as `(,)` and `Foo<,>` are errors. Brackets, braces,
-and literals are not type forms yet.
+element, but comma-only lists such as `(,)` and `Foo<,>` are errors. Brace-delimited
+records are also types; brackets and literals are not type forms yet.
 
 As in TypeScript, `&` binds more tightly than `|`: `A | B & C` means
 `A | (B & C)`. A singleton tuple overrides precedence: `(A | B) & C`.
@@ -204,14 +205,37 @@ the delimiter accessors; a missing closer returns `None`. Recovery preserves
 later arguments where possible. Additional significant input after a type is an
 error, not a second parsed type. Leading trivia attaches to the construct
 consuming it; trivia before `<` stays with the segment, and trailing trivia
-usually stays at the root or enclosing parenthesis group. No missing tokens or
+usually stays at the root or enclosing parsed group. No missing tokens or
 empty placeholder nodes are synthesized.
 
 Recursive nesting is limited to `MAX_TYPE_NESTING` (64 active constructs).
-Generic argument lists, tuple interiors, and definition bodies share the
+Generic argument lists, tuple/record interiors, and definition bodies share the
 budget; flat unions, intersections, and paths do not consume it. Deeper input
 receives an error and is retained without further recursive recognition. Names
 and generic argument counts are not resolved or semantically checked.
+
+## Record types
+
+Records contain comma-separated `name: Type` properties and `..` markers.
+`{}` is an empty closed record, and `{ .. }` requests an open record. Property
+names are identifiers; values use the full type grammar, including declarations
+and nested records. A trailing comma is allowed after any item, including `..`.
+
+```rust
+use phay_syntax::{cst::CstKind, lex, parse_type};
+
+let cst = parse_type(lex("{ foo: SomeType, bar: type OtherType, .., }"));
+assert!(cst.diagnostics().is_empty());
+let ty = cst.node(cst.root()).unwrap().children()[0];
+let record = cst.node(ty).unwrap().children()[0];
+assert_eq!(cst.node(record).unwrap().kind(), CstKind::Record);
+assert!(parse_type(lex("{ foo: A, .., bar: B, .. }")).diagnostics().is_empty());
+```
+
+Each `Record` wraps the original `Group(Brace)`. Its interior retains
+`RecordProperty` nodes, `..` tokens, commas, and trivia in source order.
+The syntax parser does not enforce marker placement or multiplicity, or reject
+duplicate property names; those restrictions belong to later semantic analysis.
 
 ## Declarations inside types
 

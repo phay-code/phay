@@ -24,6 +24,7 @@ modules.
 | `src/lexer.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
 | `src/parser/mod.rs` | Public single-construct entry points, private cursor/list helpers, and shared end-to-end verification. |
 | `src/parser/types.rs` | Union/intersection/reference/tuple rules, permissive definition operands, and local recovery. |
+| `src/parser/records.rs` | Record atoms, identifier properties with full type values, open markers, and local recovery. |
 | `src/parser/definitions.rs` | Definition headers, possibly empty identifier parameter lists, and declaration recovery. |
 | `src/parser/grammar.rs` | Shared grammar events, recovery state, and iterative synchronization helpers. |
 | `src/parser/build.rs` | Iterative grammar-node construction from balanced events. |
@@ -61,7 +62,7 @@ modules.
   end-of-input error at a token already explained by a missing path segment.
 - Keep type-reference segments and operands within unions/intersections flat, with
   separate parsers for grammar rules. Intersections bind tighter than unions.
-  Generic arguments, tuple interiors, and definition bodies recurse
+  Generic arguments, tuple/record interiors, and definition bodies recurse
   back into type parsing; leave name resolution and generic arity checks to later
   compiler stages.
 - Parse every recognized parenthesis type group as a tuple, including singletons.
@@ -69,6 +70,10 @@ modules.
   inside the group. Empty tuples and trailing commas after elements are valid. Do not normalize
   singleton tuples away in the lossless CST. The standalone definition entry
   accepts only singleton wrappers around one definition, not multi-element tuples.
+- Parse brace type groups as records. Keep one original brace group under each
+  `Record` node, with `RecordProperty` nodes and real `..` tokens in source order.
+  Property names are identifiers and values are full types. Preserve every marker
+  and duplicate property; defer placement, multiplicity, and uniqueness checks.
 - Keep parameter declarations distinct from type arguments. Parameters accept
   single identifiers only, with an optional empty list and a trailing comma after
   a name. Do not resolve parameter references or reject duplicates in syntax.
@@ -93,11 +98,11 @@ modules.
   Preserve punctuation and trivia through original child ranges. Emit only
   nonempty nodes, and leave trivia before `<` outside argument/parameter-list nodes.
 - Keep recovery synchronization local to path/list/infix punctuation and type
-  starts. Explicitly enter parenthesis groups for recognized types or definitions;
+  starts. Enter parenthesis groups for tuples and brace groups for records;
   skip other fixed groups atomically. Skip malformed angle lists iteratively; preserve
   skipped ranges as error nodes. Strict list helpers themselves do not recover.
   Intersection recovery must leave union pipes to the enclosing union parser.
-- Check `MAX_TYPE_NESTING` before entering an argument list, tuple interior,
+- Check `MAX_TYPE_NESTING` before entering an argument list, tuple/record interior,
   or definition body. All share one budget; restore it for following elements.
   Skip rejected lists/bodies iteratively and rejected groups atomically.
 - Materialize events only after immutable cursors drop. Retain the existing root
@@ -149,7 +154,7 @@ modules.
   frame stack and opener indices. Check generated balanced groups against source
   recipes, not groups inferred by the implementation being tested.
 - Add longest-match lexer regressions when introducing overlapping operator
-  spellings. Keep `::` atomic; a lone `:` remains invalid input.
+  spellings. Prefer `::` to `:`, keep `..` atomic, and leave a lone `.` invalid.
 - Update the renderer's exhaustive token-label match when changing vocabulary;
   take spellings from source slices, not a second spelling table.
 - Follow the workspace rules for inline unit tests and module directories.

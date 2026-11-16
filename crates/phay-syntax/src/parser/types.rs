@@ -1,9 +1,9 @@
 //! Recursive-descent recognition of unions, intersections, references, definitions,
-//! and tuples.
+//! tuples, and records.
 //!
 //! Each grammar rule has its own parser. Type references keep path segments as
 //! siblings, as do operands within a union or intersection. Intersections bind
-//! tighter than unions. Generic arguments, tuple interiors, and definition bodies
+//! tighter than unions. Generic arguments, tuple/record interiors, and definition bodies
 //! recurse under one shared depth limit. Parsers consume a prefix of one scope,
 //! leaving enclosing punctuation to callers.
 //!
@@ -13,11 +13,11 @@
 //! skipped ranges as error nodes and leaving enclosing punctuation to its owner.
 
 use super::grammar::{
-    Event, GrammarKind, Recovery, at_parentheses, can_descend, parse_node, parse_tuple_group,
-    record_error, skip_to, skip_unexpected,
+    Event, GrammarKind, Recovery, at_group, at_parentheses, can_descend, parse_group,
+    parse_group_items, parse_node, record_error, skip_to, skip_unexpected,
 };
-use super::{Cursor, Expected, ParseError, definitions};
-use crate::token::Token;
+use super::{Cursor, Expected, ParseError, definitions, records};
+use crate::token::{Delimiter, Token};
 
 /// Parses one `Type`. Unrecognized significant input fails
 /// with one "type" expectation without consumption. Valid recognition leaves
@@ -39,13 +39,14 @@ pub(super) fn parse_type(
     })
 }
 
-/// Types can begin with a reference, a declaration, or a parenthesis group.
+/// Types can begin with a reference, a declaration, a tuple, or a record group.
 /// This deliberately permits declarations in generic arguments and both infix forms.
 pub(super) fn starts_type(cursor: &Cursor<'_>) -> bool {
     matches!(
         cursor.peek_token(),
         Some(Token::Identifier(_) | Token::Type)
     ) || at_parentheses(cursor)
+        || at_group(cursor, Delimiter::Brace)
 }
 
 /// Parses a union of intersections, giving `&` higher precedence than `|`.
@@ -143,6 +144,8 @@ fn parse_atom(
 ) -> Result<(), ParseError> {
     if at_parentheses(cursor) {
         parse_tuple(cursor, events, recovery)
+    } else if at_group(cursor, Delimiter::Brace) {
+        records::parse_record(cursor, events, recovery)
     } else if cursor.at(&Token::Type) {
         definitions::parse_definition(cursor, events, recovery)
     } else if matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
@@ -160,7 +163,14 @@ pub(super) fn parse_tuple(
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
-    parse_tuple_group(cursor, events, recovery, parse_tuple_elements, starts_type)
+    parse_group(
+        GrammarKind::Tuple,
+        cursor,
+        events,
+        recovery,
+        parse_tuple_elements,
+        starts_type,
+    )
 }
 
 /// Recognizes comma-separated full types within one tuple scope. Missing items
@@ -172,55 +182,7 @@ fn parse_tuple_elements(
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
-    if cursor.peek().is_none() {
-        return Ok(());
-    }
-    let mut need_item = true;
-    let mut reported = false;
-    loop {
-        if cursor.peek().is_none() {
-            if need_item && !reported {
-                recovery.report(cursor.error(Expected::Item("type")));
-            }
-            return Ok(());
-        }
-        if need_item {
-            if starts_type(cursor) {
-                parse_type(cursor, events, recovery)?;
-                need_item = false;
-                reported = false;
-            } else {
-                if !reported {
-                    recovery.report(cursor.error(Expected::Item("type")));
-                }
-                if cursor.at(&Token::Comma) {
-                    let start = cursor.position();
-                    cursor.bump();
-                    record_error(cursor, events, start);
-                } else {
-                    skip_to(cursor, events, tuple_boundary, |_| false);
-                }
-                reported = true;
-            }
-        } else if cursor.eat(&Token::Comma).is_some() {
-            if cursor.peek().is_none() {
-                return Ok(());
-            }
-            need_item = true;
-            reported = false;
-        } else {
-            recovery.report_once(cursor.error(Expected::Token(&Token::Comma)));
-            skip_to(cursor, events, tuple_boundary, |_| false);
-            need_item = starts_type(cursor);
-            reported = true;
-        }
-    }
-}
-
-/// Tuple recovery can resume at a full type or comma, but never at a raw `>`.
-/// Unlike angle-list recovery, it must consume stray angle closers to advance.
-fn tuple_boundary(cursor: &Cursor<'_>) -> bool {
-    starts_type(cursor) || cursor.at(&Token::Comma)
+    parse_group_items(cursor, events, recovery, "type", parse_type, starts_type)
 }
 
 /// Parses flat path segments followed by at most one optional tuple. The suffix
@@ -404,7 +366,7 @@ fn recover_arguments(
     }
 }
 
-/// Local list synchronization points, including parenthesized argument starts.
+/// Local list synchronization points, including tuple and record argument starts.
 fn argument_boundary(cursor: &Cursor<'_>) -> bool {
     starts_type(cursor) || matches!(cursor.peek_token(), Some(Token::Comma | Token::GreaterThan))
 }
@@ -418,7 +380,7 @@ mod tests {
     use crate::parser::tests::assert_parse_with;
     use crate::parser::{Cursor, Expected, ParseError};
     use crate::source::Span;
-    use crate::token::Token;
+    use crate::token::{Delimiter, Token};
     use crate::{Cst, group, lex};
     use crate::{parse_type as parse_public, parse_type_definition};
     use proptest::prelude::*;
@@ -1398,9 +1360,32 @@ mod tests {
                 eat(tokens, position, "A")
                     && (tokens.get(*position) != Some(&"(") || tuple(tokens, position))
                     && (!eat(tokens, position, "=") || ty(tokens, position))
+            } else if tokens.get(*position) == Some(&"{") {
+                record(tokens, position)
             } else {
                 tuple(tokens, position)
             }
+        }
+        fn record(tokens: &[&str], position: &mut usize) -> bool {
+            if !eat(tokens, position, "{") {
+                return false;
+            }
+            if eat(tokens, position, "}") {
+                return true;
+            }
+            loop {
+                if !eat(tokens, position, "..")
+                    && !(eat(tokens, position, "A")
+                        && eat(tokens, position, ":")
+                        && ty(tokens, position))
+                {
+                    return false;
+                }
+                if !eat(tokens, position, ",") || tokens.get(*position) == Some(&"}") {
+                    break;
+                }
+            }
+            eat(tokens, position, "}")
         }
         fn tuple(tokens: &[&str], position: &mut usize) -> bool {
             if !eat(tokens, position, "(") {
@@ -1449,23 +1434,27 @@ mod tests {
     }
 
     #[test]
-    fn short_infix_and_tuple_sequences_match_an_independent_recognizer() {
-        let alphabet = ["A", "|", "&", "type", "=", "(", ")", ","];
-        for length in 0..=6 {
-            for mut code in 0..alphabet.len().pow(length) {
-                let tokens: Vec<_> = (0..length)
-                    .map(|_| {
-                        let token = alphabet[code % alphabet.len()];
-                        code /= alphabet.len();
-                        token
-                    })
-                    .collect();
-                let source = tokens.join(" ");
-                assert_eq!(
-                    checked(&source).diagnostics().is_empty(),
-                    reference_type(&tokens),
-                    "{source:?}"
-                );
+    fn short_type_sequences_match_an_independent_recognizer() {
+        for alphabet in [
+            ["A", "|", "&", "type", "=", "(", ")", ","],
+            ["A", "{", "}", ":", "..", ",", "type", "="],
+        ] {
+            for length in 0..=6 {
+                for mut code in 0..alphabet.len().pow(length) {
+                    let tokens: Vec<_> = (0..length)
+                        .map(|_| {
+                            let token = alphabet[code % alphabet.len()];
+                            code /= alphabet.len();
+                            token
+                        })
+                        .collect();
+                    let source = tokens.join(" ");
+                    assert_eq!(
+                        checked(&source).diagnostics().is_empty(),
+                        reference_type(&tokens),
+                        "{source:?}"
+                    );
+                }
             }
         }
     }
@@ -1481,6 +1470,8 @@ mod tests {
         Declaration(Option<Box<Shape>>),
         DeclarationWithTuple(Vec<Shape>, Option<Box<Shape>>),
         Tuple(Vec<Shape>),
+        /// None is a `..` item; Some is a property's type, preserving item order.
+        Record(Vec<Option<Shape>>),
     }
 
     impl Shape {
@@ -1544,6 +1535,28 @@ mod tests {
                         .unwrap_or_default()
                 ),
                 Self::Tuple(elements) => format!("({})", list(elements)),
+                Self::Record(items) => {
+                    let mut source = items
+                        .iter()
+                        .enumerate()
+                        .map(|(index, value)| {
+                            value
+                                .as_ref()
+                                .map(|value| {
+                                    format!(
+                                        "p{index}: {}",
+                                        value.source_with_trailing_commas(trailing)
+                                    )
+                                })
+                                .unwrap_or_else(|| "..".to_owned())
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    if trailing && !items.is_empty() {
+                        source.push_str(" /*trail*/ , /*é*/ ");
+                    }
+                    format!("{{ {source} }}")
+                }
             }
         }
 
@@ -1553,6 +1566,12 @@ mod tests {
                 Self::Tuple(elements) => {
                     Self::Tuple(elements.iter().map(Self::normalized).collect())
                 }
+                Self::Record(items) => Self::Record(
+                    items
+                        .iter()
+                        .map(|item| item.as_ref().map(Self::normalized))
+                        .collect(),
+                ),
                 Self::Ref(args) => Self::Ref(args.iter().map(Self::normalized).collect()),
                 Self::RefWithTuple(args, elements) => Self::RefWithTuple(
                     args.iter().map(Self::normalized).collect(),
@@ -1576,6 +1595,28 @@ mod tests {
     fn lowered(cst: &Cst, id: crate::source::CstId) -> Shape {
         let node = cst.node(id).unwrap();
         match node.kind() {
+            CstKind::Record => {
+                let group = child(cst, id, CstKind::Group(Delimiter::Brace));
+                Shape::Record(
+                    cst.node(group)
+                        .unwrap()
+                        .children()
+                        .iter()
+                        .filter_map(|id| {
+                            if cst.token(*id) == Some(&Token::DotDot) {
+                                Some(None)
+                            } else if cst
+                                .node(*id)
+                                .is_some_and(|node| node.kind() == CstKind::RecordProperty)
+                            {
+                                Some(Some(lowered(cst, child(cst, *id, CstKind::Type))))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect(),
+                )
+            }
             CstKind::Tuple => {
                 let group = child(
                     cst,
@@ -1673,6 +1714,8 @@ mod tests {
                     prop::collection::vec(inner.clone(), 2..5).prop_map(Shape::Union),
                     prop::collection::vec(inner.clone(), 2..5).prop_map(Shape::Intersection),
                     prop::collection::vec(inner.clone(), 0..5).prop_map(Shape::Tuple),
+                    prop::collection::vec(prop::option::of(inner.clone()), 0..5)
+                        .prop_map(Shape::Record),
                     (
                         prop::collection::vec(inner.clone(), 0..4),
                         prop::collection::vec(inner.clone(), 0..4)
@@ -1712,7 +1755,7 @@ mod tests {
         }
 
         #[test]
-        fn generated_infix_forms_definitions_and_tuples_preserve_association(shape in shapes()) {
+        fn generated_type_forms_preserve_association(shape in shapes()) {
             for source in [shape.source(), shape.source_with_trailing_commas(true)] {
                 let cst = checked(&source);
                 prop_assert!(cst.diagnostics().is_empty());
@@ -1721,7 +1764,7 @@ mod tests {
         }
 
         #[test]
-        fn malformed_infix_streams_preserve_all_scopes(parts in prop::collection::vec(prop::sample::select(vec!["A", "type", "=", "|", "&", "::", "<", ">", ",", "(", ")", "[", "]", "/*é*/", "@", "\"|&)\""]), 0..100)) {
+        fn malformed_infix_streams_preserve_all_scopes(parts in prop::collection::vec(prop::sample::select(vec!["A", "type", "=", "|", "&", "::", ":", "..", "<", ">", ",", "(", ")", "[", "]", "{", "}", "/*é*/", "@", "\"|&):..}\""]), 0..100)) {
             checked(&parts.join(" "));
         }
     }
@@ -1942,9 +1985,7 @@ mod tests {
 
     #[test]
     fn invalid_type_starts_fail_without_consuming_or_recording_a_node() {
-        for source in [
-            "", " /*é*/ ", "12", "\"A\"", "::A", "<A>", "[A]", "{A}", "@", "é",
-        ] {
+        for source in ["", " /*é*/ ", "12", "\"A\"", "::A", "<A>", "[A]", "@", "é"] {
             let tree = group(lex(source));
             let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
             let expected = cursor.error(Expected::Item("type"));
@@ -2008,8 +2049,8 @@ mod tests {
     }
 
     #[test]
-    fn fixed_groups_are_not_type_forms_and_cannot_supply_list_punctuation() {
-        for (source, opening, offset) in [("A<[B]>", "[", 2), ("A<{B}>", "{", 2)] {
+    fn bracket_groups_are_not_type_forms_and_cannot_supply_list_punctuation() {
+        for (source, opening, offset) in [("A<[B]>", "[", 2), ("A<[B,C]>", "[", 2)] {
             let tree = group(lex(source));
             let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
             let mut events = Vec::new();

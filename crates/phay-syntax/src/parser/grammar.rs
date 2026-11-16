@@ -16,10 +16,14 @@ pub(super) enum GrammarKind {
     TypeDefinition,
     /// Identifier-only parameter declarations; an empty list is valid.
     TypeParameters,
-    /// A type expression containing a reference, infix form, definition, or tuple.
+    /// A type expression containing a reference, infix form, definition, tuple, or record.
     Type,
     /// A tuple around one original parenthesis group, including empty/singleton tuples.
     Tuple,
+    /// A record around its original brace group.
+    Record,
+    /// A property name, colon, and full type, possibly incomplete after recovery.
+    RecordProperty,
     /// Two or more union operands, retained as a flat sequence with real pipes.
     Union,
     /// Two or more intersection operands, retained as flat siblings with real `&`.
@@ -40,7 +44,7 @@ pub(super) enum GrammarKind {
 pub(super) struct Recovery {
     /// Emission-ordered errors, with innermost-first missing closers at shared EOF.
     pub(super) diagnostics: Vec<Diagnostic>,
-    /// Active argument lists, tuple interiors, and definition bodies.
+    /// Active argument lists, tuple/record interiors, and definition bodies.
     pub(super) depth: usize,
 }
 
@@ -77,24 +81,29 @@ pub(super) enum Event {
     Start { kind: GrammarKind, position: usize },
     /// Ends the most recently started node after its last consumed child.
     Finish { position: usize },
-    /// Enters a real parenthesis group's interior at this outer raw position.
+    /// Enters a real parenthesis or brace group's interior at this outer raw position.
     GroupStart { position: usize },
     /// Finishes the current group scope, retaining its remaining trivia and closer.
     GroupEnd,
 }
 
-/// Whether the current significant child is a parenthesis group, not just a
-/// token spelling. Bracket and brace groups remain unsupported type forms.
+/// Whether the current significant child is a parenthesis group, not just a token.
 pub(super) fn at_parentheses(cursor: &Cursor<'_>) -> bool {
+    at_group(cursor, Delimiter::Parenthesis)
+}
+
+/// Tests one existing fixed group without entering it or interpreting its opener
+/// as a token in this scope. Bracket groups remain unsupported type forms.
+pub(super) fn at_group(cursor: &Cursor<'_>, delimiter: Delimiter) -> bool {
     cursor.peek().is_some_and(|id| {
         cursor
             .cst
             .node(id)
-            .is_some_and(|node| node.kind() == CstKind::Group(Delimiter::Parenthesis))
+            .is_some_and(|node| node.kind() == CstKind::Group(delimiter))
     })
 }
 
-/// Checks the shared recursion budget before entering a list, tuple
+/// Checks the shared recursion budget before entering a list, tuple/record
 /// interior, or definition body. The caller owns increment/decrement and the
 /// iterative skip policy when this returns false.
 pub(super) fn can_descend(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool {
@@ -110,19 +119,26 @@ pub(super) fn can_descend(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool 
     false
 }
 
-/// Wraps a real parenthesis group in a tuple node and parses its interior.
-/// Requires `at_parentheses(cursor)`; the wrapper starts at the group's opener,
-/// leaving preceding trivia with its parent.
-/// The callback recognizes either the element list or one standalone definition.
+/// Wraps a real group in a grammar node and parses its interior. `kind` must be
+/// Tuple for a parenthesis group or Record for a brace group at the cursor.
+/// The wrapper starts at the opener, leaving preceding trivia with its parent.
+/// The callback recognizes a list or one standalone definition with its comma.
 /// Scope events retain group identity and delimiters. Beyond the recursion limit
-/// the whole group stays under Error, with no tuple node or recursive descent.
-pub(super) fn parse_tuple_group(
+/// the whole group stays under Error, with no wrapper or recursive descent.
+pub(super) fn parse_group(
+    kind: GrammarKind,
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
     parse: impl Fn(&mut Cursor<'_>, &mut Vec<Event>, &mut Recovery) -> Result<(), ParseError>,
     starts: impl Fn(&Cursor<'_>) -> bool,
 ) -> Result<(), ParseError> {
+    let delimiter = match kind {
+        GrammarKind::Tuple => Delimiter::Parenthesis,
+        GrammarKind::Record => Delimiter::Brace,
+        _ => unreachable!("only tuple and record groups have parsed interiors"),
+    };
+    debug_assert!(at_group(cursor, delimiter));
     let position = cursor.significant_index().unwrap();
     let start = cursor.position();
     let id = cursor.peek().unwrap();
@@ -131,10 +147,7 @@ pub(super) fn parse_tuple_group(
         record_error(cursor, events, start);
         return Ok(());
     }
-    events.push(Event::Start {
-        kind: GrammarKind::Tuple,
-        position,
-    });
+    events.push(Event::Start { kind, position });
     cursor.bump();
     events.push(Event::GroupStart { position });
     let mut inner = Cursor::new(cursor.cst, id).unwrap();
@@ -146,6 +159,79 @@ pub(super) fn parse_tuple_group(
         position: cursor.position(),
     });
     Ok(())
+}
+
+/// Parses a possibly empty comma-separated list within a fixed group scope.
+/// Item callbacks must advance on success and recover committed errors. Missing
+/// items and separators recover at the next item start or comma; nested angle
+/// text is skipped iteratively. Trailing commas add no element. The real closer
+/// is outside this cursor, so recovery cannot consume an enclosing delimiter.
+pub(super) fn parse_group_items(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+    label: &'static str,
+    parse: impl Fn(&mut Cursor<'_>, &mut Vec<Event>, &mut Recovery) -> Result<(), ParseError>,
+    starts: impl Fn(&Cursor<'_>) -> bool,
+) -> Result<(), ParseError> {
+    if cursor.peek().is_none() {
+        return Ok(());
+    }
+    let mut need_item = true;
+    let mut reported = false;
+    loop {
+        if cursor.peek().is_none() {
+            if need_item && !reported {
+                recovery.report(cursor.error(Expected::Item(label)));
+            }
+            return Ok(());
+        }
+        if need_item {
+            if starts(cursor) {
+                let before = cursor.position();
+                parse(cursor, events, recovery)?;
+                assert!(
+                    cursor.position() > before,
+                    "group item parser must consume input on success"
+                );
+                need_item = false;
+                reported = false;
+            } else {
+                if !reported {
+                    recovery.report(cursor.error(Expected::Item(label)));
+                }
+                if cursor.at(&Token::Comma) {
+                    let start = cursor.position();
+                    cursor.bump();
+                    record_error(cursor, events, start);
+                } else {
+                    skip_to(
+                        cursor,
+                        events,
+                        |cursor| starts(cursor) || cursor.at(&Token::Comma),
+                        |_| false,
+                    );
+                }
+                reported = true;
+            }
+        } else if cursor.eat(&Token::Comma).is_some() {
+            if cursor.peek().is_none() {
+                return Ok(());
+            }
+            need_item = true;
+            reported = false;
+        } else {
+            recovery.report_once(cursor.error(Expected::Token(&Token::Comma)));
+            skip_to(
+                cursor,
+                events,
+                |cursor| starts(cursor) || cursor.at(&Token::Comma),
+                |_| false,
+            );
+            need_item = starts(cursor);
+            reported = true;
+        }
+    }
 }
 
 /// Records a rule around its nested calls. Callers check recognition before
@@ -191,7 +277,7 @@ pub(super) fn skip_unexpected(
     );
 }
 
-/// Cursor-aware synchronization for grammars that can resume at parenthesis
+/// Cursor-aware synchronization for grammars that can resume at fixed
 /// groups as well as tokens. Raw child positions remain local to this scope.
 /// `boundary` stops even inside unbalanced angle text, preserving a definition's
 /// visible tuple suffix or body marker while recovering its parameter list.
