@@ -20,6 +20,8 @@ pub(super) enum GrammarKind {
     Type,
     /// One original string literal token used as a singleton type, with leading trivia.
     StringLiteralType,
+    /// One original numeric literal token used as a singleton type, with leading trivia.
+    NumericLiteralType,
     /// A tuple around one original parenthesis group, including empty/singleton tuples.
     Tuple,
     /// A record around its original brace group.

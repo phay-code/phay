@@ -34,7 +34,7 @@ mod types;
 pub const MAX_TYPE_NESTING: usize = 64;
 
 /// Parses one complete type, including references, unions, intersections, definitions,
-/// tuples, records, and string singleton types.
+/// tuples, records, and singleton types for strings and numbers.
 ///
 /// Consumes lexical output, groups fixed delimiters, and always returns a lossless
 /// CST. Original tokens, IDs, text, and lexical diagnostics are retained.
@@ -64,7 +64,9 @@ pub const MAX_TYPE_NESTING: usize = 64;
 /// String literals are singleton types: `"open" | "closed"`. Their original
 /// tokens are retained under [`CstKind::StringLiteralType`], without decoding
 /// escapes or computing type meaning. Malformed strings keep their lexical
-/// diagnostics. Numeric literal types are not supported.
+/// diagnostics. Numeric literals such as `42`, `-1.5`, and `-1/2` are retained
+/// under [`CstKind::NumericLiteralType`], preserving their token variants and
+/// spelling without value conversion or validation, including denominator checks.
 ///
 /// Errors are available through [`Cst::diagnostics`]. Recovery retains skipped
 /// input in [`CstKind::Error`] nodes and resumes at local path/list/infix boundaries.
@@ -529,6 +531,7 @@ mod tests {
                         constructs[0],
                         CstKind::TypeRef
                             | CstKind::StringLiteralType
+                            | CstKind::NumericLiteralType
                             | CstKind::Union
                             | CstKind::Intersection
                             | CstKind::TypeDefinition
@@ -537,7 +540,10 @@ mod tests {
                             | CstKind::Error
                     ));
                 }
-                if node.kind() == CstKind::StringLiteralType {
+                if matches!(
+                    node.kind(),
+                    CstKind::StringLiteralType | CstKind::NumericLiteralType
+                ) {
                     let significant: Vec<_> = node
                         .children()
                         .iter()
@@ -545,8 +551,9 @@ mod tests {
                         .collect();
                     assert_eq!(significant.len(), 1);
                     assert!(matches!(
-                        cst.token(*significant[0]),
-                        Some(Token::StringLiteral(_))
+                        (node.kind(), cst.token(*significant[0])),
+                        (CstKind::StringLiteralType, Some(Token::StringLiteral(_)))
+                            | (CstKind::NumericLiteralType, Some(Token::NumericLiteral(_)))
                     ));
                 }
                 if matches!(node.kind(), CstKind::Tuple | CstKind::Record) {

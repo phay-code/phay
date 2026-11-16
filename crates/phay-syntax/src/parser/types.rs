@@ -1,5 +1,5 @@
 //! Recursive-descent recognition of unions, intersections, references, definitions,
-//! tuples, records, and string literal types.
+//! tuples, records, and literal types.
 //!
 //! Each grammar rule has its own parser. Type references keep path segments as
 //! siblings, as do operands within a union or intersection. Intersections bind
@@ -39,12 +39,14 @@ pub(super) fn parse_type(
     })
 }
 
-/// Types can begin with a reference, declaration, tuple, record, or string literal.
+/// Types can begin with a reference, declaration, tuple, record, or literal.
 /// This deliberately permits declarations in generic arguments and both infix forms.
 pub(super) fn starts_type(cursor: &Cursor<'_>) -> bool {
     matches!(
         cursor.peek_token(),
-        Some(Token::Identifier(_) | Token::Type | Token::StringLiteral(_))
+        Some(
+            Token::Identifier(_) | Token::Type | Token::StringLiteral(_) | Token::NumericLiteral(_)
+        )
     ) || at_parentheses(cursor)
         || at_group(cursor, Delimiter::Brace)
 }
@@ -152,6 +154,8 @@ fn parse_atom(
         parse_type_ref(cursor, events, recovery)
     } else if matches!(cursor.peek_token(), Some(Token::StringLiteral(_))) {
         parse_string_literal_type(cursor, events)
+    } else if matches!(cursor.peek_token(), Some(Token::NumericLiteral(_))) {
+        parse_numeric_literal_type(cursor, events)
     } else {
         Err(cursor.error(Expected::Item("type")))
     }
@@ -169,6 +173,27 @@ fn parse_string_literal_type(
     }
     parse_node(
         GrammarKind::StringLiteralType,
+        cursor,
+        events,
+        |cursor, _| {
+            cursor.bump();
+            Ok(())
+        },
+    )
+}
+
+/// Parses one numeric token as a singleton type, preserving its variant and
+/// spelling. No conversion, value validation, suffix, or recursive depth cost
+/// belongs here; the lexer already recognized the entire literal.
+fn parse_numeric_literal_type(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+) -> Result<(), ParseError> {
+    if !matches!(cursor.peek_token(), Some(Token::NumericLiteral(_))) {
+        return Err(cursor.error(Expected::Item("type")));
+    }
+    parse_node(
+        GrammarKind::NumericLiteralType,
         cursor,
         events,
         |cursor, _| {
@@ -403,7 +428,7 @@ mod tests {
     use crate::parser::tests::assert_parse_with;
     use crate::parser::{Cursor, Expected, ParseError};
     use crate::source::Span;
-    use crate::token::{Delimiter, Token};
+    use crate::token::{Delimiter, NumericLiteral, Token};
     use crate::{Cst, group, lex};
     use crate::{parse_type as parse_public, parse_type_definition};
     use proptest::prelude::*;
@@ -474,8 +499,6 @@ mod tests {
             );
         }
         for source in [
-            "12",
-            "1.2",
             r#"{ "kind": "circle" }"#,
             r#"type "name" = A"#,
             r#"type Tag<"parameter"> = A"#,
@@ -639,46 +662,246 @@ mod tests {
     }
 
     #[test]
-    fn string_type_recognition_is_immutable_and_leaves_enclosing_syntax() {
-        let cst = group(lex(r#" /*lead*/ "tag" /*tail*/, Next"#));
-        let before = cst.tree(cst.root()).unwrap().to_string();
-        let spans = cst.source().span_count();
-        let mut cursor = Cursor::new(&cst, cst.root()).unwrap();
-        let mut events = Vec::new();
-        parse_type(&mut cursor, &mut events).unwrap();
-        assert_eq!(nodes(&events, cursor.position()).len(), 2);
-        assert_eq!(
-            text(&cst, &cursor, 0..cursor.position()),
-            r#" /*lead*/ "tag""#
-        );
-        assert_eq!(
-            text(&cst, &cursor, cursor.position()..cursor.children.len()),
-            " /*tail*/, Next"
-        );
-        assert!(cursor.at(&Token::Comma));
-        assert_eq!(cst.source().span_count(), spans);
-        assert_eq!(cst.tree(cst.root()).unwrap().to_string(), before);
+    fn literal_type_recognition_is_immutable_and_leaves_enclosing_syntax() {
+        for spelling in [r#""tag""#, "-007", "-001.0200", "-001/002"] {
+            let cst = group(lex(format!(" /*lead*/ {spelling} /*tail*/, Next")));
+            let before = cst.tree(cst.root()).unwrap().to_string();
+            let spans = cst.source().span_count();
+            let mut cursor = Cursor::new(&cst, cst.root()).unwrap();
+            let mut events = Vec::new();
+            parse_type(&mut cursor, &mut events).unwrap();
+            assert_eq!(nodes(&events, cursor.position()).len(), 2);
+            assert_eq!(
+                text(&cst, &cursor, 0..cursor.position()),
+                format!(" /*lead*/ {spelling}")
+            );
+            assert_eq!(
+                text(&cst, &cursor, cursor.position()..cursor.children.len()),
+                " /*tail*/, Next"
+            );
+            assert!(cursor.at(&Token::Comma));
+            assert_eq!(cst.source().span_count(), spans);
+            assert_eq!(cst.tree(cst.root()).unwrap().to_string(), before);
+        }
     }
 
     #[test]
-    fn string_literal_types_add_no_recursive_nesting_cost_and_truncate_losslessly() {
+    fn numeric_literal_types_are_valid_in_every_type_position_without_value_checks() {
+        for source in [
+            "0",
+            "42",
+            "007",
+            "-0",
+            "-42",
+            "001.0200",
+            "-001.0200",
+            "123/456",
+            "-001/002",
+            "1/0",
+            "-0/000",
+            "Box<42, -1.5, -1/2,>",
+            "(42, -1.5, -1/2,)",
+            "module::Foo<-1/2>(42,)",
+            "type Tag<T>(-1.5,) = -1/2",
+            "{ code: 200, nested: { scale: -1/2 }, .. }",
+            r#"Box<type Tag = -1 | "none">"#,
+        ] {
+            assert!(checked(source).diagnostics().is_empty(), "{source:?}");
+        }
+        for source in ["type Code = 42 | -1.5 | -1/0", "(type Tag(-1/2,) = 42,)"] {
+            assert!(
+                assert_parse_with(source, parse_type_definition)
+                    .diagnostics()
+                    .is_empty()
+            );
+        }
+        for source in [
+            "+1",
+            ".5",
+            "5.",
+            "1e3",
+            "0x10",
+            "1_000",
+            "1u8",
+            "1.2.3",
+            "1 / 2",
+            "1/-2",
+            "- 42",
+            "--42",
+            "{ 42: A }",
+            "type 42 = A",
+            "type Tag<-1.5> = A",
+            "42<A>",
+            "-1.5::Name",
+            "-1/2(A)",
+        ] {
+            assert!(!checked(source).diagnostics().is_empty(), "{source:?}");
+        }
+        for source in ["42", "(-1/2,)"] {
+            assert!(
+                !assert_parse_with(source, parse_type_definition)
+                    .diagnostics()
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn numeric_literal_nodes_preserve_the_original_variants_spelling_and_trivia() {
+        for (spelling, expected) in [
+            ("-007", NumericLiteral::Integer("-007".into())),
+            ("-001.0200", NumericLiteral::Decimal("-001.0200".into())),
+            ("-001/000", NumericLiteral::Rational("-001/000".into())),
+        ] {
+            let cst = checked(&format!(" /*é*/ {spelling} /*tail*/"));
+            assert!(cst.diagnostics().is_empty());
+            let ty = child(&cst, cst.root(), CstKind::Type);
+            let literal = child(&cst, ty, CstKind::NumericLiteralType);
+            let token = cst
+                .node(literal)
+                .unwrap()
+                .children()
+                .iter()
+                .copied()
+                .find(|id| matches!(cst.token(*id), Some(Token::NumericLiteral(_))))
+                .unwrap();
+            assert_eq!(
+                cst.source().slice(literal),
+                Some(format!(" /*é*/ {spelling}").as_str())
+            );
+            assert_eq!(cst.source().slice(token), Some(spelling));
+            assert_eq!(
+                cst.token(token),
+                Some(&Token::NumericLiteral(expected.clone()))
+            );
+            assert_eq!(lowered(&cst, ty), Shape::NumericLiteral(expected));
+        }
+        let cst = checked(" /*é*/ -001/000 /*tail*/");
+        assert_eq!(
+            cst.tree(cst.root()).unwrap().to_string(),
+            concat!(
+                "Root\n",
+                "  Type\n",
+                "    NumericLiteralType\n",
+                "      Trivia \" \"\n",
+                "      Trivia \"/*é*/\"\n",
+                "      Trivia \" \"\n",
+                "      Rational \"-001/000\"\n",
+                "  Trivia \" \"\n",
+                "  Trivia \"/*tail*/\"",
+            )
+        );
+        for spelling in [
+            format!("-{}", "9".repeat(4096)),
+            format!("-0.{}1", "0".repeat(4096)),
+            format!("-{}/{}", "9".repeat(4096), "0".repeat(4096)),
+        ] {
+            let cst = checked(&spelling);
+            assert!(cst.diagnostics().is_empty());
+            let ty = child(&cst, cst.root(), CstKind::Type);
+            assert_eq!(
+                cst.source()
+                    .slice(child(&cst, ty, CstKind::NumericLiteralType)),
+                Some(spelling.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn numeric_literal_operands_follow_precedence_and_definition_body_association() {
+        let integer = |text: &str| Shape::NumericLiteral(NumericLiteral::Integer(text.into()));
+        let decimal = |text: &str| Shape::NumericLiteral(NumericLiteral::Decimal(text.into()));
+        let rational = |text: &str| Shape::NumericLiteral(NumericLiteral::Rational(text.into()));
+        for (source, expected) in [
+            (
+                "0 | -1.5 & A",
+                Shape::Union(vec![
+                    integer("0"),
+                    Shape::Intersection(vec![decimal("-1.5"), Shape::Ref(vec![])]),
+                ]),
+            ),
+            (
+                r#"(0 | -1/2) & "s""#,
+                Shape::Intersection(vec![
+                    Shape::Union(vec![integer("0"), rational("-1/2")]),
+                    Shape::StringLiteral(r#""s""#.into()),
+                ]),
+            ),
+            (
+                "-1 & type Tag = -1.5 | -1/0",
+                Shape::Intersection(vec![
+                    integer("-1"),
+                    Shape::Declaration(Some(Box::new(Shape::Union(vec![
+                        decimal("-1.5"),
+                        rational("-1/0"),
+                    ])))),
+                ]),
+            ),
+        ] {
+            let cst = checked(source);
+            assert!(cst.diagnostics().is_empty());
+            assert_eq!(
+                lowered(&cst, child(&cst, cst.root(), CstKind::Type)),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn numeric_type_recovery_retains_later_operands_arguments_and_properties() {
+        for (source, expected, count) in [
+            ("Box<42 -1.5>", Expected::Token(&Token::Comma), 2),
+            ("(-1.5 -1/2,)", Expected::Token(&Token::Comma), 2),
+            ("Box<-1/2 |, 42>", Expected::Item("type"), 2),
+            ("(42 & , -1.5)", Expected::Item("type"), 2),
+            ("{ code: , next: -1/2 }", Expected::Item("type"), 1),
+            ("{ code 42, next: -1.5 }", Expected::Token(&Token::Colon), 2),
+            ("= -1/2", Expected::Item("type"), 1),
+            ("42 -1.5", Expected::EndOfInput, 1),
+        ] {
+            let cst = checked(source);
+            assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
+            assert_eq!(
+                cst.diagnostics()[0].kind,
+                crate::diagnostic::DiagnosticKind::ExpectedSyntax { expected },
+                "{source:?}"
+            );
+            assert_eq!(
+                cst.tree(cst.root())
+                    .unwrap()
+                    .to_string()
+                    .matches("NumericLiteralType")
+                    .count(),
+                count,
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn literal_types_add_no_recursive_nesting_cost_and_truncate_losslessly() {
         for (prefix, suffix) in [("Box<", ">"), ("(", ")"), ("{x:", "}"), ("type T = ", "")] {
-            for depth in [crate::MAX_TYPE_NESTING, crate::MAX_TYPE_NESTING + 1] {
-                let cst = checked(&format!(
-                    "{}\"tag\"{}",
-                    prefix.repeat(depth),
-                    suffix.repeat(depth)
-                ));
-                assert_eq!(
-                    cst.diagnostics().len(),
-                    usize::from(depth > crate::MAX_TYPE_NESTING)
-                );
+            for spelling in [r#""tag""#, "-42", "-001.0200", "-1/0"] {
+                for depth in [crate::MAX_TYPE_NESTING, crate::MAX_TYPE_NESTING + 1] {
+                    let cst = checked(&format!(
+                        "{}{spelling}{}",
+                        prefix.repeat(depth),
+                        suffix.repeat(depth)
+                    ));
+                    assert_eq!(
+                        cst.diagnostics().len(),
+                        usize::from(depth > crate::MAX_TYPE_NESTING)
+                    );
+                }
             }
         }
         for source in [
             r#" /*é🦀*/ type Status = "open" | "closed" & Named"#,
             r#"Box<"é🦀 \" \\ \n", {kind: "circle"}, ("a", "b",)>"#,
             "{ kind: \"broken\n, next: \"ok\" }",
+            r#" /*é🦀*/ type Code = -42 | -001.0200 & Number | -1/0"#,
+            r#"Box<-001/002, {code: 200}, (-42, "tag",)>"#,
+            "Box<1.2.3, {code: --1}, 1 / 2>",
         ] {
             for end in 0..=source.len() {
                 if source.is_char_boundary(end) {
@@ -1620,7 +1843,11 @@ mod tests {
             }
         }
         fn atom(tokens: &[&str], position: &mut usize) -> bool {
-            if eat(tokens, position, "\"s\"") {
+            if eat(tokens, position, "\"s\"")
+                || eat(tokens, position, "0")
+                || eat(tokens, position, "-1.5")
+                || eat(tokens, position, "-1/2")
+            {
                 true
             } else if eat(tokens, position, "A") {
                 tokens.get(*position) != Some(&"(") || tuple(tokens, position)
@@ -1706,7 +1933,8 @@ mod tests {
         for alphabet in [
             ["A", "|", "&", "type", "=", "(", ")", ","],
             ["A", "{", "}", ":", "..", ",", "type", "="],
-            ["A", "\"s\"", "|", "&", "(", ")", ",", "="],
+            ["0", "\"s\"", "|", "&", "(", ")", ",", "="],
+            ["A", "-1.5", "-1/2", "{", "}", ":", ",", ".."],
         ] {
             for length in 0..=6 {
                 for mut code in 0..alphabet.len().pow(length) {
@@ -1734,6 +1962,8 @@ mod tests {
     enum Shape {
         /// Exact literal spelling, not its decoded string value.
         StringLiteral(String),
+        /// Original numeric variant and spelling, without value interpretation.
+        NumericLiteral(NumericLiteral),
         Ref(Vec<Shape>),
         RefWithTuple(Vec<Shape>, Vec<Shape>),
         Union(Vec<Shape>),
@@ -1766,6 +1996,11 @@ mod tests {
             };
             match self {
                 Self::StringLiteral(spelling) => spelling.clone(),
+                Self::NumericLiteral(
+                    NumericLiteral::Integer(spelling)
+                    | NumericLiteral::Decimal(spelling)
+                    | NumericLiteral::Rational(spelling),
+                ) => spelling.clone(),
                 Self::Ref(arguments) if arguments.is_empty() => "A".into(),
                 Self::Ref(arguments) => format!("A<{}>", list(arguments)),
                 Self::RefWithTuple(arguments, elements) => format!(
@@ -1835,6 +2070,7 @@ mod tests {
         fn normalized(&self) -> Self {
             match self {
                 Self::StringLiteral(spelling) => Self::StringLiteral(spelling.clone()),
+                Self::NumericLiteral(literal) => Self::NumericLiteral(literal.clone()),
                 Self::Tuple(elements) if elements.len() == 1 => elements[0].normalized(),
                 Self::Tuple(elements) => {
                     Self::Tuple(elements.iter().map(Self::normalized).collect())
@@ -1868,6 +2104,15 @@ mod tests {
     fn lowered(cst: &Cst, id: crate::source::CstId) -> Shape {
         let node = cst.node(id).unwrap();
         match node.kind() {
+            CstKind::NumericLiteralType => Shape::NumericLiteral(
+                node.children()
+                    .iter()
+                    .find_map(|id| match cst.token(*id) {
+                        Some(Token::NumericLiteral(literal)) => Some(literal.clone()),
+                        _ => None,
+                    })
+                    .unwrap(),
+            ),
             CstKind::StringLiteralType => Shape::StringLiteral(
                 node.children()
                     .iter()
@@ -2001,6 +2246,16 @@ mod tests {
                 r#""|&,:..{}[]()<>""#
             ])
             .prop_map(|spelling| Shape::StringLiteral(spelling.to_owned())),
+            prop_oneof![
+                "-?[0-9]{1,40}".prop_map(NumericLiteral::Integer),
+                ("-?[0-9]{1,40}", "[0-9]{1,40}").prop_map(|(whole, fraction)| {
+                    NumericLiteral::Decimal(format!("{whole}.{fraction}"))
+                }),
+                ("-?[0-9]{1,40}", "[0-9]{1,40}").prop_map(|(numerator, denominator)| {
+                    NumericLiteral::Rational(format!("{numerator}/{denominator}"))
+                }),
+            ]
+            .prop_map(Shape::NumericLiteral),
         ]
         .prop_recursive(4, 48, 6, |inner| {
             prop_oneof![
@@ -2057,7 +2312,7 @@ mod tests {
         }
 
         #[test]
-        fn malformed_infix_streams_preserve_all_scopes(parts in prop::collection::vec(prop::sample::select(vec!["A", "type", "=", "|", "&", "::", ":", "..", "<", ">", ",", "(", ")", "[", "]", "{", "}", "/*é*/", "@", "\"|&):..}\""]), 0..100)) {
+        fn malformed_infix_streams_preserve_all_scopes(parts in prop::collection::vec(prop::sample::select(vec!["A", "type", "=", "|", "&", "::", ":", "..", "<", ">", ",", "(", ")", "[", "]", "{", "}", "/*é*/", "@", "\"|&):..}\"", "42", "-001.0200", "-1/2", "1/0", "1e3", "- 1", "--1"]), 0..100)) {
             checked(&parts.join(" "));
         }
     }
@@ -2278,7 +2533,7 @@ mod tests {
 
     #[test]
     fn invalid_type_starts_fail_without_consuming_or_recording_a_node() {
-        for source in ["", " /*é*/ ", "12", "1.2", "::A", "<A>", "[A]", "@", "é"] {
+        for source in ["", " /*é*/ ", "/", "-", "::A", "<A>", "[A]", "@", "é"] {
             let tree = group(lex(source));
             let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
             let expected = cursor.error(Expected::Item("type"));

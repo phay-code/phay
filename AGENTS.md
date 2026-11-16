@@ -13,7 +13,7 @@ Language features must remain useful outside mathematics, geometry, and CAD.
 
 - `crates/phay-syntax`: lossless tokenization, delimiter grouping with error
   recovery, type parsing (references, unions, intersections, definitions, tuples,
-  records, and string singleton types),
+  records, and singleton types for strings and numbers),
   source-location storage, and syntax diagnostics. Expression grammar and other
   type forms are not implemented.
 - `crates/phay-typing`: generic representations and algorithms for

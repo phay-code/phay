@@ -50,12 +50,16 @@ pub enum CstKind {
     /// after a name are valid.
     TypeParameters,
     /// A type expression: a reference, union, intersection, definition, tuple,
-    /// record, or string literal type.
+    /// record, or literal type.
     Type,
     /// A string singleton type, retaining one original `StringLiteral` token and
     /// any leading trivia. Quotes and escapes are not decoded. Lexically malformed
     /// strings keep this kind and their diagnostics; no value is computed here.
     StringLiteralType,
+    /// A numeric singleton type, retaining one original `NumericLiteral` token
+    /// and any leading trivia. Integer, decimal, and rational spellings (including
+    /// a leading `-`) are preserved without conversion or value validation.
+    NumericLiteralType,
     /// A tuple whose sole child is its original parenthesis group. Parsed
     /// elements are children of that group, interleaved with commas and trivia.
     /// An empty tuple retains only real delimiters and trivia inside the group.
