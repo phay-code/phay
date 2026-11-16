@@ -42,6 +42,12 @@ input carry their original spelling as strings. Construction does not validate
 spelling: a recognizable malformed literal or comment keeps its category.
 Diagnostics report errors separately without discarding that text.
 
+Numeric tokens use `Token::NumericLiteral(NumericLiteral)`. The inner enum
+distinguishes `Integer(String)` and `Decimal(String)` while
+retaining their exact spelling. This groups numeric tokens without losing their
+lexical classification or selecting machine numeric types. Tree rendering uses
+the inner variant's name as the numeric token label.
+
 `token::OPERATORS` and `token::KEYWORDS` hold spelling-to-token entries outside
 the scanning implementation. Adding a fixed token requires an enum variant and
 a table entry, not a change to scanning control flow. The operator table is

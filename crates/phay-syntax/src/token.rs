@@ -8,6 +8,8 @@
 //! and comments are retained as [`Token::Trivia`] rather than discarded.
 //!
 //! Payloads retain exact source spellings, rather than decoded literal values.
+//! [`NumericLiteral`] distinguishes integer and decimal spellings inside
+//! [`Token::NumericLiteral`].
 //! Token locations belong in the source-span side table, not in this enum.
 //!
 //! [`Delimiter`] and [`DELIMITERS`] describe the fixed pairs used by
@@ -61,14 +63,25 @@ pub enum Token {
     Identifier(String),
     /// A string literal, including any quotes and escape spellings present.
     StringLiteral(String),
-    /// An integer literal's source spelling, without numeric conversion.
-    IntegerLiteral(String),
-    /// A decimal literal's source spelling, without numeric conversion.
-    DecimalLiteral(String),
+    /// A numeric literal's lexical format and original spelling.
+    NumericLiteral(NumericLiteral),
     /// A whitespace run or one complete or unterminated comment.
     Trivia(String),
     /// Source text not recognized as another token category.
     Invalid(String),
+}
+
+/// A numeric literal's lexical format and original source spelling.
+///
+/// [`crate::lex`] retains leading and trailing zeros without numeric conversion
+/// or range checks. These variants classify spelling, not machine numeric types.
+/// Constructing a value does not validate its spelling.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NumericLiteral {
+    /// ASCII digits on both sides of a dot, including the dot.
+    Decimal(String),
+    /// One or more ASCII digits, without a fractional part.
+    Integer(String),
 }
 
 /// Operators and delimiters in descending spelling byte length.
@@ -196,7 +209,7 @@ fn operator_spelling(token: &Token) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{DELIMITERS, Delimiter, KEYWORDS, OPERATORS, Token};
+    use super::{DELIMITERS, Delimiter, KEYWORDS, NumericLiteral, OPERATORS, Token};
 
     #[test]
     fn delimiter_pairs_classify_both_ends_and_share_operator_spellings() {
@@ -265,8 +278,8 @@ mod tests {
             Token::Type,
             Token::Identifier("(".into()),
             Token::StringLiteral("\"()\"".into()),
-            Token::IntegerLiteral("123".into()),
-            Token::DecimalLiteral("1.2".into()),
+            Token::NumericLiteral(NumericLiteral::Integer("123".into())),
+            Token::NumericLiteral(NumericLiteral::Decimal("1.2".into())),
             Token::Trivia("/* [] */".into()),
             Token::Invalid("}".into()),
         ] {
@@ -341,8 +354,7 @@ mod tests {
                 Token::Type => Some(KEYWORDS),
                 Token::Identifier(_)
                 | Token::StringLiteral(_)
-                | Token::IntegerLiteral(_)
-                | Token::DecimalLiteral(_)
+                | Token::NumericLiteral(_)
                 | Token::Trivia(_)
                 | Token::Invalid(_) => None,
             }

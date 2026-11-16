@@ -53,6 +53,19 @@ decimals require digits on both sides of the dot. Signs, exponents, separators,
 suffixes, and base prefixes are not recognized as part of a numeric literal.
 For example, `12e3` becomes an integer and an identifier, not a lexical error.
 
+Numeric tokens use `Token::NumericLiteral` with a `NumericLiteral` payload that
+distinguishes integer and decimal spellings:
+
+```rust
+use phay_syntax::{lex, token::{NumericLiteral, Token}};
+
+let lexed = lex("007 001.0200");
+assert_eq!(lexed.tokens()[0],
+    Token::NumericLiteral(NumericLiteral::Integer("007".into())));
+assert_eq!(lexed.tokens()[2],
+    Token::NumericLiteral(NumericLiteral::Decimal("001.0200".into())));
+```
+
 Strings and comments accept UTF-8 text, and block comments nest. Literal values
 are not decoded or converted to numbers. Strings retain their quotes and escape
 spellings. Supported escapes are `\"`, `\\`, `\n`, `\r`, `\t`, and `\0`; Unicode

@@ -6,7 +6,7 @@
 
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::source::{CstId, Source, Span};
-use crate::token::{KEYWORDS, OPERATORS, Token};
+use crate::token::{KEYWORDS, NumericLiteral, OPERATORS, Token};
 
 /// Tokenizes phay source without discarding whitespace, comments, or invalid text.
 ///
@@ -15,6 +15,8 @@ use crate::token::{KEYWORDS, OPERATORS, Token};
 ///
 /// Identifiers use `[A-Za-z_][A-Za-z0-9_]*`. Numbers contain ASCII digits, with
 /// digits on both sides of `.` for decimals; no numeric conversion is performed.
+/// Both forms use [`Token::NumericLiteral`], with [`NumericLiteral`] retaining
+/// the integer/decimal distinction and exact spelling.
 /// Strings and comments accept UTF-8 text. Quoted strings retain escapes without
 /// decoding them and end at a closing quote, a physical CR/LF line ending, or
 /// EOF. Block comments nest; line comments leave the line ending as whitespace.
@@ -236,9 +238,9 @@ impl Scanner {
         {
             self.offset += 1;
             self.scan_digits();
-            Token::DecimalLiteral(self.text_since(start).into())
+            Token::NumericLiteral(NumericLiteral::Decimal(self.text_since(start).into()))
         } else {
-            Token::IntegerLiteral(self.text_since(start).into())
+            Token::NumericLiteral(NumericLiteral::Integer(self.text_since(start).into()))
         }
     }
 
@@ -390,7 +392,7 @@ mod tests {
     use super::{Lexed, lex};
     use crate::diagnostic::{Diagnostic, DiagnosticKind};
     use crate::source::{Source, Span};
-    use crate::token::{KEYWORDS, OPERATORS, Token};
+    use crate::token::{KEYWORDS, NumericLiteral, OPERATORS, Token};
 
     /// Checks token contents and source partitioning independently of the scanner.
     fn assert_tokens(text: &str, expected: &[Token]) {
@@ -421,8 +423,9 @@ mod tests {
             let spelling = match token {
                 Token::Identifier(text)
                 | Token::StringLiteral(text)
-                | Token::IntegerLiteral(text)
-                | Token::DecimalLiteral(text)
+                | Token::NumericLiteral(
+                    NumericLiteral::Integer(text) | NumericLiteral::Decimal(text),
+                )
                 | Token::Trivia(text)
                 | Token::Invalid(text) => text.as_str(),
                 _ => {
@@ -541,10 +544,18 @@ mod tests {
                 !KEYWORDS.iter().any(|(keyword, _)| *keyword == name)
             })
             .prop_map(|text| (text.clone(), Token::Identifier(text)));
-        let integer = "[0-9]{1,40}".prop_map(|text| (text.clone(), Token::IntegerLiteral(text)));
+        let integer = "[0-9]{1,40}".prop_map(|text| {
+            (
+                text.clone(),
+                Token::NumericLiteral(NumericLiteral::Integer(text)),
+            )
+        });
         let decimal = ("[0-9]{1,40}", "[0-9]{1,40}").prop_map(|(whole, fraction)| {
             let text = format!("{whole}.{fraction}");
-            (text.clone(), Token::DecimalLiteral(text))
+            (
+                text.clone(),
+                Token::NumericLiteral(NumericLiteral::Decimal(text)),
+            )
         });
         let string = prop::collection::vec(any::<char>(), 0..=32).prop_map(|characters| {
             let mut text = String::from("\"");
@@ -670,7 +681,7 @@ mod tests {
             let mut errors = Vec::new();
             let token = match byte {
                 b'a'..=b'z' | b'A'..=b'Z' | b'_' => Token::Identifier(text.clone()),
-                b'0'..=b'9' => Token::IntegerLiteral(text.clone()),
+                b'0'..=b'9' => Token::NumericLiteral(NumericLiteral::Integer(text.clone())),
                 b' ' | b'\t' | b'\r' | b'\n' | 0x0b | 0x0c => Token::Trivia(text.clone()),
                 b'"' => {
                     errors.push(Diagnostic {
@@ -1058,13 +1069,13 @@ mod tests {
         assert_tokens(
             "1..2 1.2..3",
             &[
-                Token::IntegerLiteral("1".into()),
+                Token::NumericLiteral(NumericLiteral::Integer("1".into())),
                 Token::DotDot,
-                Token::IntegerLiteral("2".into()),
+                Token::NumericLiteral(NumericLiteral::Integer("2".into())),
                 Token::Trivia(" ".into()),
-                Token::DecimalLiteral("1.2".into()),
+                Token::NumericLiteral(NumericLiteral::Decimal("1.2".into())),
                 Token::DotDot,
-                Token::IntegerLiteral("3".into()),
+                Token::NumericLiteral(NumericLiteral::Integer("3".into())),
             ],
         );
         assert_diagnostics("1..2 1.2..3", &[]);
@@ -1366,10 +1377,20 @@ mod tests {
     #[test]
     fn numbers_preserve_spelling_without_conversion() {
         for integer in ["0", "001", "123", "99999999999999999999999999999999999999"] {
-            assert_tokens(integer, &[Token::IntegerLiteral(integer.into())]);
+            assert_tokens(
+                integer,
+                &[Token::NumericLiteral(NumericLiteral::Integer(
+                    integer.into(),
+                ))],
+            );
         }
         for decimal in ["0.0", "001.0200", "123.456"] {
-            assert_tokens(decimal, &[Token::DecimalLiteral(decimal.into())]);
+            assert_tokens(
+                decimal,
+                &[Token::NumericLiteral(NumericLiteral::Decimal(
+                    decimal.into(),
+                ))],
+            );
         }
     }
 
@@ -1378,7 +1399,7 @@ mod tests {
         assert_tokens(
             "123.",
             &[
-                Token::IntegerLiteral("123".into()),
+                Token::NumericLiteral(NumericLiteral::Integer("123".into())),
                 Token::Invalid(".".into()),
             ],
         );
@@ -1386,15 +1407,15 @@ mod tests {
             ".456",
             &[
                 Token::Invalid(".".into()),
-                Token::IntegerLiteral("456".into()),
+                Token::NumericLiteral(NumericLiteral::Integer("456".into())),
             ],
         );
         assert_tokens(
             "1.2.3",
             &[
-                Token::DecimalLiteral("1.2".into()),
+                Token::NumericLiteral(NumericLiteral::Decimal("1.2".into())),
                 Token::Invalid(".".into()),
-                Token::IntegerLiteral("3".into()),
+                Token::NumericLiteral(NumericLiteral::Integer("3".into())),
             ],
         );
     }
@@ -1410,7 +1431,7 @@ mod tests {
             assert_tokens(
                 text,
                 &[
-                    Token::IntegerLiteral(digits.into()),
+                    Token::NumericLiteral(NumericLiteral::Integer(digits.into())),
                     Token::Identifier(suffix.into()),
                 ],
             );
@@ -1419,7 +1440,7 @@ mod tests {
             "-1",
             &[
                 Token::Invalid("-".into()),
-                Token::IntegerLiteral("1".into()),
+                Token::NumericLiteral(NumericLiteral::Integer("1".into())),
             ],
         );
     }

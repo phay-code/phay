@@ -8,7 +8,7 @@ use std::{fmt, slice};
 
 use super::{Cst, CstKind};
 use crate::source::CstId;
-use crate::token::Token;
+use crate::token::{NumericLiteral, Token};
 
 /// A borrowed tree view, returned by [`Cst::tree`].
 ///
@@ -84,8 +84,9 @@ impl fmt::Debug for RenderedTree<'_> {
     }
 }
 
-/// Names a token variant without formatting its payload. Keep this match
-/// exhaustive so vocabulary changes require choosing a corresponding label.
+/// Names a token's lexical category without formatting its spelling. Numeric
+/// labels identify the inner variant. Keep both levels exhaustive so vocabulary
+/// changes require choosing a corresponding label.
 fn token_name(token: &Token) -> &'static str {
     match token {
         Token::ColonColon => "ColonColon",
@@ -108,8 +109,8 @@ fn token_name(token: &Token) -> &'static str {
         Token::Type => "Type",
         Token::Identifier(_) => "Identifier",
         Token::StringLiteral(_) => "StringLiteral",
-        Token::IntegerLiteral(_) => "IntegerLiteral",
-        Token::DecimalLiteral(_) => "DecimalLiteral",
+        Token::NumericLiteral(NumericLiteral::Integer(_)) => "Integer",
+        Token::NumericLiteral(NumericLiteral::Decimal(_)) => "Decimal",
         Token::Trivia(_) => "Trivia",
         Token::Invalid(_) => "Invalid",
     }
@@ -234,8 +235,8 @@ mod tests {
             ("type", "Type \"type\""),
             ("_A2", "Identifier \"_A2\""),
             (r#""a\n""#, r#"StringLiteral "\"a\\n\"""#),
-            ("12", "IntegerLiteral \"12\""),
-            ("1.20", "DecimalLiteral \"1.20\""),
+            ("12", "Integer \"12\""),
+            ("1.20", "Decimal \"1.20\""),
             ("/*x*/", "Trivia \"/*x*/\""),
             ("@", "Invalid \"@\""),
         ] {
