@@ -35,7 +35,9 @@ modules.
   checking, semantic validation, or a dependency on `phay-typing`.
 - Keep vocabulary tables outside the scanning implementation.
 - Represent numbers as `Token::NumericLiteral`, with `NumericLiteral` retaining
-  integer/decimal classification and exact spelling. Do not convert numeric values.
+  integer/decimal/rational classification and exact spelling. Do not convert
+  numeric values or validate rational denominators.
+  Rationals require adjacent digit runs around `/`; preserve comment openers.
 - Add fixed token variants and spelling entries in `src/token.rs`. Keep
   operators longest-first and keywords alphabetical; preserve table invariant
   tests and update the exhaustive test category match for new variants.

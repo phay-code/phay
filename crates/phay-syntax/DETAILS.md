@@ -43,7 +43,7 @@ spelling: a recognizable malformed literal or comment keeps its category.
 Diagnostics report errors separately without discarding that text.
 
 Numeric tokens use `Token::NumericLiteral(NumericLiteral)`. The inner enum
-distinguishes `Integer(String)` and `Decimal(String)` while
+distinguishes `Integer(String)`, `Decimal(String)`, and `Rational(String)` while
 retaining their exact spelling. This groups numeric tokens without losing their
 lexical classification or selecting machine numeric types. Tree rendering uses
 the inner variant's name as the numeric token label.
@@ -72,6 +72,16 @@ Comment openers take priority over `/`. Line comments exclude the terminating
 CR or LF, leaving line endings to whitespace scanning. Block comments track
 nesting with a depth counter, so nested comments do not consume call-stack space.
 Whitespace runs and individual comments remain separate trivia tokens.
+
+After an initial run of ASCII digits, the scanner accepts either a dot and
+another digit run (decimal), or a slash and another digit run (rational).
+A rational follows `[0-9]+/[0-9]+`; its single token includes the slash, with no
+whitespace or comments inside it. This keeps fractional spelling lexical rather
+than constructing a division expression. Values are not converted or reduced,
+and zero denominators are not checked. `1/2/3` becomes a rational, a slash, and an
+integer. The denominator ends at its last digit, so `1/2.3` becomes rational `1/2`,
+invalid `.`, and integer `3`. Comment openers remain intact: `1//2` starts a line
+comment after integer `1`, and `1/*2*/` retains a block comment.
 
 Token recognition is not validation of a larger construct. For example, `12e3`
 becomes an integer and an identifier rather than an invalid number. Grammar

@@ -23,6 +23,8 @@ scoping and restrictions on declarations in inappropriate type positions.
 Record property uniqueness, openness-marker placement and multiplicity, and
 property/type binding also belong to semantic analysis.
 String literal decoding and singleton-type interpretation belong to later stages.
+Numeric conversion and rational zero-denominator validation also belong to later
+compiler stages.
 
 Type parsing limits active recursive constructs to 64: argument lists,
 tuple and record interiors, and definition bodies share the budget. Supporting deeper

@@ -111,6 +111,7 @@ fn token_name(token: &Token) -> &'static str {
         Token::StringLiteral(_) => "StringLiteral",
         Token::NumericLiteral(NumericLiteral::Integer(_)) => "Integer",
         Token::NumericLiteral(NumericLiteral::Decimal(_)) => "Decimal",
+        Token::NumericLiteral(NumericLiteral::Rational(_)) => "Rational",
         Token::Trivia(_) => "Trivia",
         Token::Invalid(_) => "Invalid",
     }
@@ -237,6 +238,7 @@ mod tests {
             (r#""a\n""#, r#"StringLiteral "\"a\\n\"""#),
             ("12", "Integer \"12\""),
             ("1.20", "Decimal \"1.20\""),
+            ("123/456", "Rational \"123/456\""),
             ("/*x*/", "Trivia \"/*x*/\""),
             ("@", "Invalid \"@\""),
         ] {

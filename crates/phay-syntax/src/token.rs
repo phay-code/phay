@@ -8,7 +8,7 @@
 //! and comments are retained as [`Token::Trivia`] rather than discarded.
 //!
 //! Payloads retain exact source spellings, rather than decoded literal values.
-//! [`NumericLiteral`] distinguishes integer and decimal spellings inside
+//! [`NumericLiteral`] distinguishes integer, decimal, and rational spellings inside
 //! [`Token::NumericLiteral`].
 //! Token locations belong in the source-span side table, not in this enum.
 //!
@@ -82,6 +82,9 @@ pub enum NumericLiteral {
     Decimal(String),
     /// One or more ASCII digits, without a fractional part.
     Integer(String),
+    /// Two runs of ASCII digits separated by one adjacent `/`, including the
+    /// slash. The denominator may be zero; no value validation is performed.
+    Rational(String),
 }
 
 /// Operators and delimiters in descending spelling byte length.
@@ -280,6 +283,7 @@ mod tests {
             Token::StringLiteral("\"()\"".into()),
             Token::NumericLiteral(NumericLiteral::Integer("123".into())),
             Token::NumericLiteral(NumericLiteral::Decimal("1.2".into())),
+            Token::NumericLiteral(NumericLiteral::Rational("1/2".into())),
             Token::Trivia("/* [] */".into()),
             Token::Invalid("}".into()),
         ] {
