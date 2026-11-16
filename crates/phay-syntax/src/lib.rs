@@ -11,6 +11,7 @@
 //! References may end in a tuple, as in `Foo<A>(B)`, and tuples may be empty.
 //! [`parse_type_definition`] recognizes `type Name [<Parameters>] [Tuple] [= Type]`,
 //! optionally inside singleton tuples, with identifier-only parameter declarations.
+//! All comma-separated lists allow an optional trailing comma after an element.
 //!
 //! Inspect [`Lexed::tokens`] for the flat stream, or pass the result to [`group`]
 //! and use [`Cst::node`] and [`Cst::leaves`] to inspect groups and their tokens.

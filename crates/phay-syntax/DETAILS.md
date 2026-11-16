@@ -243,7 +243,8 @@ where grammar nodes should attach whitespace and comments.
 
 The nonempty list helper consumes grammar-controlled opening, separator, and
 closing tokens, calling an item parser between them. Nested item parsers consume
-their own closers. Empty lists and trailing separators are errors, and successful
+their own closers. Empty lists are errors; one trailing separator after an item
+is allowed. Successful
 item callbacks must advance to prevent stalled loops. Fixed delimiter groups
 are entered with another cursor rather than parsed as token-delimited lists.
 
@@ -262,20 +263,20 @@ Type             = Union
 Union            = Intersection { "|" Intersection }
 Intersection     = TypeAtom { "&" TypeAtom }
 TypeAtom         = TypeRef | TypeDefinition | Tuple
-Tuple            = "(" [ Type { "," Type } ] ")"
+Tuple            = "(" [ Type { "," Type } [ "," ] ] ")"
 TypeRef          = TypeSegment { "::" TypeSegment } [ Tuple ]
 TypeSegment      = Identifier [ GenericArguments ]
-GenericArguments = "<" Type { "," Type } ">"
+GenericArguments = "<" Type { "," Type } [ "," ] ">"
 ```
 
 For example, `module::Outer<A, B<C>>::Inner<D>` has three path segments, and each
 segment can supply its own generic arguments. Argument lists must be nonempty
-and cannot end with a comma. This grammar recognizes spelling and structure only;
+and may end with one trailing comma. This grammar recognizes spelling and structure only;
 it does not resolve names or decide how many arguments a named type accepts.
 
 Tuples contain full types: `(Foo, type Bar<A>, Baz | Qux)` has three elements.
-They may be empty (`()`) but cannot end with a comma. A singleton `(Foo)` denotes
-the same type as `Foo`, so singleton tuples also express grouping. The syntax
+They may be empty (`()`) or end with one trailing comma. Singletons `(Foo)` and
+`(Foo,)` denote the same type as `Foo`, so singleton tuples also express grouping. The syntax
 parser retains all tuple nodes, including singletons; semantic normalization
 belongs to later stages.
 
@@ -291,14 +292,15 @@ does not assign meaning or check arity for the suffix.
 
 ```text
 TypeDefinition = "type" Identifier [ TypeParameters ] [ Tuple ] [ "=" Type ]
-TypeParameters = "<" [ Identifier { "," Identifier } ] ">"
-DefinitionInput = TypeDefinition | "(" DefinitionInput ")"
+TypeParameters = "<" [ Identifier { "," Identifier } [ "," ] ] ">"
+DefinitionInput = TypeDefinition | "(" DefinitionInput [ "," ] ")"
 ```
 
 For example, `type Pair<A, B> = Tuple<A, B>` declares two parameter names;
 `type Unit<> = Core::Unit` declares none. An absent list and an explicitly empty
 list are both valid and remain distinct in the CST. Parameters contain single
-identifiers, not qualified names or nested types, and trailing commas are errors.
+identifiers, not qualified names or nested types; a trailing comma is allowed
+after a name.
 Parameter declarations have their own `TypeParameters` node kind, distinct from
 the body's `GenericArguments`. Their binding and semantic "forall" interpretation,
 duplicate-name checks, and resolution of body references belong to later compiler
@@ -313,6 +315,13 @@ point, which accepts `DefinitionInput`. The type parser accepts definitions as
 operands everywhere, including generic arguments. Thus `type boolean = type true
 | type false` is parsed without adding syntax restrictions for enum variants or
 declarations in inappropriate contexts; those checks and scoping are deferred.
+
+Every comma-separated list allows one trailing comma after an element. A closer
+after that comma ends the list, so this adds no ambiguity or empty element:
+`Foo<A,>` and `(A,)` each contain one item, while `Foo<,>` and `(,)` are errors.
+Repeated commas and missing infix operands remain errors. Standalone definition
+wrappers follow the same singleton rule, accepting `(type Foo,)` but not a tuple
+of multiple definitions. Commas and any following trivia remain in the CST.
 
 Unions and intersections keep operands as siblings, not binary operator trees.
 Their `Union` and `Intersection` CST kinds are emitted only when the corresponding

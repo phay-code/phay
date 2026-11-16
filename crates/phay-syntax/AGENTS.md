@@ -53,7 +53,7 @@ modules.
 - Preserve raw consumed and remaining child ranges when skipping trivia for
   recognition. Cursor helpers must not mutate tokens, spans, or CST diagnostics.
 - List-item callbacks must advance on success. The nonempty list helper rejects
-  empty lists and trailing separators; propagate its failures without implicit
+  empty lists but allows a trailing separator after an item; propagate failures without implicit
   rollback or synchronization. Parameter declarations have a separate empty-list rule.
 - Keep parse errors focused on one expected token, item, or end of input,
   highlighting a group opener or a zero-width boundary as appropriate. Grammar
@@ -66,12 +66,15 @@ modules.
   compiler stages.
 - Parse every recognized parenthesis type group as a tuple, including singletons.
   Keep one original group child under each `Tuple` node, with full type elements
-  inside the group. Empty tuples are valid; trailing commas are errors. Do not normalize
+  inside the group. Empty tuples and trailing commas after elements are valid. Do not normalize
   singleton tuples away in the lossless CST. The standalone definition entry
   accepts only singleton wrappers around one definition, not multi-element tuples.
 - Keep parameter declarations distinct from type arguments. Parameters accept
-  single identifiers only, with an optional empty list; trailing commas remain
-  errors. Do not resolve parameter references or reject duplicates in syntax.
+  single identifiers only, with an optional empty list and a trailing comma after
+  a name. Do not resolve parameter references or reject duplicates in syntax.
+- Allow one trailing comma in every list, including singleton wrappers in the
+  standalone definition entry. Do not allow comma-only empty lists, repeated
+  commas, or missing operands. A comma before a closer adds no element node.
 - Allow one optional tuple after an entire reference path and one after a
   definition's optional parameters, before its optional `=` body. Retain the tuple
   as a direct child of `TypeRef` or `TypeDefinition`, not a path segment or body.

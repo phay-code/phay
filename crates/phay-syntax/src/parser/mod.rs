@@ -44,8 +44,8 @@ pub const MAX_TYPE_NESTING: usize = 64;
 ///
 /// Tuples are possibly empty parenthesized lists of full types:
 /// `()`, `(Foo, type Bar<A>, Baz | Qux)`. Generic argument lists must be nonempty;
-/// neither list allows trailing commas. A one-element tuple `(Foo)` denotes the
-/// same type as `Foo`, while retaining its
+/// all comma-separated lists allow one trailing comma after an element.
+/// One-element tuples `(Foo)` and `(Foo,)` denote the same type as `Foo`, while retaining their
 /// own [`CstKind::Tuple`] node in the CST. Definitions, including bodyless
 /// `type Name`, are accepted in every type position; context restrictions,
 /// enum scoping, name resolution, and other semantic validation belong to later
@@ -76,9 +76,10 @@ pub const MAX_TYPE_NESTING: usize = 64;
 /// assert_eq!(cst.node(ty).unwrap().kind(), CstKind::Type);
 /// assert_eq!(cst.leaves(cst.root()).unwrap().count(), cst.tokens().len());
 ///
-/// let broken = parse_type(lex("Outer<A,>"));
+/// assert!(parse_type(lex("Outer<A,>")).diagnostics().is_empty());
+/// let broken = parse_type(lex("Outer<A,,>"));
 /// assert_eq!(broken.diagnostics().len(), 1);
-/// assert_eq!(broken.source().text(), "Outer<A,>");
+/// assert_eq!(broken.source().text(), "Outer<A,,>");
 /// ```
 pub fn parse_type(lexed: crate::Lexed) -> Cst {
     parse_complete(lexed, types::parse_type, types::starts_type)
@@ -88,8 +89,8 @@ pub fn parse_type(lexed: crate::Lexed) -> Cst {
 ///
 /// Syntax is `type Name [<Parameters>] [Tuple] [= Type]`. The parameter list may be
 /// absent, empty, or contain comma-separated identifier names. Parameters are declarations,
-/// not type expressions; qualified names, nested argument lists, and trailing
-/// commas are errors. Their binding and
+/// not type expressions; qualified names and nested argument lists are errors.
+/// A trailing comma after a name is allowed. Their binding and
 /// "forall" interpretation, duplicate-name checks, and name resolution belong to
 /// later semantic analysis, not this parser.
 ///
@@ -111,7 +112,8 @@ pub fn parse_type(lexed: crate::Lexed) -> Cst {
 /// significant input, including a second definition, is an error. A union or intersection of
 /// definitions is a type expression, not one definition; use [`parse_type`] for
 /// that input or for multi-element tuples. Singleton wrappers use [`CstKind::Tuple`]
-/// just as in [`parse_type`], but their interiors must contain one definition.
+/// just as in [`parse_type`], but their interiors must contain one definition,
+/// optionally followed by a comma: `(type Foo,)`.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_type_definition};
@@ -122,7 +124,8 @@ pub fn parse_type(lexed: crate::Lexed) -> Cst {
 /// assert_eq!(cst.node(definition).unwrap().kind(), CstKind::TypeDefinition);
 /// assert_eq!(cst.source().slice(definition), Some("type Pair<A, B> = Tuple<A, B>"));
 /// assert!(parse_type_definition(lex("type Unit<> = Core::Unit")).diagnostics().is_empty());
-/// assert!(!parse_type_definition(lex("type Box<T,> = T")).diagnostics().is_empty());
+/// assert!(parse_type_definition(lex("(type Box<T,> = T,)")).diagnostics().is_empty());
+/// assert!(!parse_type_definition(lex("type Box<T,,> = T")).diagnostics().is_empty());
 /// ```
 pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
     parse_complete(
@@ -346,8 +349,9 @@ impl<'a> Cursor<'a> {
     /// The callback must consume at least one significant child on success; a
     /// non-advancing success panics rather than permitting a stalled parser loop.
     ///
-    /// Empty lists and trailing separators require an item. EOF or a scope
-    /// boundary after an item requires the closer; another item without a
+    /// Empty lists require an item. One trailing separator is allowed after an
+    /// item, but repeated separators are errors. EOF or a scope boundary after
+    /// an item or its separator requires the closer; another item without a
     /// separator requires the separator. Callback failures propagate unchanged.
     /// There is no rollback or recovery: already consumed input stays consumed.
     /// Helper errors leave the unexpected token unconsumed; callback errors and
@@ -385,6 +389,16 @@ impl<'a> Cursor<'a> {
                 return Err(self.error(Expected::Token(closing)));
             }
             self.expect(separator)?;
+            if let Some(closing) = self.eat(closing) {
+                return Ok(Delimited {
+                    opening,
+                    items,
+                    closing,
+                });
+            }
+            if self.peek().is_none() {
+                return Err(self.error(Expected::Token(closing)));
+            }
         }
     }
 }
@@ -611,7 +625,7 @@ mod tests {
     fn argument_recovery_retains_later_items_without_cascading() {
         for (source, expected, item_names) in [
             ("A<>", Expected::Item("type"), vec![]),
-            ("A<B,>", Expected::Item("type"), vec!["B"]),
+            ("A<B,,>", Expected::Item("type"), vec!["B"]),
             ("A<B,,C,D>", Expected::Item("type"), vec!["B", "C", "D"]),
             (
                 "A<B C,D>",
@@ -665,7 +679,7 @@ mod tests {
             "A::, B",
             "A B<C>",
             "@ A::B",
-            "A<B<C,>,D>",
+            "A<B<C,,>,D>",
             "A<B /*tail*/",
             "",
             " /*é*/ ",
@@ -837,6 +851,9 @@ mod tests {
                 }
                 while tokens.get(*position) == Some(&",") {
                     *position += 1;
+                    if tokens.get(*position) == Some(&">") {
+                        break;
+                    }
                     if !reference_type(tokens, position) {
                         return false;
                     }
@@ -1188,6 +1205,29 @@ mod tests {
     }
 
     #[test]
+    fn one_trailing_separator_consumes_the_closer_without_calling_the_item_parser_again() {
+        let tree = group(lex("<A, B, /*é*/ >> tail"));
+        let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
+        let mut calls = 0;
+        let parsed = cursor
+            .delimited_nonempty(
+                &Token::LessThan,
+                &Token::Comma,
+                &Token::GreaterThan,
+                "identifier",
+                |cursor| {
+                    calls += 1;
+                    identifier(cursor)
+                },
+            )
+            .unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(parsed.items.len(), 2);
+        assert_eq!(tree.token(parsed.closing), Some(&Token::GreaterThan));
+        assert_eq!(text(&tree, cursor.remaining()), "> tail");
+    }
+
+    #[test]
     fn a_nested_fixed_group_is_one_list_item_even_when_it_contains_commas() {
         let tree = group(lex("<(A, B), C>"));
         let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
@@ -1251,10 +1291,10 @@ mod tests {
                 ">",
             ),
             (
-                "<A,>",
+                "<,>",
                 Expected::Item("identifier"),
-                Span { start: 3, end: 4 },
-                ">",
+                Span { start: 1, end: 2 },
+                ",>",
             ),
             (
                 "<A,,B>",
@@ -1282,7 +1322,7 @@ mod tests {
             ),
             (
                 "<A,",
-                Expected::Item("identifier"),
+                Expected::Token(&Token::GreaterThan),
                 Span { start: 3, end: 3 },
                 "",
             ),

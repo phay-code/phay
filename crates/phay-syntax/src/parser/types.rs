@@ -164,8 +164,7 @@ pub(super) fn parse_tuple(
 }
 
 /// Recognizes comma-separated full types within one tuple scope. Missing items
-/// and separators recover locally; an empty list is valid, but trailing commas
-/// require another element.
+/// and separators recover locally; empty lists and one trailing comma are valid.
 /// Each iteration consumes input, changes the expected slot, or ends at the
 /// group's boundary. Skipped nested angle text cannot supply tuple separators.
 fn parse_tuple_elements(
@@ -204,6 +203,9 @@ fn parse_tuple_elements(
                 reported = true;
             }
         } else if cursor.eat(&Token::Comma).is_some() {
+            if cursor.peek().is_none() {
+                return Ok(());
+            }
             need_item = true;
             reported = false;
         } else {
@@ -385,7 +387,9 @@ fn recover_arguments(
                 reported = false;
             }
         } else if cursor.eat(&Token::Comma).is_some() {
-            need_item = true;
+            // A real closer may follow one separator after an item. At EOF the
+            // same prefix needs a closer, not another item.
+            need_item = cursor.peek().is_some() && !cursor.at(&Token::GreaterThan);
             reported = false;
         } else {
             if !reported {
@@ -457,6 +461,170 @@ mod tests {
     }
 
     #[test]
+    fn trailing_commas_are_valid_in_every_list_form_without_changing_singleton_meaning() {
+        for source in [
+            "(A,)",
+            "(A, B,)",
+            "Foo<A, B,>",
+            "Foo(A, B,)",
+            "Foo<A,>::Bar<B,>(C, type D,)",
+            "type Foo<A, B,>(C, type D,)",
+            "(type Foo<A,>(A,) = Bar<B,>(C,),)",
+            "((type Foo,),)",
+        ] {
+            assert!(checked(source).diagnostics().is_empty(), "{source:?}");
+        }
+        for source in [
+            "type Foo<A, B,>(C, type D,)",
+            "(type Foo<A,>(A,) = Bar<B,>(C,),)",
+            "((type Foo,),)",
+        ] {
+            assert!(
+                assert_parse_with(source, parse_type_definition)
+                    .diagnostics()
+                    .is_empty(),
+                "{source:?}"
+            );
+        }
+        for source in ["A", "(A)", "(A,)"] {
+            let cst = checked(source);
+            assert_eq!(
+                lowered(&cst, child(&cst, cst.root(), CstKind::Type)),
+                Shape::Ref(vec![])
+            );
+        }
+    }
+
+    #[test]
+    fn trailing_commas_do_not_allow_empty_elements_repeated_commas_or_missing_operands() {
+        for source in [
+            "Foo<>",
+            "Foo<,>",
+            "Foo<A,,>",
+            "(,)",
+            "(A,,)",
+            "Foo(,)",
+            "type Foo<,>",
+            "type Foo<A,,>",
+            "type Foo(,)",
+            "A,",
+            "Foo<A |,>",
+            "Foo<A &,>",
+            "(A |,)",
+            "(A &,)",
+        ] {
+            assert!(!checked(source).diagnostics().is_empty(), "{source:?}");
+        }
+        for source in ["(,)", "(type Foo,,)", "(type Foo, type Bar,)", "type Foo,"] {
+            assert!(
+                !assert_parse_with(source, parse_type_definition)
+                    .diagnostics()
+                    .is_empty(),
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn trailing_comma_tokens_stay_under_their_own_list_without_extra_elements() {
+        let cst = assert_parse_with(
+            " /*é*/ type Foo<T,> ( Bar<A,>(B,), ) = Baz<C,>",
+            parse_type_definition,
+        );
+        assert!(cst.diagnostics().is_empty());
+        let definition = child(&cst, cst.root(), CstKind::TypeDefinition);
+        let parameters = child(&cst, definition, CstKind::TypeParameters);
+        assert_eq!(
+            cst.node(parameters)
+                .unwrap()
+                .children()
+                .iter()
+                .filter(|id| cst.token(**id) == Some(&Token::Comma))
+                .count(),
+            1
+        );
+        let tuple = child(&cst, definition, CstKind::Tuple);
+        let items = elements(&cst, tuple);
+        assert_eq!(items.len(), 1);
+        assert_eq!(cst.source().slice(items[0]), Some(" Bar<A,>(B,)"));
+        let group = cst.node(cst.node(tuple).unwrap().children()[0]).unwrap();
+        assert_eq!(
+            group
+                .children()
+                .iter()
+                .filter(|id| cst.token(**id) == Some(&Token::Comma))
+                .count(),
+            1
+        );
+        let dump = cst.tree(cst.root()).unwrap().to_string();
+        assert_eq!(dump.matches("Comma \",\"").count(), 5);
+        assert!(!dump.contains("Error"));
+    }
+
+    #[test]
+    fn trailing_commas_after_recovery_preserve_focused_errors_and_later_items() {
+        for (source, expected) in [
+            ("Foo<A B,>", Expected::Token(&Token::Comma)),
+            ("Foo<A,,B,>", Expected::Item("type")),
+            ("(A B,)", Expected::Token(&Token::Comma)),
+            ("type Foo<T U,> = X", Expected::Token(&Token::Comma)),
+            ("type Foo<T,,U,> = X", Expected::Item("identifier")),
+            ("type Foo<T,() = X", Expected::Token(&Token::GreaterThan)),
+            ("Foo<A,", Expected::Token(&Token::GreaterThan)),
+            ("type Foo<T,", Expected::Token(&Token::GreaterThan)),
+        ] {
+            let cst = checked(source);
+            assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
+            assert_eq!(
+                cst.diagnostics()[0].kind,
+                crate::diagnostic::DiagnosticKind::ExpectedSyntax { expected }
+            );
+        }
+        for source in ["Foo<A B,", "type Foo<T U,"] {
+            let cst = checked(source);
+            assert_eq!(cst.diagnostics().len(), 2, "{source:?}");
+            assert_eq!(
+                cst.diagnostics()[1].kind,
+                crate::diagnostic::DiagnosticKind::ExpectedSyntax {
+                    expected: Expected::Token(&Token::GreaterThan)
+                }
+            );
+        }
+        for source in ["(A,", "(type A,"] {
+            let cst = checked(source);
+            assert_eq!(cst.diagnostics().len(), 1);
+            assert!(matches!(
+                cst.diagnostics()[0].kind,
+                crate::diagnostic::DiagnosticKind::MissingClosingDelimiter { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn trailing_commas_do_not_change_depth_accounting_or_skip_safety() {
+        for (prefix, suffix) in [("Foo<", ",>"), ("Foo(", ",)")] {
+            for depth in [crate::MAX_TYPE_NESTING, crate::MAX_TYPE_NESTING + 1, 4096] {
+                let source = format!("{}A{}", prefix.repeat(depth), suffix.repeat(depth));
+                let cst = checked(&source);
+                assert_eq!(
+                    cst.diagnostics().len(),
+                    usize::from(depth > crate::MAX_TYPE_NESTING)
+                );
+            }
+        }
+        let source = format!(
+            "{}type A{}",
+            "(".repeat(crate::MAX_TYPE_NESTING),
+            ",)".repeat(crate::MAX_TYPE_NESTING)
+        );
+        assert!(
+            assert_parse_with(&source, parse_type_definition)
+                .diagnostics()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn empty_tuples_keep_real_delimiters_and_trivia_without_synthetic_elements() {
         for source in ["()", "( /*é🦀*/ )", "(())", "Box<()>", "() & A | ((), B)"] {
             assert!(checked(source).diagnostics().is_empty(), "{source:?}");
@@ -475,7 +643,7 @@ mod tests {
             incomplete.diagnostics()[0].kind,
             crate::diagnostic::DiagnosticKind::MissingClosingDelimiter { .. }
         ));
-        for source in ["(,)", "(A,)", "Foo(,)", "Foo(A,)"] {
+        for source in ["(,)", "(A,,)", "Foo(,)", "Foo(A,,)"] {
             assert!(!checked(source).diagnostics().is_empty(), "{source:?}");
         }
     }
@@ -544,7 +712,7 @@ mod tests {
     fn reference_suffix_recovery_keeps_later_elements_and_path_errors_local() {
         for (source, expected, count) in [
             ("Foo(A,,B)", Expected::Item("type"), 2),
-            ("Foo(A,)", Expected::Item("type"), 1),
+            ("Foo(A,,)", Expected::Item("type"), 1),
             ("Foo(A |, B)", Expected::Item("type"), 2),
             ("Foo(A, [B,C], D)", Expected::Item("type"), 2),
             ("Foo(= <X,Y>, B)", Expected::Item("type"), 1),
@@ -872,8 +1040,8 @@ mod tests {
     #[test]
     fn tuple_recovery_retains_later_elements_and_keeps_nested_commas_local() {
         for (source, expected, names) in [
-            ("(A,)", Expected::Item("type"), vec!["A"]),
-            ("(A, B,)", Expected::Item("type"), vec!["A", " B"]),
+            ("(A,,)", Expected::Item("type"), vec!["A"]),
+            ("(A, B,,)", Expected::Item("type"), vec!["A", " B"]),
             ("(,A)", Expected::Item("type"), vec!["A"]),
             ("(A,,B)", Expected::Item("type"), vec!["A", "B"]),
             (
@@ -1202,6 +1370,8 @@ mod tests {
             "Box<(A & type B = C | D, E & F), G & H>",
             " /*é🦀*/ type Foo<A, B>(Bar, type Baz) = Corge(Quxx, Foo)",
             "module::Foo<A>((), type Baz(Qux) = Corge()) & Bar() | () //tail",
+            " /*é🦀*/ type Foo<A, B,>(Bar<C,>(D,), type Baz,) = Corge(Quxx, Foo,)",
+            "((type Foo<A,>(type Bar(B,),) = Baz<C,>,),) //tail",
         ] {
             for end in 0..=source.len() {
                 if source.is_char_boundary(end) {
@@ -1243,6 +1413,9 @@ mod tests {
                 return false;
             }
             while eat(tokens, position, ",") {
+                if tokens.get(*position) == Some(&")") {
+                    break;
+                }
                 if !ty(tokens, position) {
                     return false;
                 }
@@ -1312,48 +1485,65 @@ mod tests {
 
     impl Shape {
         fn source(&self) -> String {
+            self.source_with_trailing_commas(false)
+        }
+
+        /// Formats independently generated syntax, optionally putting one comma
+        /// at every nonempty list's end without introducing any empty elements.
+        fn source_with_trailing_commas(&self, trailing: bool) -> String {
+            let list = |members: &[Shape]| {
+                let mut source = members
+                    .iter()
+                    .map(|member| member.source_with_trailing_commas(trailing))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if trailing && !members.is_empty() {
+                    source.push_str(" /*trail*/ , /*é*/ ");
+                }
+                source
+            };
             match self {
                 Self::Ref(arguments) if arguments.is_empty() => "A".into(),
-                Self::Ref(arguments) => format!(
-                    "A<{}>",
-                    arguments
-                        .iter()
-                        .map(Self::source)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
+                Self::Ref(arguments) => format!("A<{}>", list(arguments)),
                 Self::RefWithTuple(arguments, elements) => format!(
                     "{}{}",
-                    Self::Ref(arguments.clone()).source(),
-                    Self::Tuple(elements.clone()).source()
+                    Self::Ref(arguments.clone()).source_with_trailing_commas(trailing),
+                    Self::Tuple(elements.clone()).source_with_trailing_commas(trailing)
                 ),
                 Self::Union(members) => members
                     .iter()
-                    .map(|member| format!("({})", member.source()))
+                    .map(|member| {
+                        format!(
+                            "({}{})",
+                            member.source_with_trailing_commas(trailing),
+                            if trailing { "," } else { "" }
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join(" /*é*/ | "),
                 Self::Intersection(members) => members
                     .iter()
-                    .map(|member| format!("({})", member.source()))
+                    .map(|member| {
+                        format!(
+                            "({}{})",
+                            member.source_with_trailing_commas(trailing),
+                            if trailing { "," } else { "" }
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join(" /*é*/ & "),
                 Self::Declaration(None) => "type tag".into(),
-                Self::Declaration(Some(body)) => format!("type tag = {}", body.source()),
+                Self::Declaration(Some(body)) => {
+                    format!("type tag = {}", body.source_with_trailing_commas(trailing))
+                }
                 Self::DeclarationWithTuple(elements, body) => format!(
                     "type tag{}{}",
-                    Self::Tuple(elements.clone()).source(),
+                    Self::Tuple(elements.clone()).source_with_trailing_commas(trailing),
                     body.as_ref()
-                        .map(|body| format!(" = {}", body.source()))
+                        .map(|body| format!(" = {}", body.source_with_trailing_commas(trailing)))
                         .unwrap_or_default()
                 ),
-                Self::Tuple(elements) => format!(
-                    "({})",
-                    elements
-                        .iter()
-                        .map(Self::source)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
+                Self::Tuple(elements) => format!("({})", list(elements)),
             }
         }
 
@@ -1523,9 +1713,11 @@ mod tests {
 
         #[test]
         fn generated_infix_forms_definitions_and_tuples_preserve_association(shape in shapes()) {
-            let cst = checked(&shape.source());
-            prop_assert!(cst.diagnostics().is_empty());
-            prop_assert_eq!(lowered(&cst, child(&cst, cst.root(), CstKind::Type)), shape.normalized());
+            for source in [shape.source(), shape.source_with_trailing_commas(true)] {
+                let cst = checked(&source);
+                prop_assert!(cst.diagnostics().is_empty());
+                prop_assert_eq!(lowered(&cst, child(&cst, cst.root(), CstKind::Type)), shape.normalized());
+            }
         }
 
         #[test]
@@ -1774,14 +1966,14 @@ mod tests {
             ("A::type", Expected::Item("identifier"), "type"),
             ("A::::B", Expected::Item("identifier"), "::"),
             ("A<>", Expected::Item("type"), ">"),
-            ("A<B,>", Expected::Item("type"), ">"),
+            ("A<B,,>", Expected::Item("type"), ","),
             ("A<B,,C>", Expected::Item("type"), ","),
             ("A<B C>", Expected::Token(&Token::Comma), "C"),
             ("A<", Expected::Item("type"), ""),
             ("A<B", Expected::Token(&Token::GreaterThan), ""),
-            ("A<B,", Expected::Item("type"), ""),
+            ("A<B,", Expected::Token(&Token::GreaterThan), ""),
             ("A<B::>", Expected::Item("identifier"), ">"),
-            ("A<B<C,>, D>", Expected::Item("type"), ">"),
+            ("A<B<C,,>, D>", Expected::Item("type"), ","),
             ("A<@>", Expected::Item("type"), "@"),
             ("A<é>", Expected::Item("type"), "é"),
             ("A<B> :: /*é*/", Expected::Item("identifier"), ""),
@@ -1896,7 +2088,7 @@ mod tests {
 
     #[test]
     fn recovery_keeps_prior_output_and_completes_its_own_events() {
-        let tree = group(lex("A, B<C,>"));
+        let tree = group(lex("A, B<C,,>"));
         let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
         let mut events = Vec::new();
         parse_type(&mut cursor, &mut events).unwrap();

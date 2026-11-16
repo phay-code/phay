@@ -28,7 +28,7 @@ pub(super) fn parse_definition(
             cursor,
             events,
             recovery,
-            parse_definition,
+            parse_definition_element,
             starts_definition,
         );
     }
@@ -114,13 +114,28 @@ pub(super) fn parse_definition(
     )
 }
 
+/// Parses the sole element of a standalone definition's tuple wrapper, including
+/// its optional trailing comma. The enclosing scope rejects further input, so
+/// this does not accept multi-element tuples or consume a root-level comma.
+fn parse_definition_element(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+) -> Result<(), ParseError> {
+    parse_definition(cursor, events, recovery)?;
+    cursor.eat(&Token::Comma);
+    Ok(())
+}
+
 /// Singleton tuples may wrap a standalone definition as well as a definition operand.
 pub(super) fn starts_definition(cursor: &Cursor<'_>) -> bool {
     cursor.at(&Token::Type) || at_parentheses(cursor)
 }
 
 /// Parses a possibly empty list of single identifier declarations, not types.
-/// `need_name` distinguishes a comma's required successor from a valid empty list.
+/// `need_name` distinguishes an item slot from a separator slot. A real `>` may
+/// close an empty list or follow one comma after a name; a missing closer is
+/// diagnosed even when a trailing comma could have preceded it.
 /// Recovery skips nested angle text iteratively and leaves `=` or a following
 /// `type`, `|`, `&`, or tuple suffix unconsumed when a closer is missing.
 /// No parameter nesting is legal.
@@ -136,24 +151,15 @@ fn parse_parameters(
         |cursor, events| {
             cursor.expect(&Token::LessThan)?;
             let mut need_name = true;
-            let mut allow_empty = true;
             let mut reported = false;
             loop {
                 if cursor.at(&Token::GreaterThan) {
-                    if need_name && !allow_empty && !reported {
-                        recovery.report(cursor.error(Expected::Item("identifier")));
-                    }
                     cursor.bump();
                     return Ok(());
                 }
                 if cursor.peek().is_none() || header_boundary(cursor) {
                     if !reported {
-                        let expected = if need_name && !allow_empty {
-                            Expected::Item("identifier")
-                        } else {
-                            Expected::Token(&Token::GreaterThan)
-                        };
-                        recovery.report(cursor.error(expected));
+                        recovery.report(cursor.error(Expected::Token(&Token::GreaterThan)));
                     }
                     if cursor.peek().is_none() {
                         cursor.position += cursor.remaining().len();
@@ -164,7 +170,6 @@ fn parse_parameters(
                     if matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
                         cursor.bump();
                         need_name = false;
-                        allow_empty = false;
                         reported = false;
                     } else {
                         if !reported {
@@ -177,7 +182,6 @@ fn parse_parameters(
                         } else {
                             skip_to(cursor, events, parameter_boundary, header_boundary);
                         }
-                        allow_empty = false;
                         reported = true;
                     }
                 } else if cursor.eat(&Token::Comma).is_some() {
@@ -338,7 +342,7 @@ mod tests {
                 body
             );
         }
-        for source in ["type Foo()(A)", "type Foo(A)<B>", "type Foo<A>(B,)", "()"] {
+        for source in ["type Foo()(A)", "type Foo(A)<B>", "type Foo<A>(B,,)", "()"] {
             assert!(!parse(source).diagnostics().is_empty(), "{source:?}");
         }
     }
@@ -352,8 +356,11 @@ mod tests {
                 ExpectedSyntax::Token(&Token::GreaterThan),
             ),
             ("type Foo<T<(A) = B", ExpectedSyntax::Token(&Token::Comma)),
-            ("type Foo<T,(A) = B", ExpectedSyntax::Item("identifier")),
-            ("type Foo(A,) = B", ExpectedSyntax::Item("type")),
+            (
+                "type Foo<T,(A) = B",
+                ExpectedSyntax::Token(&Token::GreaterThan),
+            ),
+            ("type Foo(A,,) = B", ExpectedSyntax::Item("type")),
         ] {
             let cst = parse(source);
             assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
@@ -399,7 +406,7 @@ mod tests {
     fn list_recovery_retains_later_names_and_the_body() {
         for (source, expected, names) in [
             (
-                "type F<T,> = T",
+                "type F<T,,> = T",
                 ExpectedSyntax::Item("identifier"),
                 vec!["T"],
             ),
@@ -620,6 +627,9 @@ mod tests {
                     return false;
                 }
                 while eat(tokens, position, ",") {
+                    if tokens.get(*position) == Some(&">") {
+                        break;
+                    }
                     if !ty(tokens, position) {
                         return false;
                     }
@@ -641,6 +651,9 @@ mod tests {
                 return false;
             }
             while eat(tokens, position, ",") {
+                if tokens.get(*position) == Some(&")") {
+                    break;
+                }
                 if !ty(tokens, position) {
                     return false;
                 }
@@ -649,7 +662,11 @@ mod tests {
         }
         fn definition(tokens: &[&str], position: &mut usize) -> bool {
             if eat(tokens, position, "(") {
-                return definition(tokens, position) && eat(tokens, position, ")");
+                if !definition(tokens, position) {
+                    return false;
+                }
+                eat(tokens, position, ",");
+                return eat(tokens, position, ")");
             }
             if !eat(tokens, position, "type") || !eat(tokens, position, "N") {
                 return false;
@@ -659,6 +676,9 @@ mod tests {
                     return false;
                 }
                 while eat(tokens, position, ",") {
+                    if tokens.get(*position) == Some(&">") {
+                        break;
+                    }
                     if !eat(tokens, position, "N") {
                         return false;
                     }
@@ -697,11 +717,13 @@ mod tests {
         #[test]
         fn generated_parameter_declarations_preserve_names_and_body(
             parameters in prop::option::of(prop::collection::vec(prop::sample::select(vec!["T", "U", "_X", "forall"]), 0..8)),
+            parameter_comma in any::<bool>(),
             tuple in prop::option::of(prop::collection::vec(prop::sample::select(vec!["A", "()", "type B", "C(D)", "E & F | G"]), 0..5)),
-            body in prop::sample::select(vec!["T", "module::Box<T>", "Outer<Inner<T>,U>::Tail<A>", "()", "Qux()", "Box<T>(A, type B)"]),
+            tuple_comma in any::<bool>(),
+            body in prop::sample::select(vec!["T", "module::Box<T,>", "Outer<Inner<T,>,U,>::Tail<A,>", "()", "Qux()", "Box<T,>(A, type B,)"]),
         ) {
-            let header = parameters.as_ref().map(|names| format!(" /*params*/ < /*inside*/ {} >", names.join(" /*,*/ , "))).unwrap_or_default();
-            let suffix = tuple.as_ref().map(|elements| format!(" /*tuple*/ ( /*inside*/ {} )", elements.join(", "))).unwrap_or_default();
+            let header = parameters.as_ref().map(|names| format!(" /*params*/ < /*inside*/ {}{} >", names.join(" /*,*/ , "), if parameter_comma && !names.is_empty() { "," } else { "" })).unwrap_or_default();
+            let suffix = tuple.as_ref().map(|elements| format!(" /*tuple*/ ( /*inside*/ {}{} )", elements.join(", "), if tuple_comma && !elements.is_empty() { "," } else { "" })).unwrap_or_default();
             let cst = parse(&format!(" /*é*/ type Name{header}{suffix} = {body} //tail"));
             prop_assert!(cst.diagnostics().is_empty());
             let definition = child(&cst, cst.root(), CstKind::TypeDefinition).unwrap();

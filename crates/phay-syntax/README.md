@@ -137,12 +137,13 @@ may end in one tuple suffix: `Corge(Quxx, Foo)` or `module::Foo<A>(B, type C)`.
 The suffix is not attached to individual path segments. Trivia is allowed before
 it, so `Foo (Bar)` also has a suffix. Generic arguments are themselves types,
 separated by commas inside `<` and `>`. Argument lists must be nonempty
-and cannot have trailing commas. Types can be combined with union `|` and
+and may end with a trailing comma. Types can be combined with union `|` and
 intersection `&` operators, or collected in parenthesized, comma-separated tuples:
 `(Foo, type Bar<A>, Baz | Qux)`. Tuple elements are full types, including
-definitions, unions, and intersections. A one-element tuple `(Foo)` denotes the
+definitions, unions, and intersections. One-element tuples `(Foo)` and `(Foo,)` denote the
 same type as `Foo`, so it also makes grouping explicit.
-The empty tuple `()` is valid; trailing commas remain errors. Brackets, braces,
+The empty tuple `()` is valid. All lists allow one trailing comma after an
+element, but comma-only lists such as `(,)` and `Foo<,>` are errors. Brackets, braces,
 and literals are not type forms yet.
 
 As in TypeScript, `&` binds more tightly than `|`: `A | B & C` means
@@ -174,7 +175,9 @@ assert_eq!(tuple.node(tuple_node).unwrap().kind(), CstKind::Tuple);
 assert!(parse_type(lex("(Foo)")).diagnostics().is_empty());
 assert!(parse_type(lex("()")).diagnostics().is_empty());
 assert!(parse_type(lex("Corge(Quxx, Foo)")).diagnostics().is_empty());
-assert!(!parse_type(lex("(Foo,)")).diagnostics().is_empty());
+assert!(parse_type(lex("(Foo,)")).diagnostics().is_empty());
+assert!(parse_type(lex("Box<Foo,>")).diagnostics().is_empty());
+assert!(!parse_type(lex("(,)")).diagnostics().is_empty());
 
 let mixed = parse_type(lex("A | B & C"));
 assert!(mixed.diagnostics().is_empty());
@@ -244,7 +247,7 @@ optionally surrounded by parentheses. The body is optional, including for a stan
 definition. If `=` is present, a body is required. The parameter
 list may be absent, empty (`<>`), or contain comma-separated identifier names.
 Parameters are declarations, not types: `T` is allowed, but `module::T` and
-`Box<T>` are not. Trailing commas are errors. The body uses the type
+`Box<T>` are not. A trailing comma after a name is allowed. The body uses the type
 grammar described above, including unions, intersections, declarations, and its
 shared depth limit.
 
@@ -267,9 +270,10 @@ assert_eq!(cst.source().slice(definition), Some(source));
 assert!(parse_type_definition(lex("type Count = Int")).diagnostics().is_empty());
 assert!(parse_type_definition(lex("type Unit<> = Core::Unit")).diagnostics().is_empty());
 assert!(parse_type_definition(lex("(type tag)")).diagnostics().is_empty());
-assert!(parse_type_definition(lex("type Foo<A, B>(Bar, type Baz)")).diagnostics().is_empty());
+assert!(parse_type_definition(lex("(type tag,)")).diagnostics().is_empty());
+assert!(parse_type_definition(lex("type Foo<A, B,>(Bar, type Baz,)")).diagnostics().is_empty());
 assert!(parse_type_definition(lex("type Baz(Qux) = Corge")).diagnostics().is_empty());
-let broken = parse_type_definition(lex("type Box<T,> = T"));
+let broken = parse_type_definition(lex("type Box<T,,> = T"));
 assert_eq!(broken.diagnostics()[0].to_string(), "expected identifier");
 ```
 

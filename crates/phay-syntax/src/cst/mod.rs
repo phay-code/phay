@@ -46,14 +46,16 @@ pub enum CstKind {
     /// A `type` declaration with a name, optional parameters, an optional header
     /// tuple, and an optional body.
     TypeDefinition,
-    /// Identifier-only parameter declarations; an empty list is valid.
+    /// Identifier-only parameter declarations; empty lists and trailing commas
+    /// after a name are valid.
     TypeParameters,
     /// A type expression: a reference, union, intersection, definition, or tuple.
     Type,
     /// A tuple whose sole child is its original parenthesis group. Parsed
     /// elements are children of that group, interleaved with commas and trivia.
     /// An empty tuple retains only real delimiters and trivia inside the group.
-    /// A singleton tuple preserves grouping syntax; it denotes its element's type.
+    /// A singleton tuple preserves grouping syntax, with or without a trailing
+    /// comma; it denotes its element's type.
     /// Delimiter accessors belong to the child group, not this wrapper.
     Tuple,
     /// A flat sequence of union operands and `|` tokens; recovery may omit operands.
@@ -66,7 +68,8 @@ pub enum CstKind {
     TypeRef,
     /// An identifier with optional generic arguments.
     TypeSegment,
-    /// An angle-bracketed argument list; recovery can leave items or a closer missing.
+    /// A nonempty angle-bracketed argument list with an optional trailing comma;
+    /// recovery can leave items or a closer missing.
     GenericArguments,
     /// Source retained while skipping malformed or extra input during recovery.
     Error,
