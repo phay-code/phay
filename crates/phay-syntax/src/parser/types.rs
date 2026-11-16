@@ -1932,6 +1932,9 @@ mod tests {
 
     #[test]
     fn short_type_sequences_match_an_independent_recognizer() {
+        // Each extra token multiplies the case count by eight per alphabet.
+        // Keep this exhaustive check small; the differential property below
+        // covers longer sequences and combinations across these alphabets.
         for alphabet in [
             ["A", "|", "&", "type", "=", "(", ")", ","],
             ["A", "{", "}", ":", "..", ",", "type", "="],
@@ -1939,7 +1942,7 @@ mod tests {
             ["A", "-1.5", "-1/2", "{", "}", ":", ",", ".."],
             ["A", "(", ")", "->", "|", "&", ",", "type"],
         ] {
-            for length in 0..=6 {
+            for length in 0..=4 {
                 for mut code in 0..alphabet.len().pow(length) {
                     let tokens: Vec<_> = (0..length)
                         .map(|_| {
@@ -2309,6 +2312,21 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn generated_type_sequences_match_an_independent_recognizer(
+            tokens in prop::collection::vec(prop::sample::select(vec![
+                "A", "|", "&", "type", "=", "(", ")", ",", "{", "}", ":",
+                "..", "\"s\"", "0", "-1.5", "-1/2", "->",
+            ]), 0..=64),
+        ) {
+            let source = tokens.join(" ");
+            prop_assert_eq!(
+                checked(&source).diagnostics().is_empty(),
+                reference_type(&tokens),
+                "{:?}", source,
+            );
+        }
+
         #[test]
         fn unparenthesized_mixed_chains_follow_intersection_precedence(operators in prop::collection::vec(any::<bool>(), 0..100)) {
             let mut source = "A".to_owned();
