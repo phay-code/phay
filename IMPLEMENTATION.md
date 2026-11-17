@@ -41,6 +41,8 @@ String literal decoding and singleton-type interpretation belong to later stages
 Literal expressions likewise retain spelling without decoding or evaluation.
 Numeric conversion and rational zero-denominator validation also belong to later
 compiler stages.
+Receiver support for projection, calling, and indexing, and argument/index arity
+checks likewise belong to later stages; syntax accepts empty index lists.
 Collection syntax preserves element order and duplicates; collection-type
 semantics remain to be defined.
 

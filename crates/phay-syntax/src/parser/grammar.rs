@@ -80,8 +80,8 @@ pub(super) enum GrammarKind {
 pub(super) struct Recovery {
     /// Emission-ordered errors, with innermost-first missing closers at shared EOF.
     pub(super) diagnostics: Vec<Diagnostic>,
-    /// Active argument lists, tuple/collection/record interiors, definition bodies,
-    /// and function returns.
+    /// Active generic argument lists, type tuple/collection/record interiors,
+    /// definition bodies, and function returns.
     pub(super) depth: usize,
     /// Active grouping, tuple/collection-value, call, and index interiors.
     /// Independent of type nesting, including after a declaration annotation.
@@ -143,7 +143,7 @@ pub(super) fn at_group(cursor: &Cursor<'_>, delimiter: Delimiter) -> bool {
     })
 }
 
-/// Checks the shared recursion budget before entering a list, tuple/collection/record
+/// Checks the type recursion budget before entering a list, tuple/collection/record
 /// interior, definition body, or function return. The caller owns increment/
 /// decrement and the iterative skip policy when this returns false.
 pub(super) fn can_descend(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool {

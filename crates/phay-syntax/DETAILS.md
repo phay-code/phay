@@ -98,7 +98,7 @@ whitespace or comments inside it. This keeps fractional spelling lexical rather
 than constructing a division expression. Values are not converted or reduced,
 and zero denominators are not checked. `1/2/3` becomes a rational, a slash, and an
 integer. The denominator ends at its last digit, so `1/2.3` becomes rational `1/2`,
-invalid `.`, and integer `3`. Comment openers remain intact: `1//2` starts a line
+`Dot`, and integer `3`. Comment openers remain intact: `1//2` starts a line
 comment after integer `1`, and `1/*2*/` retains a block comment.
 The optional sign belongs to the whole rational, not its denominator: `1/-2`
 is integer `1`, slash, and integer `-2`.
@@ -296,22 +296,10 @@ policies around these strict helpers.
 ## Expressions
 
 `parse_expression(lexed)` uses the same grouping and event-construction pipeline
-as type parsing. Its rule in `parser/expressions.rs` recognizes primaries and
-left-to-right postfix operations:
-
-```text
-Expression     = Postfix
-Postfix        = Primary { Projection | Call | Index }
-Primary        = StringLiteral | NumericLiteral | Identifier
-               | Grouping | Tuple | Collection
-Projection     = "." Identifier
-Call           = "(" [ ExpressionList ] ")"
-Index          = "[" [ ExpressionList ] "]"
-Grouping       = "(" Expression ")"
-Tuple          = "(" ")" | "(" Expression "," [ ExpressionList ] ")"
-Collection     = "[" [ ExpressionList ] "]"
-ExpressionList = Expression { "," Expression } [ "," ]
-```
+as type parsing. Its rule in `parser/expressions.rs` recognizes one primary
+followed by any projection, call, or index operations. The public
+[`parse_expression` Rustdoc](src/parser/mod.rs) documents the supported grammar,
+caller-visible tree shapes, and recovery behavior.
 
 An `Expression` wraps one recognized form and any attached trivia. Literal and
 identifier nodes keep one original token and consumed leading trivia; names are
@@ -329,6 +317,8 @@ Each suffix operates on the accumulated prefix to its left, without storing that
 receiver again under the suffix. This flat representation preserves operation
 order without shifting events, duplicating source occurrences, or adding recursive
 descent and CST depth per successive operation.
+Call arguments and indices recurse into the full expression rule, but the
+operation's receiver is already represented by the accumulated prefix.
 
 Projection suffixes retain a real dot and an identifier name token, not an
 independently evaluated identifier expression. Missing names recover at another
@@ -344,16 +334,18 @@ Grouping, tuples, and collections retain their original fixed group as the sole
 child of `ParenthesizedExpression`, `TupleExpression`, or `CollectionExpression`.
 The wrapper and group have matching spans, with preceding trivia outside them.
 Full expression elements, punctuation, trivia, and recovery errors stay inside
-the group. Trailing trivia stays with the enclosing scope.
+the group. Call and index wrappers follow the same group-preserving convention.
+Unconsumed trailing trivia stays with the enclosing scope; recovery through EOF
+can instead include it in an `Error` node.
 
-Parentheses with an empty significant interior or a real direct comma are tuples;
-other parentheses are grouping. Thus `()`, `(x,)`, and `(x, y,)` are tuples, while
-`(x)` groups `x`. This differs from singleton tuple types, which express grouping
-even with a trailing comma. The lossless CST never normalizes either value form
-away. Classification scans only direct original children, so nested commas cannot
-change the outer kind, and recovery cannot invent a tuple by retaining extra
-elements without a comma. Collections keep order and duplicates without choosing
-list or set semantics.
+Primary parentheses with an empty significant interior or a real direct comma
+are tuples; other primary parentheses are grouping. Call parentheses are never
+classified as either primary form. Unlike singleton tuple types, singleton tuple
+values require a comma, so `(x)` and `(x,)` must stay distinct. The lossless CST
+never normalizes either form away. Classification scans only direct original
+children, so nested commas cannot change the outer kind, and recovery cannot
+invent a tuple by retaining extra elements without a comma. Collections keep
+order and duplicates without choosing list or set semantics.
 
 The rule consumes a prefix, leaving punctuation and later input to its caller.
 It fails without consumption or events unless a primary expression starts at
@@ -368,13 +360,14 @@ imply an error-free parse.
 
 Grouping uses single-expression scope recovery; tuples, collections, calls, and
 indices share the group-local comma-list recovery used by type groups. The helper
-enters recognized value groups under `MAX_EXPRESSION_NESTING`, independently of the type
-budget. At 64 active expression groups, it retains the next group intact under
-`Error`, highlighting its opener without entering or classifying its interior.
-Following elements and successive suffixes recover their budget. Flat chains
-themselves consume none. Unsupported groups, including record values, likewise
-remain intact when skipped. This preserves group IDs, spans,
-delimiters, and completion metadata; parsed groups replace only interior edges.
+enters recognized value groups under `MAX_EXPRESSION_NESTING`, independently of
+the type budget. At 64 active expression groups, it retains the next group intact
+under `Error`, highlighting its opener without entering or classifying its
+interior. Returning from an interior restores its budget for following elements
+and suffixes. Flat chains themselves consume none. Unsupported groups, including
+record values, likewise remain intact when skipped. This preserves group IDs,
+spans, delimiters, and completion metadata; parsed groups replace only interior
+edges.
 The same expression rule supplies value initializers. There is no fallback
 accepting arbitrary input as an expression. Record values remain unimplemented.
 
@@ -392,9 +385,10 @@ Both use `parser/declarations.rs`; only the leading keyword and resulting CST
 kind differ. A declaration retains its keyword, identifier name, optional
 `TypeAnnotation`, real colon and equals tokens, and an `Expression`, with trivia
 in source order. The annotation excludes the colon. The initializer includes
-consumed leading trivia but ends with its recognized expression. Trailing trivia
-stays outside the declaration, and additional significant input is rejected by
-the standalone entry point. There is no program-level separation.
+consumed leading trivia but ends with its recognized expression. For valid input,
+trailing trivia stays outside the declaration; recovery can include it in skipped
+source. Additional significant input is rejected by the standalone entry point.
+There is no program-level separation.
 
 The header adds no recursive type depth. Its annotation delegates to the
 existing full-type rule, including type definitions with greedy bodies.

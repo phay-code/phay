@@ -12,7 +12,8 @@ use super::grammar::{
 use super::{Cursor, Expected, ParseError};
 use crate::token::{Delimiter, Token};
 
-/// Parses one expression, including its leading but not trailing trivia.
+/// Parses one expression, including leading trivia. Trailing trivia stays
+/// unconsumed unless recovery skips through the end of the scope.
 /// Initial failure changes neither cursor nor events. Malformed string tokens
 /// remain recognizable without repeating lexical checks. Group interiors recurse
 /// under the expression budget without consuming recursive type depth.

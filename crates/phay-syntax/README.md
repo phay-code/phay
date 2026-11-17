@@ -13,9 +13,9 @@ input. Errors are reported separately so callers can inspect incomplete input.
 - **Parse types:** recognize individual types, type definitions, and annotations.
   Types include references, unions, intersections, tuples, collections, records,
   functions, and types defined by individual string or numeric literals.
-- **Parse values:** recognize literals, identifiers, grouping, tuples, and
-  collections with projection, call, and index chains, and `def`/`let`
-  declarations with optional type annotations.
+- **Parse values:** recognize literals, identifiers, grouping, tuples, collections,
+  and projection, call, and index chains. Parse `def`/`let` declarations with
+  optional type annotations and expression initializers.
 - **Inspect source:** read tree structure, source locations, and structured
   diagnostics; reconstruct source from token leaves or format a tree view.
 

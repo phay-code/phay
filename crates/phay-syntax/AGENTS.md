@@ -2,8 +2,8 @@
 
 The phay language's tokenizer, delimiter grouper, type/annotation/declaration
 parsers, including primary expressions and postfix operations. Grouping and parsing
-build lossless concrete syntax trees (CSTs), including malformed input. Other expression and type
-forms and whole programs are not implemented.
+build lossless concrete syntax trees (CSTs), including malformed input. Other
+expression and type forms and whole programs are not implemented.
 
 ## Module map
 
@@ -121,8 +121,8 @@ Do not expose implementation modules to create documentation namespaces.
   unconsumed; expression parsing must not consume the type budget.
   Unsupported expression forms must produce diagnostics, not opaque expressions.
 - Preserve original groups under `ParenthesizedExpression`, `TupleExpression`,
-  and `CollectionExpression`. For parentheses, empty significant interiors or
-  real direct commas indicate tuples; other interiors indicate grouping, even
+  and `CollectionExpression`. For primary parentheses, empty significant interiors
+  or real direct commas indicate tuples; other interiors indicate grouping, even
   during recovery. `(x)` and `(x,)` must remain distinct value forms.
   Elements are full expressions and share group-local list recovery with types.
 - Keep postfix chains flat under `PostfixExpression`, with one primary followed

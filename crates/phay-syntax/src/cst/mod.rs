@@ -49,8 +49,9 @@ pub enum CstKind {
     /// use the supported grammar documented by [`crate::parse_expression`].
     LetBinding,
     /// A value expression containing one primary form or postfix chain, plus
-    /// any attached trivia. A depth-rejected primary group stays
-    /// under `Error` instead. Trailing trivia stays with the enclosing scope.
+    /// any attached trivia. A depth-rejected primary group stays under `Error`
+    /// instead. Trailing trivia stays with the enclosing scope unless recovery
+    /// includes it in skipped source.
     /// Presence does not imply error-free input: recovery can retain an expression
     /// after skipped input, and malformed strings keep their expression nodes.
     /// See [`crate::parse_expression`] for syntax, diagnostics, and examples.
@@ -104,7 +105,8 @@ pub enum CstKind {
     /// A call suffix whose sole child is its original parenthesis group.
     /// Full `Expression` arguments, real commas, trivia, and recovery errors
     /// remain inside the group. Empty lists and trailing commas are allowed.
-    /// The wrapper span matches the group; delimiter accessors belong to the group.
+    /// The wrapper span matches the group, excluding preceding trivia; delimiter
+    /// accessors belong to the group, not this suffix.
     /// The callee is the preceding prefix of [`Self::PostfixExpression`].
     CallSuffix,
     /// An index suffix whose sole child is its original bracket group.
@@ -232,8 +234,9 @@ impl CstNode {
         &self.children
     }
 
-    /// Returns the real opener for a fixed group, argument list, or parameter list.
-    /// Other node kinds return `None`.
+    /// Returns the real opener for a fixed group, generic argument list, or type
+    /// parameter list. Other node kinds return `None`; for call/index suffixes,
+    /// inspect their child group instead.
     pub fn opening_delimiter(&self) -> Option<CstId> {
         match self.kind {
             CstKind::Group(_) | CstKind::GenericArguments | CstKind::TypeParameters => {
@@ -243,7 +246,8 @@ impl CstNode {
         }
     }
 
-    /// Returns a fixed group's, argument list's, or parameter list's real closer.
+    /// Returns a fixed group's, generic argument list's, or type parameter list's
+    /// real closer. Call/index suffixes expose their delimiters on the child group.
     /// Incomplete groups/lists and other node kinds return `None`.
     /// Inspect [`Self::kind`] to distinguish those cases.
     ///
@@ -271,10 +275,10 @@ impl CstNode {
 /// [`crate::parse_type_definition`], [`crate::parse_type_annotation`],
 /// [`crate::parse_expression`], [`crate::parse_definition`], or
 /// [`crate::parse_let_binding`]. Walk tokens with [`Self::leaves`].
-/// Grouping, traversal, and destruction do not recurse through
-/// nesting; type recognition uses bounded recursive descent. Debug output
-/// summarizes the root ID and counts without dumping source text or expanding
-/// the tree. Use [`Self::tree`] for an expanded, indented view with token text.
+/// Grouping, traversal, and destruction do not recurse through nesting; type and
+/// expression recognition use bounded recursive descent. Debug output summarizes
+/// the root ID and counts without dumping source text or expanding the tree.
+/// Use [`Self::tree`] for an expanded, indented view with token text.
 pub struct Cst {
     /// Owns immutable text and the side table: token spans followed by one span
     /// per arena node. Diagnostics allocate no entries.

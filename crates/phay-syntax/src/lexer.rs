@@ -20,8 +20,8 @@ use crate::token::{KEYWORDS, NumericLiteral, OPERATORS, Token};
 /// Identifiers use `[A-Za-z_][A-Za-z0-9_]*`. Keywords match complete identifiers
 /// case-sensitively: `type` is a keyword, but `type_name` and `Type` are identifiers.
 /// See [`KEYWORDS`] and [`OPERATORS`] for the fixed vocabulary.
-/// Symbols use the longest matching spelling: `::` is preferred over `:`,
-/// while `..` and `->` are each one token. A lone `.` is a [`Token::Dot`],
+/// Symbols use the longest matching spelling: `::` is preferred over `:`, and
+/// `..` over `.`. `->` is one token. A lone `.` is a [`Token::Dot`],
 /// distinct from a decimal point retained inside a numeric literal.
 ///
 /// ## Numbers
@@ -39,6 +39,9 @@ use crate::token::{KEYWORDS, NumericLiteral, OPERATORS, Token};
 /// [`NumericLiteral`] distinguishes their formats and retains exact spelling,
 /// including leading and trailing zeros. Values are not converted, reduced, or
 /// range-checked; zero denominators are accepted.
+///
+/// Dots outside decimals remain separate tokens: `1.foo` is integer `1`, dot,
+/// and identifier `foo`; `1/2.3` is rational `1/2`, dot, and integer `3`.
 ///
 /// Plus signs, exponents, digit separators, suffixes, and base prefixes are not
 /// numeric-literal forms. Such text can produce several tokens rather than one

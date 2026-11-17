@@ -10,9 +10,9 @@
 //! Fixed delimiter groups instead get their own cursor;
 //! their real opener and closer are outside that cursor's input range.
 //!
-//! The public entry points group lexical input and invoke the recovering `types`,
-//! type `definitions`, `annotations`, or value `declarations` rules. Type
-//! definitions and annotations share identifier-only lists in `parameters`.
+//! Public entry points group lexical input before invoking `types`, type
+//! `definitions`, `annotations`, `expressions`, or value `declarations`.
+//! Type definitions and annotations share identifier-only lists in `parameters`.
 //! Events and recovery support live in `grammar`;
 //! `build` appends grammar nodes only after immutable recognition cursors drop.
 //! `expressions` recognizes primary values and iterative postfix chains, entering
@@ -49,8 +49,8 @@ pub const MAX_TYPE_NESTING: usize = 64;
 /// budget, independently of [`MAX_TYPE_NESTING`]. Literals, identifiers, and
 /// successive postfix operations do not themselves consume it. A rejected
 /// group stays intact under an error node without entering its interior, and the
-/// budget is restored for following elements. This applies to standalone
-/// expressions and `def`/`let` initializers.
+/// budget is restored for following elements and suffixes. This applies to
+/// standalone expressions and `def`/`let` initializers.
 pub const MAX_EXPRESSION_NESTING: usize = 64;
 
 /// Parses one complete type into a lossless CST, recovering from malformed input.
@@ -452,12 +452,18 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// ```
 ///
 /// Brackets above mean optional syntax, braces mean repetition, and quoted
-/// punctuation is literal. Identifiers are bare names, without name resolution.
+/// punctuation is literal.
+///
+/// # Primary forms
+///
+/// Identifiers are bare names, without name resolution.
 /// Grouping `(x)` retains a [`CstKind::ParenthesizedExpression`]; `(x,)` is a
 /// one-element [`CstKind::TupleExpression`], and `()` is an empty tuple.
 /// Collections may be empty or singleton, and retain order and duplicates without
 /// list/set interpretation. Elements use the full expression rule. One trailing
 /// comma after an element is allowed; comma-only and repeated-comma lists are errors.
+///
+/// # Postfix operations
 ///
 /// Projections, calls, and indices apply left to right to any primary or previous
 /// operation's result: `foo.bar(x)[i].next`. Spaces, comments, and newlines do not
@@ -466,25 +472,30 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// one trailing comma after an argument. `foo[]` is retained without an arity check.
 /// `foo[a, b]`, `foo[(a, b)]`, and `foo[[a, b]]` are distinct: two indices, one
 /// tuple-valued index, and one collection-valued index. Likewise `foo(a, b)` has
-/// two arguments, while `foo((a, b))` has one tuple argument.
+/// two arguments, while `foo((a, b))` has one tuple argument. `foo[a][b]` performs
+/// two successive index operations. `foo()` has no arguments; `foo(())` has one
+/// empty-tuple argument.
 ///
-/// [`CstKind::PostfixExpression`] stores the primary and suffixes as a flat,
-/// source-ordered chain, not nested receiver nodes. Each suffix operates on the
-/// accumulated value to its left. The parser does not check whether a value
-/// supports projection, calling, or indexing; even `42()` is valid syntax.
+/// The parser does not check whether a value supports projection, calling, or
+/// indexing, or whether argument/index counts are valid. Even `42()` is valid syntax.
 ///
-/// Strings, integers, decimals, and rationals use the spellings documented by
-/// [`crate::lex`], including adjacent leading `-` signs on numbers. Qualified
-/// names, record values, infix operators, and function expressions are not supported.
-/// In particular, `1/2` is a rational literal, but `1 / 2` requires division
-/// syntax, which is not implemented.
+/// # Tree structure and source preservation
+///
+/// [`CstKind::PostfixExpression`] stores one primary followed by
+/// [`CstKind::ProjectionSuffix`], [`CstKind::CallSuffix`], or [`CstKind::IndexSuffix`]
+/// nodes in source order, with trivia. Each suffix operates on the accumulated
+/// value to its left, rather than containing a receiver child. With no suffix,
+/// the primary appears directly under [`CstKind::Expression`], without a chain node.
 ///
 /// [`CstKind::Expression`] wraps one recognized form and consumed leading trivia.
 /// Group-based forms retain their original delimiter group; its span excludes
-/// preceding trivia, which stays with the enclosing expression. Trailing trivia
-/// stays under the root. Token variants, IDs, spans, and spelling remain unchanged;
-/// strings are not decoded and numbers
-/// are not converted, reduced, range-checked, or checked for zero denominators.
+/// preceding trivia, which stays with the enclosing expression or postfix chain.
+/// For calls and indices, inspect the suffix's sole group child for arguments,
+/// commas, trivia, and real delimiters. Delimiter accessors on the suffix itself
+/// return `None`. Trailing trivia stays under the root unless recovery includes it
+/// in skipped source. Token variants, IDs, spans, and spelling remain unchanged;
+/// strings are not decoded and numbers are not converted, reduced, range-checked,
+/// or checked for zero denominators.
 /// Group interiors share [`MAX_EXPRESSION_NESTING`], independently of
 /// [`MAX_TYPE_NESTING`]. Flat postfix chains do not add recursive depth.
 ///
@@ -493,6 +504,14 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// [`CstKind::NumericLiteralType`] for the same spellings in type positions.
 /// Integer, decimal, and rational classification remains on the original
 /// [`crate::token::NumericLiteral`] token payload.
+///
+/// # Limits
+///
+/// Strings, integers, decimals, and rationals use the spellings documented by
+/// [`crate::lex`], including adjacent leading `-` signs on numbers. Names qualified
+/// with `::`, record values, infix operators, and function expressions are not
+/// supported. In particular, `1/2` is a rational literal, but `1 / 2` requires
+/// division syntax, which is not implemented.
 ///
 /// [`parse_definition`] and [`parse_let_binding`] use the same expression grammar
 /// for initializers. These entry points parse individual constructs, not programs.
@@ -510,8 +529,9 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// tuple, collection, call, and index interiors recover within their own delimiter
 /// scope. Missing projection names produce an identifier expectation, preserving
 /// later suffixes and enclosing list separators where possible.
-/// Primary parentheses with empty significant interiors or real direct commas retain
-/// tuple shape even during recovery; other parentheses retain grouping shape.
+/// Primary parentheses with empty significant interiors or real direct commas
+/// retain tuple shape even during recovery; other primary parentheses retain
+/// grouping shape. Call parentheses are not classified as grouping or tuple values.
 /// Unsupported or depth-rejected groups stay intact under error nodes.
 /// Extra significant input after the expression produces an end-of-input error,
 /// not a second expression or declaration. Newlines are trivia, not separators.
@@ -557,6 +577,20 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///     CstKind::IdentifierExpression, CstKind::ProjectionSuffix,
 ///     CstKind::CallSuffix, CstKind::IndexSuffix, CstKind::IndexSuffix,
 /// ]);
+///
+/// // Index expressions live inside each suffix's original bracket group.
+/// let index_counts: Vec<_> = chain.children().iter()
+///     .filter_map(|id| cst.node(*id))
+///     .filter(|node| node.kind() == CstKind::IndexSuffix)
+///     .map(|suffix| {
+///         assert_eq!(suffix.opening_delimiter(), None);
+///         let group = cst.node(suffix.children()[0]).unwrap();
+///         assert!(group.closing_delimiter().is_some());
+///         group.children().iter().filter(|id|
+///             cst.node(**id).is_some_and(|node| node.kind() == CstKind::Expression)
+///         ).count()
+///     }).collect();
+/// assert_eq!(index_counts, [2, 0]); // `[i, j]`, then `[]`.
 /// ```
 ///
 /// ```
@@ -648,10 +682,11 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// [`MAX_TYPE_NESTING`] budget.
 ///
 /// The initializer uses [`parse_expression`]'s supported grammar, including
-/// postfix chains. It includes consumed leading trivia, but leaves trailing
-/// trivia outside the binding. Extra significant input is an error, including
-/// apparent later declarations. Newlines do not separate declarations; this is
-/// not a program parser. Initializer groups use [`MAX_EXPRESSION_NESTING`],
+/// postfix chains. For valid input, it includes consumed leading trivia but leaves
+/// trailing trivia outside the binding. Recovery may include trailing trivia in
+/// skipped source. Extra significant input is an error, including apparent later
+/// declarations. Newlines do not separate declarations; this is not a program
+/// parser. Initializer groups use [`MAX_EXPRESSION_NESTING`],
 /// independently of the annotation's type budget.
 ///
 /// ```
