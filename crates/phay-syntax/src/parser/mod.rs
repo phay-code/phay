@@ -389,13 +389,28 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// all source children in a [`CstKind::Expression`] node, including leading and
 /// trailing trivia. Original tokens, group IDs, spans, and lexical/grouping
 /// diagnostics are preserved. Invalid tokens and incomplete groups still count
-/// as significant input.
+/// as significant input; an empty group such as `()` also suffices.
 ///
-/// Empty or trivia-only input produces an `expected expression` diagnostic at
-/// EOF, with no expression node. Existing diagnostics remain available even then.
-/// Otherwise this stub adds no grammar diagnostics: an empty diagnostic list
-/// does not establish expression validity. It does not separate declarations
-/// or interpret operators, calls, literals, names, or types.
+/// This is a storage stub, not an expression grammar parser. It does not
+/// interpret names, operators, calls, literals, or types, or stop at newlines or
+/// apparent declarations. Group interiors remain unchanged, without expression
+/// or type recognition. The stub does not use the [`MAX_TYPE_NESTING`] budget.
+///
+/// [`parse_definition`] and [`parse_let_binding`] use the same opaque rule for
+/// the remainder after their headers, rather than for the whole source.
+///
+/// # Errors
+///
+/// Empty or trivia-only input produces an `expected expression` diagnostic with
+/// a zero-width span at EOF and no expression node. The source and any existing
+/// diagnostics remain available, including errors in trivia such as an
+/// unterminated block comment.
+///
+/// Otherwise the stub adds no grammar diagnostics. Read lexical and grouping
+/// errors through [`Cst::diagnostics`]; an empty diagnostic list does not
+/// establish expression validity.
+///
+/// # Examples
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_expression};
@@ -406,10 +421,24 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// let expression = cst.node(cst.root()).unwrap().children()[0];
 /// assert_eq!(cst.node(expression).unwrap().kind(), CstKind::Expression);
 /// assert_eq!(cst.source().slice(expression), Some(source));
-/// assert!(!parse_expression(lex(" /*no expression*/ ")).diagnostics().is_empty());
 /// // Neither this punctuation nor multiple declarations are grammar-checked.
 /// assert!(parse_expression(lex("| = ->")).diagnostics().is_empty());
 /// assert!(parse_expression(lex("def a = x\nlet b = y")).diagnostics().is_empty());
+/// ```
+///
+/// Trivia is retained even when no expression node can be produced:
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, lex, parse_expression, source::Span};
+///
+/// let source = " /*no expression*/ ";
+/// let cst = parse_expression(lex(source));
+/// assert_eq!(cst.diagnostics().len(), 1);
+/// assert_eq!(cst.diagnostics()[0].to_string(), "expected expression");
+/// assert_eq!(cst.diagnostics()[0].span, Span { start: source.len(), end: source.len() });
+/// assert!(!cst.node(cst.root()).unwrap().children().iter().any(|id|
+///     cst.node(*id).is_some_and(|node| node.kind() == CstKind::Expression)));
+/// assert_eq!(cst.source().text(), source);
 /// ```
 pub fn parse_expression(lexed: crate::Lexed) -> Cst {
     parse_complete(
@@ -421,40 +450,116 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 
 /// Parses one `let` binding with an opaque initializer into a lossless CST.
 ///
-/// Syntax is `"let" Identifier [ ":" TypeAnnotation ] "=" Expression`. A
-/// [`CstKind::LetBinding`] retains its keyword, name, optional annotation, real
-/// punctuation, and initializer. Annotations accept full types and optional
-/// identifier-only type parameters, using [`parse_type_annotation`]'s grammar
-/// and nesting limit. Polymorphic `let` annotations are retained, not rejected.
+/// Consumes lexical output and groups fixed delimiters before recognizing:
 ///
-/// The initializer is the opaque [`parse_expression`] stub: it requires
-/// significant input and consumes the whole remainder, including trailing trivia
-/// and apparent later declarations. It does not validate expression grammar.
-/// This is not a program parser.
+/// ```text
+/// LetBinding = "let" Identifier [ ":" TypeAnnotation ] "=" Expression
+/// ```
 ///
-/// Missing syntax produces diagnostics without synthetic tokens or empty nodes.
-/// Recovery can omit a name, annotation, or initializer. A missing `=` is
-/// diagnosed while retaining a nonempty remainder as the initializer. All
-/// original tokens, groups, IDs, spans, and lexical/grouping errors are preserved.
+/// Brackets above mean optional syntax. [`CstKind::LetBinding`] describes the
+/// child shape; [`Cst`] describes source preservation. All original tokens,
+/// groups, IDs, spans, and lexical/grouping diagnostics remain available.
+/// [`parse_definition`] uses identical syntax except for `def` and its distinct
+/// CST kind. Neither entry point accepts parentheses around a whole declaration.
 ///
-/// Type definitions in annotations keep their ordinary greedy body rule. To end
-/// such an annotation before the initializer's `=`, group the definition itself:
-/// `let x: (type Alias = A) = value`, not `let x: type Alias = value`.
+/// # Annotations and initializer boundaries
 ///
-/// Binding, lexical visibility, recursion, and polymorphism restrictions belong
-/// to later stages. [`parse_definition`] uses identical syntax except for `def`
-/// and its distinct CST kind.
+/// Annotations use [`parse_type_annotation`]'s full type grammar and optional
+/// identifier-only parameter prefix. The declaration's `:` stays outside the
+/// annotation. Headers add no recursive type depth; annotations use the shared
+/// [`MAX_TYPE_NESTING`] budget.
+///
+/// The initializer uses the opaque [`parse_expression`] rule: it requires
+/// significant input but consumes the whole remainder after the header,
+/// including leading/trailing trivia and apparent later declarations. It does
+/// not stop at newlines or validate expression grammar. This is not a program
+/// parser, and an empty diagnostic list does not establish initializer validity.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_let_binding};
 ///
-/// let cst = parse_let_binding(lex("let value: Box<A> = make(a) //tail\n"));
+/// let cst = parse_let_binding(lex("let value: Box<A> = make(a) //tail\nlet next = other"));
 /// assert!(cst.diagnostics().is_empty());
 /// let binding = cst.node(cst.root()).unwrap().children()[0];
 /// assert_eq!(cst.node(binding).unwrap().kind(), CstKind::LetBinding);
-/// assert!(parse_let_binding(lex("let x = value")).diagnostics().is_empty());
-/// assert!(parse_let_binding(lex("let f: <T> (T) -> T = identity")).diagnostics().is_empty());
+/// let initializer = cst.node(binding).unwrap().children().iter().find(|id|
+///     cst.node(**id).is_some_and(|node| node.kind() == CstKind::Expression)).unwrap();
+/// // The apparent next binding is part of this initializer, not a second declaration.
+/// assert_eq!(cst.source().slice(*initializer), Some(" make(a) //tail\nlet next = other"));
+/// ```
+///
+/// # Type-definition annotations
+///
+/// Type definitions keep [`parse_type_definition`]'s greedy body rule inside
+/// annotations. In `let x: type Alias = value`, the annotation consumes
+/// `type Alias = value`, leaving no declaration `=` or initializer.
+/// Group the definition itself to make the boundary explicit:
+/// `let x: (type Alias) = value` or `let x: (type Alias = A) = value`.
+/// Grouping only the definition's body does not end the definition.
+/// An ungrouped definition can also precede a separate initializer marker:
+/// `let x: type Alias = A = value`. The same rules apply to `def`.
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, lex, parse_let_binding};
+///
+/// let cst = parse_let_binding(lex("let x: type Alias = value"));
+/// assert!(!cst.diagnostics().is_empty());
+/// let binding = cst.node(cst.root()).unwrap().children()[0];
+/// let children = cst.node(binding).unwrap().children();
+/// let annotation = children.iter().find(|id|
+///     cst.node(**id).is_some_and(|node| node.kind() == CstKind::TypeAnnotation)).unwrap();
+/// assert_eq!(cst.source().slice(*annotation), Some(" type Alias = value"));
+/// assert!(!children.iter().any(|id|
+///     cst.node(*id).is_some_and(|node| node.kind() == CstKind::Expression)));
+///
+/// assert!(parse_let_binding(lex("let x: (type Alias) = value")).diagnostics().is_empty());
+/// assert!(parse_let_binding(lex("let x: (type Alias = A) = value")).diagnostics().is_empty());
+/// ```
+///
+/// # Errors and recovery
+///
+/// [`Cst::diagnostics`] includes lexical, grouping, and grammar errors.
+/// Missing names, annotations after `:`, punctuation, and initializers produce
+/// diagnostics, not synthetic tokens or empty placeholder nodes. Repeated
+/// expectations at one failure position can be suppressed; recovered nodes can
+/// omit required fields.
+///
+/// Name recovery preserves visible `:` and `=` markers. Before an annotation
+/// starts, recovery preserves `=` for the initializer. Once a type starts,
+/// ordinary type-local recovery applies and can absorb that marker; for example,
+/// `let x: A | = value` can consume `= value` while recovering a missing operand.
+/// Do not assume every malformed annotation leaves an initializer.
+///
+/// A missing `=` is diagnosed without discarding a possible initializer. A
+/// remainder with significant input is still retained as an expression; an empty
+/// or trivia-only remainder produces no expression node.
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, lex, parse_let_binding, token::Token};
+///
+/// let cst = parse_let_binding(lex("let x value //tail\n"));
+/// assert_eq!(cst.diagnostics().len(), 1);
+/// assert_eq!(cst.diagnostics()[0].to_string(), "expected `=`");
+/// let binding = cst.node(cst.root()).unwrap().children()[0];
+/// let children = cst.node(binding).unwrap().children();
+/// assert!(!children.iter().any(|id| cst.token(*id) == Some(&Token::Equals)));
+/// let initializer = children.iter().find(|id|
+///     cst.node(**id).is_some_and(|node| node.kind() == CstKind::Expression)).unwrap();
+/// assert_eq!(cst.source().slice(*initializer), Some(" value //tail\n"));
 /// assert!(!parse_let_binding(lex("let x = /*missing*/")).diagnostics().is_empty());
+/// ```
+///
+/// # Semantic limits
+///
+/// Binding, name resolution, lexical visibility, recursion, and polymorphism
+/// restrictions belong to later stages. In particular, polymorphic `let`
+/// annotations and recursive-looking initializers are retained, not rejected:
+///
+/// ```
+/// use phay_syntax::{lex, parse_let_binding};
+///
+/// assert!(parse_let_binding(lex("let f: <T> (T) -> T = identity")).diagnostics().is_empty());
+/// assert!(parse_let_binding(lex("let x = x")).diagnostics().is_empty());
 /// ```
 pub fn parse_let_binding(lexed: crate::Lexed) -> Cst {
     parse_complete(
@@ -472,13 +577,16 @@ pub fn parse_let_binding(lexed: crate::Lexed) -> Cst {
 /// Returns a [`CstKind::Definition`] rather than a [`CstKind::LetBinding`];
 /// annotation grammar, recovery, losslessness, and opaque initializer behavior
 /// are otherwise identical to [`parse_let_binding`]. The initializer consumes
-/// the whole remainder, not just one expression or declaration.
+/// the whole remainder, not just one expression or declaration. These entry
+/// points do not parse programs or validate initializer grammar.
 ///
 /// Static resolution, binding, recursion, and mutual recursion are not checked.
-/// To keep a type definition's body inside an annotation, group the definition:
-/// `def x: (type Alias = A) = value`.
+/// For type definitions inside annotations, see [`parse_let_binding`]'s grouping
+/// rules: `def x: (type Alias = A) = value` leaves the final `=` for the initializer.
 /// This entry point recognizes `def`, not `type`; use [`parse_type_definition`]
 /// for type declarations.
+///
+/// # Examples
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_definition};

@@ -41,78 +41,6 @@ let reconstructed: String = tree.leaves(tree.root()).unwrap()
 assert_eq!(reconstructed, source); // Includes the comment and line ending.
 ```
 
-## Value declarations
-
-`parse_definition(lexed)` and `parse_let_binding(lexed)` recognize identical
-headers except for their keywords:
-
-```text
-Definition = "def" Identifier [ ":" TypeAnnotation ] "=" Expression
-LetBinding = "let" Identifier [ ":" TypeAnnotation ] "=" Expression
-```
-
-They produce distinct `Definition` and `LetBinding` nodes. The keyword, name,
-optional `TypeAnnotation`, real punctuation, and `Expression` are direct children,
-with trivia retained in source order. Initializers use the opaque expression
-stub described below: they require significant input, but consume the entire
-remainder without validating expression grammar or separating later declarations.
-
-```rust
-use phay_syntax::{cst::CstKind, lex, parse_definition, parse_let_binding};
-
-let cst = parse_definition(lex("def map: <A, B> (List<A>, (A) -> B) -> List<B> = implementation"));
-assert!(cst.diagnostics().is_empty());
-let definition = cst.node(cst.root()).unwrap().children()[0];
-assert_eq!(cst.node(definition).unwrap().kind(), CstKind::Definition);
-assert!(parse_let_binding(lex("let value = make(x)")).diagnostics().is_empty());
-// Polymorphism restrictions belong to semantic analysis, not syntax parsing.
-assert!(parse_let_binding(lex("let f: <T> (T) -> T = identity")).diagnostics().is_empty());
-assert!(!parse_definition(lex("def value = /*missing*/")).diagnostics().is_empty());
-assert!(parse_definition(lex("def x: (type Alias = A) = value")).diagnostics().is_empty());
-assert!(!parse_definition(lex("def x: type Alias = value")).diagnostics().is_empty());
-```
-
-Annotations use full types. A type definition still consumes its own optional
-`= Type` body, so `def x: type Alias = value` has an annotation but lacks the
-declaration's `=` and initializer. Group the definition itself to make the
-boundary explicit: `def x: (type Alias) = value`, or
-`def x: (type Alias = A) = value`. The same rule applies to `let`.
-
-Missing names, annotations, punctuation, and initializers produce diagnostics,
-not synthetic tokens or empty nodes. Name recovery preserves `:` and `=`.
-If `=` is missing, a nonempty remainder is retained as the initializer.
-Tokens, original groups, spans, and lexical/grouping diagnostics remain available.
-Neither parser performs binding, static resolution, lexical-visibility checks,
-recursion checks, or polymorphism checks. Use `parse_type_definition`, not
-`parse_definition`, for `type` declarations.
-
-## Opaque expressions
-
-`parse_expression(lexed)` groups input and wraps the whole source in one
-`Expression` node, including leading and trailing trivia. Tokens, fixed groups,
-source locations, and lexical/grouping diagnostics remain unchanged.
-Empty or trivia-only input produces an `expected expression` diagnostic at EOF
-without an expression node. Invalid tokens and incomplete groups count as
-significant input and retain their existing diagnostics.
-
-```rust
-use phay_syntax::{cst::CstKind, lex, parse_expression};
-
-let source = " /*lead*/ f(x, [y]) //tail\n";
-let cst = parse_expression(lex(source));
-let expression = cst.node(cst.root()).unwrap().children()[0];
-assert_eq!(cst.node(expression).unwrap().kind(), CstKind::Expression);
-assert_eq!(cst.source().slice(expression), Some(source));
-assert!(!parse_expression(lex(" /*only trivia*/ ")).diagnostics().is_empty());
-// These are retained without expression-grammar checks or declaration separation.
-assert!(parse_expression(lex("| = ->")).diagnostics().is_empty());
-assert!(parse_expression(lex("def a = x\nlet b = y")).diagnostics().is_empty());
-```
-
-This is a storage stub, not an expression grammar parser. An empty diagnostic list
-does not establish expression validity. It does not interpret names, operators,
-calls, or literals, and does not stop at newlines or apparent declarations.
-
 ## Further reading
 
 - [DETAILS.md](DETAILS.md): component boundaries and design direction.
@@ -122,6 +50,8 @@ calls, or literals, and does not stop at newlines or apparent declarations.
 - [`group` Rustdoc](src/cst/group.rs): delimiter grouping and recovery.
 - [`parse_type`, `parse_type_definition`, and `parse_type_annotation` Rustdoc](src/parser/mod.rs):
   supported type forms, definition bodies and parameters, and annotation boundaries.
+- [`parse_expression`, `parse_definition`, and `parse_let_binding` Rustdoc](src/parser/mod.rs):
+  opaque expression storage, value-declaration headers, initializer boundaries, and recovery.
 - [`Cst` Rustdoc](src/cst/mod.rs): tree structure, traversal, reconstruction, and rendering.
 - [`source`](src/source.rs) and [`diagnostic`](src/diagnostic.rs): locations, identities, and errors.
 - API documentation: run `cargo doc -p phay-syntax --open` from the workspace root.
