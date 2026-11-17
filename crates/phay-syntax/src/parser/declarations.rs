@@ -782,6 +782,108 @@ mod tests {
     }
 
     #[test]
+    fn postfix_initializers_share_standalone_shapes_after_header_recovery() {
+        let body = "foo.bar((a,b), [x,],)[i,j]().next[]";
+        for keyword in ["def", "let"] {
+            for annotation in ["", ": <T> [T]", ": (type Alias<T> = {value: T, ..})"] {
+                for (between, expected) in [
+                    (" =", None),
+                    ("", Some(Expected::Token(&Token::Equals))),
+                    (" = | &", Some(Expected::Item("expression"))),
+                ] {
+                    let source =
+                        format!("{keyword} x{annotation}{between} /*body*/ {body} //tail\n");
+                    let cst = checked(&source, keyword);
+                    assert_eq!(
+                        expectations(&cst),
+                        expected.into_iter().collect::<Vec<_>>(),
+                        "{source:?}"
+                    );
+                    let id = declaration(&cst, keyword);
+                    let initializer = child(&cst, id, CstKind::Expression).unwrap();
+                    assert_eq!(
+                        cst.source().slice(initializer),
+                        Some(format!(" /*body*/ {body}").as_str())
+                    );
+                    let standalone = crate::parse_expression(lex(format!(" /*body*/ {body}")));
+                    let expression =
+                        child(&standalone, standalone.root(), CstKind::Expression).unwrap();
+                    assert_eq!(
+                        cst.tree(initializer).unwrap().to_string(),
+                        standalone.tree(expression).unwrap().to_string()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn postfix_initializers_attach_across_newlines_but_do_not_parse_later_declarations() {
+        for keyword in ["def", "let"] {
+            let source = format!("{keyword} x = foo\n.bar\n(x)\n[i][]\nlet next = y()");
+            let cst = checked(&source, keyword);
+            assert_eq!(expectations(&cst), [Expected::EndOfInput]);
+            assert_eq!(&source[cst.diagnostics()[0].span.range()], "let");
+            let id = declaration(&cst, keyword);
+            let initializer = child(&cst, id, CstKind::Expression).unwrap();
+            assert_eq!(
+                cst.source().slice(initializer),
+                Some(" foo\n.bar\n(x)\n[i][]")
+            );
+            let error = child(&cst, cst.root(), CstKind::Error).unwrap();
+            assert_eq!(cst.source().slice(error), Some("\nlet next = y()"));
+            for body in ["foo(a,,b)[i].tail", "foo.[i](x).tail", "foo([a).tail"] {
+                let standalone = crate::parse_expression(lex(format!(" {body}")));
+                let source = format!("{keyword} x: [A] = {body}");
+                let cst = checked(&source, keyword);
+                let initializer =
+                    child(&cst, declaration(&cst, keyword), CstKind::Expression).unwrap();
+                let expression =
+                    child(&standalone, standalone.root(), CstKind::Expression).unwrap();
+                assert_eq!(
+                    cst.tree(initializer).unwrap().to_string(),
+                    standalone.tree(expression).unwrap().to_string()
+                );
+                assert_eq!(expectations(&cst), expectations(&standalone));
+            }
+        }
+    }
+
+    #[test]
+    fn full_type_depth_does_not_reduce_postfix_initializer_depth() {
+        let limit = crate::MAX_EXPRESSION_NESTING;
+        for keyword in ["def", "let"] {
+            for depth in [limit, limit + 1] {
+                let source = format!(
+                    "{keyword} x: {}T{} = {}x{}.tail()[]",
+                    "Box<".repeat(MAX_TYPE_NESTING),
+                    ">".repeat(MAX_TYPE_NESTING),
+                    "f(".repeat(depth),
+                    ")".repeat(depth)
+                );
+                let cst = checked(&source, keyword);
+                assert_eq!(cst.diagnostics().len(), usize::from(depth > limit));
+                if depth > limit {
+                    assert_eq!(
+                        cst.diagnostics()[0].kind,
+                        DiagnosticKind::ExpressionNestingLimitExceeded { limit }
+                    );
+                }
+                let initializer =
+                    child(&cst, declaration(&cst, keyword), CstKind::Expression).unwrap();
+                let chain = child(&cst, initializer, CstKind::PostfixExpression).unwrap();
+                for kind in [
+                    CstKind::ProjectionSuffix,
+                    CstKind::CallSuffix,
+                    CstKind::IndexSuffix,
+                ] {
+                    child(&cst, chain, kind).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
     fn all_utf8_declaration_truncations_preserve_the_source() {
         for keyword in ["def", "let"] {
             for suffix in [
@@ -794,6 +896,8 @@ mod tests {
                 " <Bad : <T (T) -> T = ([)]",
                 " x: A | = value",
                 " x: Box<A = value",
+                " x: <T> [T] = foo(\"é🦀\", (x,y),).field[i]()[].next //tail\r\n",
+                " x: [A] = foo. /*é🦀*/ 0 recovered([x,,y]).next[]",
             ] {
                 let source = format!("{keyword}{suffix}");
                 for end in 0..=source.len() {
@@ -805,9 +909,34 @@ mod tests {
         }
     }
 
+    fn expression_sources() -> BoxedStrategy<String> {
+        let atom = prop_oneof![
+            "-?[0-9]{1,40}",
+            "-?[0-9]{1,40}\\.[0-9]{1,40}",
+            "-?[0-9]{1,40}/[0-9]{1,40}",
+            "\"[a-zA-Z0-9 é🦀]{0,40}\"",
+            prop::sample::select(vec!["name", "()", "[]"]).prop_map(str::to_owned),
+        ];
+        atom.prop_recursive(3, 48, 6, |inner| {
+            prop_oneof![
+                inner.clone().prop_map(|body| format!("({body})")),
+                prop::collection::vec(inner.clone(), 0..4)
+                    .prop_map(|items| format!("[{}]", items.join(", "))),
+                inner.clone().prop_map(|body| format!("({body},)")),
+                (inner.clone(), prop::collection::vec(inner, 0..4)).prop_map(
+                    |(receiver, items)| format!(
+                        "{receiver} /*gap*/ .field({})[i][]",
+                        items.join(", ")
+                    )
+                ),
+            ]
+        })
+        .boxed()
+    }
+
     proptest! {
         #[test]
-        fn generated_valid_declarations_preserve_annotations_and_literal_initializers(
+        fn generated_valid_declarations_preserve_annotations_and_expression_initializers(
             keyword in prop::sample::select(vec!["def", "let"]),
             name in prop::sample::select(vec!["x", "_name", "forall"]),
             annotation in prop::option::of(prop::sample::select(vec![
@@ -815,12 +944,7 @@ mod tests {
                 "{value: -1/0, ..}", "(type Alias = A)",
                 "[]", "[A, [B, C],]", "<T> [T]", "[type Alias = A | B]",
             ])),
-            expression in prop_oneof![
-                "-?[0-9]{1,40}",
-                "-?[0-9]{1,40}\\.[0-9]{1,40}",
-                "-?[0-9]{1,40}/[0-9]{1,40}",
-                "\"[a-zA-Z0-9 é🦀]{0,40}\"",
-            ],
+            expression in expression_sources(),
         ) {
             let prefix = annotation.map(|annotation| format!(" /*colon*/ : /*type*/ {annotation}")).unwrap_or_default();
             let source = format!(" /*lead*/ {keyword} {name}{prefix} /*equals*/ = /*body*/ {expression} //tail\n");
@@ -831,6 +955,11 @@ mod tests {
             let initializer = child(&cst, id, CstKind::Expression).unwrap();
             let expected = format!(" /*body*/ {expression}");
             prop_assert_eq!(cst.source().slice(initializer), Some(expected.as_str()));
+            let standalone = crate::parse_expression(lex(&expected));
+            prop_assert!(standalone.diagnostics().is_empty());
+            let standalone_expression = child(&standalone, standalone.root(), CstKind::Expression).unwrap();
+            prop_assert_eq!(cst.tree(initializer).unwrap().to_string(),
+                standalone.tree(standalone_expression).unwrap().to_string());
         }
 
         #[test]
@@ -840,7 +969,7 @@ mod tests {
                 ":", "..", "(", ")", "[", "]", "{", "}", "/*é*/", "//tail\n", "@",
                 "\"ok\"", "\"bad\\q\"", "-1/0",
                 "0", "-42", "001.0200", "-0/0", "\"unterminated\n",
-                ".",
+                ".", "f(x)[i].field", ".0", "()[].next", "(a,,b)", "[(x,)]",
             ]), 0..100),
         ) {
             let tail = parts.join(" ");

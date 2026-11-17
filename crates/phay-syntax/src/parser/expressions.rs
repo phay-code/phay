@@ -362,6 +362,197 @@ mod tests {
             .collect()
     }
 
+    /// A bounded source recipe and expected expression shape, independent of events.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct ExpressionRecipe {
+        primary: PrimaryRecipe,
+        suffixes: Vec<SuffixRecipe>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum PrimaryRecipe {
+        Atom(Token),
+        Grouping(Box<ExpressionRecipe>),
+        Tuple(Vec<ExpressionRecipe>),
+        Collection(Vec<ExpressionRecipe>),
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum SuffixRecipe {
+        Projection(String),
+        Call(Vec<ExpressionRecipe>),
+        Index(Vec<ExpressionRecipe>),
+    }
+
+    impl ExpressionRecipe {
+        fn primary(primary: PrimaryRecipe) -> Self {
+            Self {
+                primary,
+                suffixes: Vec::new(),
+            }
+        }
+
+        fn name(name: &str) -> Self {
+            Self::primary(PrimaryRecipe::Atom(Token::Identifier(name.into())))
+        }
+
+        /// Renders optional trivia and list commas without consulting the lexer.
+        fn render(&self, trivia: &str, trailing: bool) -> String {
+            let list = |items: &[Self], open, close, tuple| {
+                let separator = format!(",{trivia}");
+                let mut body = items
+                    .iter()
+                    .map(|item| item.render(trivia, trailing))
+                    .collect::<Vec<_>>()
+                    .join(&separator);
+                if !items.is_empty() && (trailing || tuple && items.len() == 1) {
+                    body.push(',');
+                }
+                format!("{open}{trivia}{body}{trivia}{close}")
+            };
+            let mut source = match &self.primary {
+                PrimaryRecipe::Atom(Token::Identifier(name)) => name.clone(),
+                PrimaryRecipe::Atom(token) => spelling(token).into(),
+                PrimaryRecipe::Grouping(item) => {
+                    format!("({trivia}{}{trivia})", item.render(trivia, trailing))
+                }
+                PrimaryRecipe::Tuple(items) => list(items, '(', ')', true),
+                PrimaryRecipe::Collection(items) => list(items, '[', ']', false),
+            };
+            for suffix in &self.suffixes {
+                source.push_str(trivia);
+                source.push_str(&match suffix {
+                    SuffixRecipe::Projection(name) => format!(".{trivia}{name}"),
+                    SuffixRecipe::Call(items) => list(items, '(', ')', false),
+                    SuffixRecipe::Index(items) => list(items, '[', ']', false),
+                });
+            }
+            source
+        }
+    }
+
+    fn node_children(cst: &Cst, parent: CstId) -> Vec<CstId> {
+        cst.node(parent)
+            .unwrap()
+            .children()
+            .iter()
+            .copied()
+            .filter(|id| cst.node(*id).is_some())
+            .collect()
+    }
+
+    /// Lowers valid CSTs by node kinds and token payloads, not by reparsing source.
+    fn expression_shape(cst: &Cst, expression: CstId) -> ExpressionRecipe {
+        assert_eq!(cst.node(expression).unwrap().kind(), CstKind::Expression);
+        let forms = node_children(cst, expression);
+        assert_eq!(forms.len(), 1);
+        let forms = if cst.node(forms[0]).unwrap().kind() == CstKind::PostfixExpression {
+            let chain = node_children(cst, forms[0]);
+            assert!(chain.len() >= 2);
+            chain
+        } else {
+            forms
+        };
+        let primary = match cst.node(forms[0]).unwrap().kind() {
+            CstKind::IdentifierExpression
+            | CstKind::StringLiteralExpression
+            | CstKind::NumericLiteralExpression => {
+                let tokens: Vec<_> = cst
+                    .node(forms[0])
+                    .unwrap()
+                    .children()
+                    .iter()
+                    .filter_map(|id| cst.token(*id))
+                    .filter(|token| !matches!(token, Token::Trivia(_)))
+                    .cloned()
+                    .collect();
+                assert_eq!(tokens.len(), 1);
+                PrimaryRecipe::Atom(tokens[0].clone())
+            }
+            CstKind::ParenthesizedExpression => {
+                let mut items = group_shapes(cst, forms[0]);
+                assert_eq!(items.len(), 1);
+                PrimaryRecipe::Grouping(Box::new(items.pop().unwrap()))
+            }
+            CstKind::TupleExpression => PrimaryRecipe::Tuple(group_shapes(cst, forms[0])),
+            CstKind::CollectionExpression => PrimaryRecipe::Collection(group_shapes(cst, forms[0])),
+            kind => panic!("unexpected primary {kind:?}"),
+        };
+        let suffixes = forms[1..]
+            .iter()
+            .map(|id| match cst.node(*id).unwrap().kind() {
+                CstKind::ProjectionSuffix => {
+                    let tokens: Vec<_> = cst
+                        .node(*id)
+                        .unwrap()
+                        .children()
+                        .iter()
+                        .filter_map(|id| cst.token(*id))
+                        .filter(|token| !matches!(token, Token::Trivia(_)))
+                        .collect();
+                    assert!(matches!(
+                        tokens.as_slice(),
+                        [Token::Dot, Token::Identifier(_)]
+                    ));
+                    let Token::Identifier(name) = tokens[1] else {
+                        unreachable!()
+                    };
+                    SuffixRecipe::Projection(name.clone())
+                }
+                CstKind::CallSuffix => SuffixRecipe::Call(group_shapes(cst, *id)),
+                CstKind::IndexSuffix => SuffixRecipe::Index(group_shapes(cst, *id)),
+                kind => panic!("unexpected suffix {kind:?}"),
+            })
+            .collect();
+        ExpressionRecipe { primary, suffixes }
+    }
+
+    fn group_shapes(cst: &Cst, wrapper: CstId) -> Vec<ExpressionRecipe> {
+        let group = cst.node(wrapper).unwrap().children()[0];
+        node_children(cst, group)
+            .into_iter()
+            .map(|id| expression_shape(cst, id))
+            .collect()
+    }
+
+    fn recipe_atoms() -> BoxedStrategy<PrimaryRecipe> {
+        prop_oneof![
+            scalar_literals(),
+            prop::sample::select(vec!["x", "_item2", "forall", "field"])
+                .prop_map(|name| Token::Identifier(name.into())),
+        ]
+        .prop_map(PrimaryRecipe::Atom)
+        .boxed()
+    }
+
+    fn expression_recipes() -> BoxedStrategy<ExpressionRecipe> {
+        let empty_suffix = prop_oneof![
+            Just(SuffixRecipe::Projection("field".into())),
+            Just(SuffixRecipe::Call(Vec::new())),
+            Just(SuffixRecipe::Index(Vec::new())),
+        ];
+        let leaf = (recipe_atoms(), prop::collection::vec(empty_suffix, 0..4))
+            .prop_map(|(primary, suffixes)| ExpressionRecipe { primary, suffixes });
+        leaf.prop_recursive(4, 96, 8, |inner| {
+            let items = prop::collection::vec(inner.clone(), 0..4);
+            let primary = prop_oneof![
+                recipe_atoms(),
+                inner.prop_map(|item| PrimaryRecipe::Grouping(Box::new(item))),
+                items.clone().prop_map(PrimaryRecipe::Tuple),
+                items.clone().prop_map(PrimaryRecipe::Collection),
+            ];
+            let suffix = prop_oneof![
+                prop::sample::select(vec!["field", "_next2", "forall"])
+                    .prop_map(|name| SuffixRecipe::Projection(name.into())),
+                items.clone().prop_map(SuffixRecipe::Call),
+                items.prop_map(SuffixRecipe::Index),
+            ];
+            (primary, prop::collection::vec(suffix, 0..4))
+                .prop_map(|(primary, suffixes)| ExpressionRecipe { primary, suffixes })
+        })
+        .boxed()
+    }
+
     #[test]
     fn postfix_chains_keep_a_flat_primary_and_source_ordered_suffixes() {
         let source = " /*lead*/ [foo, bar][0] /*call*/ (x).field[a, b,]()[] //tail\n";
@@ -553,6 +744,361 @@ mod tests {
         let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
         let chain = child(&cst, expression, CstKind::PostfixExpression).unwrap();
         assert_eq!(cst.node(chain).unwrap().children().len(), 1 + 3 * 4096);
+    }
+
+    #[test]
+    fn argument_and_index_shapes_do_not_conflate_tuples_collections_or_chains() {
+        let a = ExpressionRecipe::name("a");
+        let b = ExpressionRecipe::name("b");
+        let tuple = ExpressionRecipe::primary(PrimaryRecipe::Tuple(vec![a.clone(), b.clone()]));
+        let collection =
+            ExpressionRecipe::primary(PrimaryRecipe::Collection(vec![a.clone(), b.clone()]));
+        for (source, suffixes) in [
+            ("foo()", vec![SuffixRecipe::Call(vec![])]),
+            ("foo[]", vec![SuffixRecipe::Index(vec![])]),
+            (
+                "foo(())",
+                vec![SuffixRecipe::Call(vec![ExpressionRecipe::primary(
+                    PrimaryRecipe::Tuple(vec![]),
+                )])],
+            ),
+            (
+                "foo(a,b,)",
+                vec![SuffixRecipe::Call(vec![a.clone(), b.clone()])],
+            ),
+            ("foo((a,b))", vec![SuffixRecipe::Call(vec![tuple.clone()])]),
+            (
+                "foo[a,b,]",
+                vec![SuffixRecipe::Index(vec![a.clone(), b.clone()])],
+            ),
+            ("foo[(a,b)]", vec![SuffixRecipe::Index(vec![tuple])]),
+            ("foo[[a,b]]", vec![SuffixRecipe::Index(vec![collection])]),
+            (
+                "foo[a][b]",
+                vec![SuffixRecipe::Index(vec![a]), SuffixRecipe::Index(vec![b])],
+            ),
+        ] {
+            let cst = checked(source);
+            assert!(cst.diagnostics().is_empty(), "{source:?}");
+            let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+            let mut expected = ExpressionRecipe::name("foo");
+            expected.suffixes = suffixes;
+            assert_eq!(expression_shape(&cst, expression), expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn postfix_trivia_and_original_group_identities_survive_nested_chains() {
+        let source = " /*é🦀*/ foo /*dot*/ . //name\r\n field /*call*/ (x.y[z], (a,b),) /*index*/ [q()] //tail\n";
+        let cst = checked(source);
+        assert!(cst.diagnostics().is_empty());
+        let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+        let chain = child(&cst, expression, CstKind::PostfixExpression).unwrap();
+        let forms = node_children(&cst, chain);
+        assert_eq!(forms.len(), 4);
+        assert_eq!(cst.source().slice(forms[0]), Some(" /*é🦀*/ foo"));
+        assert_eq!(
+            cst.source().slice(forms[1]),
+            Some(" /*dot*/ . //name\r\n field")
+        );
+        assert_eq!(cst.source().slice(forms[2]), Some("(x.y[z], (a,b),)"));
+        assert_eq!(cst.source().slice(forms[3]), Some("[q()]"));
+        let grouped = group(lex(source));
+        for index in grouped.tokens().len()..grouped.source().span_count() {
+            let id = grouped.source().id(index).unwrap();
+            let original = grouped.node(id).unwrap();
+            if !matches!(original.kind(), CstKind::Group(_)) {
+                continue;
+            }
+            let wrappers: Vec<_> = (cst.tokens().len()..cst.source().span_count())
+                .map(|index| cst.source().id(index).unwrap())
+                .filter(|parent| cst.node(*parent).unwrap().children() == [id])
+                .collect();
+            assert_eq!(wrappers.len(), 1);
+            assert_eq!(cst.source().span(wrappers[0]), grouped.source().span(id));
+            assert_eq!(cst.source().span(id), grouped.source().span(id));
+            let retained = cst.node(id).unwrap();
+            assert_eq!(retained.kind(), original.kind());
+            assert_eq!(retained.opening_delimiter(), original.opening_delimiter());
+            assert_eq!(retained.closing_delimiter(), original.closing_delimiter());
+        }
+    }
+
+    #[test]
+    fn malformed_postfix_lists_recover_each_element_without_losing_later_operations() {
+        for (interior, expected, focus, items) in [
+            (",", Expected::Item("expression"), ",", vec![]),
+            ("a,,b", Expected::Item("expression"), ",", vec!["a", "b"]),
+            (
+                "a b,c",
+                Expected::Token(&Token::Comma),
+                "b",
+                vec!["a", " b", "c"],
+            ),
+            (
+                "a, {hidden: x}, b",
+                Expected::Item("expression"),
+                "{",
+                vec!["a", " b"],
+            ),
+            (
+                "a, <hidden, <x>>, b",
+                Expected::Item("expression"),
+                "<",
+                vec!["a", " b"],
+            ),
+        ] {
+            for (open, close, kind) in [
+                ('(', ')', CstKind::CallSuffix),
+                ('[', ']', CstKind::IndexSuffix),
+            ] {
+                let source = format!("foo{open}{interior}{close}.tail()[]");
+                let cst = checked(&source);
+                let errors = grammar_errors(&cst);
+                assert_eq!(errors.len(), 1, "{source:?}");
+                assert_eq!(errors[0].0, expected, "{source:?}");
+                assert_eq!(&source[errors[0].1.range()], focus, "{source:?}");
+                let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+                let chain = child(&cst, expression, CstKind::PostfixExpression).unwrap();
+                let forms = node_children(&cst, chain);
+                assert_eq!(forms.len(), 5);
+                assert_eq!(cst.node(forms[1]).unwrap().kind(), kind);
+                let group = cst.node(forms[1]).unwrap().children()[0];
+                let retained: Vec<_> = node_children(&cst, group)
+                    .into_iter()
+                    .filter(|id| cst.node(*id).unwrap().kind() == CstKind::Expression)
+                    .map(|id| cst.source().slice(id).unwrap())
+                    .collect();
+                assert_eq!(retained, items, "{source:?}");
+                assert!(cst.node(group).unwrap().closing_delimiter().is_some());
+                assert_eq!(cst.source().slice(forms[2]), Some(".tail"));
+                assert_eq!(cst.source().slice(forms[3]), Some("()"));
+                assert_eq!(cst.source().slice(forms[4]), Some("[]"));
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_projection_recovery_retains_names_suffixes_and_scope_boundaries() {
+        for (source, focus, suffixes) in [
+            ("foo. /*é*/ 0 recovered(x)[y]", "0", 3),
+            ("foo.<hidden, <inner>> recovered[]", "<", 2),
+            ("foo..bar", "..", 0),
+            ("foo. .next()[i]", ".", 4),
+            ("foo.(x)[i].next", "(", 4),
+        ] {
+            let cst = checked(source);
+            let errors = grammar_errors(&cst);
+            assert_eq!(errors.len(), 1, "{source:?}");
+            let expected = if suffixes == 0 {
+                Expected::EndOfInput
+            } else {
+                Expected::Item("identifier")
+            };
+            assert_eq!(errors[0].0, expected, "{source:?}");
+            assert_eq!(&source[errors[0].1.range()], focus);
+            let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+            if suffixes == 0 {
+                assert!(child(&cst, expression, CstKind::PostfixExpression).is_none());
+            } else {
+                let chain = child(&cst, expression, CstKind::PostfixExpression).unwrap();
+                assert_eq!(node_children(&cst, chain).len(), suffixes + 1);
+            }
+        }
+        for source in [
+            "f(x., next).tail",
+            "f[x., next].tail",
+            "(x.).tail",
+            "[x., next].tail",
+        ] {
+            let cst = checked(source);
+            let errors = grammar_errors(&cst);
+            assert_eq!(errors.len(), 1, "{source:?}");
+            assert_eq!(errors[0].0, Expected::Item("identifier"));
+            assert_eq!(
+                &source[errors[0].1.range()],
+                if source.contains(',') { "," } else { "" }
+            );
+            let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+            let chain = child(&cst, expression, CstKind::PostfixExpression).unwrap();
+            let forms = node_children(&cst, chain);
+            assert_eq!(cst.source().slice(*forms.last().unwrap()), Some(".tail"));
+        }
+    }
+
+    #[test]
+    fn postfix_delimiter_recovery_does_not_duplicate_grouping_diagnostics() {
+        for (source, delimiter) in [
+            ("foo(", Delimiter::Parenthesis),
+            ("foo[", Delimiter::Bracket),
+            ("foo([x).tail", Delimiter::Bracket),
+            ("foo[(x].tail", Delimiter::Parenthesis),
+            ("foo(x)[y", Delimiter::Bracket),
+        ] {
+            let cst = checked(source);
+            assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
+            assert!(matches!(cst.diagnostics()[0].kind,
+                DiagnosticKind::MissingClosingDelimiter { delimiter: found, .. } if found == delimiter));
+            assert!(grammar_errors(&cst).is_empty());
+        }
+        let cst = checked("foo(\"bad\\q\", [x.)");
+        assert_eq!(cst.diagnostics().len(), 3);
+        assert_eq!(
+            cst.diagnostics()[0].kind,
+            DiagnosticKind::UnsupportedEscape { character: 'q' }
+        );
+        assert!(matches!(
+            cst.diagnostics()[1].kind,
+            DiagnosticKind::MissingClosingDelimiter {
+                delimiter: Delimiter::Bracket,
+                ..
+            }
+        ));
+        assert_eq!(
+            cst.diagnostics()[2].kind,
+            DiagnosticKind::ExpectedSyntax {
+                expected: Expected::Item("identifier")
+            }
+        );
+        assert_eq!(cst.diagnostics()[1].span, cst.diagnostics()[2].span);
+    }
+
+    #[test]
+    fn postfix_recognition_preserves_the_borrowed_tree_and_enclosing_boundaries() {
+        for text in [
+            "foo.bar(x[i], (a,b))[][j].tail",
+            "([a,b],).field()",
+            "42()[].field",
+        ] {
+            for boundary in [", next", "> next", "| next", "& next", "-> next", "= next"] {
+                let source = format!("name = /*lead*/ {text} /*gap*/ {boundary}");
+                let cst = group(lex(&source));
+                let before = cst.tree(cst.root()).unwrap().to_string();
+                let spans = cst.source().span_count();
+                let mut cursor = Cursor::new(&cst, cst.root()).unwrap();
+                cursor.bump();
+                cursor.expect(&Token::Equals).unwrap();
+                let start = cursor.position();
+                let mut events = vec![Event::Placeholder];
+                let mut recovery = Recovery {
+                    depth: crate::MAX_TYPE_NESTING,
+                    expression_depth: 3,
+                    ..Recovery::default()
+                };
+                recovery.report(cursor.error(Expected::Item("earlier error")));
+                let diagnostics = recovery.diagnostics.clone();
+                parse_expression(&mut cursor, &mut events, &mut recovery).unwrap();
+                assert_eq!(events[0], Event::Placeholder);
+                assert_eq!(recovery.depth, crate::MAX_TYPE_NESTING);
+                assert_eq!(recovery.expression_depth, 3);
+                assert_eq!(recovery.diagnostics, diagnostics);
+                let consumed: String = cursor
+                    .consumed_from(start)
+                    .iter()
+                    .map(|id| cst.source().slice(*id).unwrap())
+                    .collect();
+                assert_eq!(consumed, format!(" /*lead*/ {text}"));
+                let remaining: String = cursor
+                    .remaining()
+                    .iter()
+                    .map(|id| cst.source().slice(*id).unwrap())
+                    .collect();
+                assert_eq!(remaining, format!(" /*gap*/ {boundary}"));
+                assert_eq!(cst.source().span_count(), spans);
+                assert_eq!(cst.tree(cst.root()).unwrap().to_string(), before);
+            }
+        }
+    }
+
+    /// Alternates every recursive expression group, including singleton tuples.
+    fn mixed_groups(depth: usize, inner: &str) -> String {
+        (0..depth).rev().fold(inner.into(), |body, index| {
+            let (open, close) = [
+                ("(", ")"),
+                ("(", ",)"),
+                ("[", "]"),
+                ("f(", ")"),
+                ("f[", "]"),
+            ][index % 5];
+            format!("{open}{body}{close}")
+        })
+    }
+
+    #[test]
+    fn mixed_expression_depth_rejections_are_atomic_and_restore_following_budgets() {
+        let limit = crate::MAX_EXPRESSION_NESTING;
+        for depth in [limit - 1, limit, limit + 1] {
+            let source = mixed_groups(depth, "x.field");
+            let cst = checked(&source);
+            assert_eq!(cst.diagnostics().len(), usize::from(depth > limit));
+        }
+        for (inner, rejected) in [
+            ("(, def)", "(, def)"),
+            ("[, def]", "[, def]"),
+            ("f(, def).tail", "(, def)"),
+            ("f[, def].tail", "[, def]"),
+        ] {
+            let source = mixed_groups(limit, inner);
+            let grouped = group(lex(&source));
+            let cst = checked(&source);
+            assert_eq!(cst.diagnostics().len(), 1, "{inner:?}");
+            assert_eq!(
+                cst.diagnostics()[0].kind,
+                DiagnosticKind::ExpressionNestingLimitExceeded { limit }
+            );
+            let id = (grouped.tokens().len()..grouped.source().span_count())
+                .map(|index| grouped.source().id(index).unwrap())
+                .find(|id| grouped.source().slice(*id) == Some(rejected))
+                .unwrap();
+            assert_eq!(
+                cst.node(id).unwrap().children(),
+                grouped.node(id).unwrap().children()
+            );
+            assert!(
+                (cst.tokens().len()..cst.source().span_count())
+                    .map(|index| cst.source().id(index).unwrap())
+                    .any(|parent| cst.node(parent).unwrap().kind() == CstKind::Error
+                        && cst.node(parent).unwrap().children() == [id])
+            );
+        }
+        let source = mixed_groups(limit - 1, "f((def), next)[ok]().tail");
+        let cst = checked(&source);
+        assert_eq!(cst.diagnostics().len(), 1);
+        assert_eq!(
+            cst.diagnostics()[0].kind,
+            DiagnosticKind::ExpressionNestingLimitExceeded { limit }
+        );
+        for (kind, text) in [
+            (CstKind::IdentifierExpression, " next"),
+            (CstKind::IndexSuffix, "[ok]"),
+            (CstKind::CallSuffix, "()"),
+            (CstKind::ProjectionSuffix, ".tail"),
+        ] {
+            assert!(
+                (cst.tokens().len()..cst.source().span_count())
+                    .map(|index| cst.source().id(index).unwrap())
+                    .any(|id| cst.node(id).unwrap().kind() == kind
+                        && cst.source().slice(id) == Some(text)),
+                "{kind:?} {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bounded_short_streams_match_independent_expression_recognition() {
+        let alphabet = ["x", "0", ".", "(", ")", "[", "]", ","];
+        for length in 0..=4 {
+            for mut code in 0..alphabet.len().pow(length) {
+                let parts: Vec<_> = (0..length)
+                    .map(|_| {
+                        let part = alphabet[code % alphabet.len()];
+                        code /= alphabet.len();
+                        part
+                    })
+                    .collect();
+                checked(&parts.join(" "));
+            }
+        }
     }
 
     #[test]
@@ -1232,6 +1778,8 @@ mod tests {
             "def",
             "{value: 42}",
             "@",
+            ".",
+            ".field()[]",
         ] {
             let cst = group(lex(source));
             let mut cursor = Cursor::new(&cst, cst.root()).unwrap();
@@ -1242,7 +1790,13 @@ mod tests {
             let start = cursor.position();
             let error = cursor.error(Expected::Item("expression"));
             let mut events = vec![Event::Placeholder];
-            let mut recovery = Recovery::default();
+            let mut recovery = Recovery {
+                depth: crate::MAX_TYPE_NESTING,
+                expression_depth: crate::MAX_EXPRESSION_NESTING,
+                ..Recovery::default()
+            };
+            recovery.report(cursor.error(Expected::Item("earlier error")));
+            let diagnostics = recovery.diagnostics.clone();
             assert!(!starts_expression(&cursor));
             assert_eq!(
                 parse_expression(&mut cursor, &mut events, &mut recovery),
@@ -1250,8 +1804,9 @@ mod tests {
             );
             assert_eq!(cursor.position(), start);
             assert_eq!(events, [Event::Placeholder]);
-            assert!(recovery.diagnostics.is_empty());
-            assert_eq!(recovery.depth, 0);
+            assert_eq!(recovery.diagnostics, diagnostics);
+            assert_eq!(recovery.depth, crate::MAX_TYPE_NESTING);
+            assert_eq!(recovery.expression_depth, crate::MAX_EXPRESSION_NESTING);
         }
     }
 
@@ -1277,6 +1832,8 @@ mod tests {
             "\"é\\🦀\\q\"\r\n42",
             " /*é🦀*/ f([x], {value: \"é\\q\"}) //tail\n",
             "x /*outer /*inner*/ tail*/\nlet next = -1/0",
+            " /*é🦀*/ (foo([\"é\",], (a,b,)).field)[x.y(),].next()[] //tail\r\n",
+            "foo /*é*/ . /*🦀*/ 0 recovered([x,],).next[, y]",
         ] {
             for end in 0..=source.len() {
                 if source.is_char_boundary(end) {
@@ -1324,6 +1881,56 @@ mod tests {
 
     proptest! {
         #[test]
+        fn recursive_expression_recipes_preserve_exact_primary_and_suffix_shapes(
+            expected in expression_recipes(),
+            trivia in prop::sample::select(vec!["", " ", "/*é🦀*/", "//gap\r\n"]),
+            trailing in any::<bool>(),
+        ) {
+            let body = expected.render(trivia, trailing);
+            let source = format!(" /*lead*/ {body} //tail\n");
+            let cst = checked(&source);
+            prop_assert!(cst.diagnostics().is_empty(), "{source:?}");
+            let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+            prop_assert_eq!(expression_shape(&cst, expression), expected);
+            let expected_text = format!(" /*lead*/ {body}");
+            prop_assert_eq!(cst.source().slice(expression), Some(expected_text.as_str()));
+        }
+
+        #[test]
+        fn malformed_generated_postfix_lists_keep_the_valid_neighbor_shapes(
+            first in expression_recipes(),
+            second in expression_recipes(),
+            index in any::<bool>(),
+        ) {
+            let (open, close, kind) = if index {
+                ('[', ']', CstKind::IndexSuffix)
+            } else {
+                ('(', ')', CstKind::CallSuffix)
+            };
+            let source = format!("foo{open}{},,{}{close}.tail()[]",
+                first.render(" ", true), second.render("/*é*/", false));
+            let cst = checked(&source);
+            let errors = grammar_errors(&cst);
+            prop_assert_eq!(errors.len(), 1);
+            prop_assert_eq!(errors[0].0, Expected::Item("expression"));
+            prop_assert_eq!(&source[errors[0].1.range()], ",");
+            let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+            let chain = child(&cst, expression, CstKind::PostfixExpression).unwrap();
+            let forms = node_children(&cst, chain);
+            prop_assert_eq!(forms.len(), 5);
+            prop_assert_eq!(cst.node(forms[1]).unwrap().kind(), kind);
+            // Ignore the real comma's Error wrapper, not any valid expression.
+            let group = cst.node(forms[1]).unwrap().children()[0];
+            let retained: Vec<_> = node_children(&cst, group).into_iter()
+                .filter(|id| cst.node(*id).unwrap().kind() == CstKind::Expression)
+                .map(|id| expression_shape(&cst, id)).collect();
+            prop_assert_eq!(retained, vec![first, second]);
+            prop_assert_eq!(cst.source().slice(forms[2]), Some(".tail"));
+            prop_assert_eq!(cst.source().slice(forms[3]), Some("()"));
+            prop_assert_eq!(cst.source().slice(forms[4]), Some("[]"));
+        }
+
+        #[test]
         fn generated_scalar_recipes_preserve_expected_tokens_and_trivia(
             expected in scalar_literals(),
             leading in prop::sample::select(vec!["", " /*é🦀*/ ", "//lead\r\n", "/*outer /*inner*/ */"]),
@@ -1370,7 +1977,7 @@ mod tests {
                 "::", ":", "..", "(", ")", "[", "]", "{", "}", "/*é*/", "//tail\n",
                 "/*unterminated", "@", "\"ok\"", "\"bad\\q\"", "-1/0",
                 "0", "-42", "001.0200", "-0/0", "1e3", "1 / 2", "\"unterminated\n",
-                ".",
+                ".", "f(x)[i].field", ".0", "()[].next", "(a,,b)", "[(x,)]",
             ]), 0..100),
         ) {
             checked(&parts.join(" "));
