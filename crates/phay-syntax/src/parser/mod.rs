@@ -444,6 +444,11 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// are not converted, reduced, range-checked, or checked for zero denominators.
 /// Literal recognition does not use the [`MAX_TYPE_NESTING`] budget.
 ///
+/// These nodes describe values, not the [`CstKind::StringLiteralType`] and
+/// [`CstKind::NumericLiteralType`] nodes produced by [`parse_type`] for the same
+/// spellings in type positions. Integer, decimal, and rational classification
+/// remains on the original [`crate::token::NumericLiteral`] token payload.
+///
 /// [`parse_definition`] and [`parse_let_binding`] use the same expression grammar
 /// for initializers. These entry points parse individual constructs, not programs.
 ///
@@ -456,7 +461,8 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///
 /// Unsupported input produces an `expected expression` diagnostic. Recovery
 /// retains skipped source under [`CstKind::Error`] and can resume at a later
-/// literal; fixed groups stay intact, without parsing their interiors.
+/// literal outside skipped groups or angle-delimited text. Fixed groups stay
+/// intact, without parsing their interiors.
 /// Extra significant input after the expression produces an end-of-input error,
 /// not a second expression or declaration. Newlines are trivia, not separators.
 ///
@@ -467,7 +473,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// # Examples
 ///
 /// ```
-/// use phay_syntax::{cst::CstKind, lex, parse_expression};
+/// use phay_syntax::{cst::CstKind, lex, parse_expression, token::{NumericLiteral, Token}};
 ///
 /// let source = " /*lead*/ -001/000 //tail\n";
 /// let cst = parse_expression(lex(source));
@@ -477,6 +483,10 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// assert_eq!(cst.source().slice(expression), Some(" /*lead*/ -001/000"));
 /// let literal = cst.node(expression).unwrap().children()[0];
 /// assert_eq!(cst.node(literal).unwrap().kind(), CstKind::NumericLiteralExpression);
+/// let token = *cst.node(literal).unwrap().children().last().unwrap();
+/// // The rational keeps its sign and zeros, without a denominator check.
+/// assert_eq!(cst.token(token),
+///     Some(&Token::NumericLiteral(NumericLiteral::Rational("-001/000".into()))));
 /// for literal in [r#""hello""#, "42", "-1.5", "1/2"] {
 ///     assert!(parse_expression(lex(literal)).diagnostics().is_empty());
 /// }
@@ -497,6 +507,29 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// assert!(!cst.node(cst.root()).unwrap().children().iter().any(|id|
 ///     cst.node(*id).is_some_and(|node| node.kind() == CstKind::Expression)));
 /// assert_eq!(cst.source().text(), source);
+/// ```
+///
+/// A literal node can be present even when diagnostics report errors:
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, diagnostic::DiagnosticKind, lex, parse_expression};
+///
+/// let cst = parse_expression(lex("name 42"));
+/// assert_eq!(cst.diagnostics().len(), 1); // References are not supported.
+/// let children = cst.node(cst.root()).unwrap().children();
+/// assert_eq!(cst.node(children[0]).unwrap().kind(), CstKind::Error);
+/// assert_eq!(cst.source().slice(children[0]), Some("name"));
+/// assert_eq!(cst.node(children[1]).unwrap().kind(), CstKind::Expression);
+/// assert_eq!(cst.source().slice(children[1]), Some(" 42")); // Recovered literal.
+///
+/// let cst = parse_expression(lex(r#""bad\q""#));
+/// assert_eq!(cst.diagnostics().len(), 1);
+/// assert_eq!(cst.diagnostics()[0].kind,
+///     DiagnosticKind::UnsupportedEscape { character: 'q' });
+/// let expression = cst.node(cst.root()).unwrap().children()[0];
+/// let literal = cst.node(expression).unwrap().children()[0];
+/// assert_eq!(cst.node(literal).unwrap().kind(), CstKind::StringLiteralExpression);
+/// assert_eq!(cst.source().slice(literal), Some(r#""bad\q""#));
 /// ```
 pub fn parse_expression(lexed: crate::Lexed) -> Cst {
     parse_complete(

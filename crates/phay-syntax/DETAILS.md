@@ -304,9 +304,10 @@ Expression = StringLiteral | NumericLiteral
 An `Expression` wraps a `StringLiteralExpression` or `NumericLiteralExpression`,
 distinct from singleton-type nodes using the same tokens. The literal node keeps
 one original token and any consumed leading trivia; trailing trivia remains with
-the enclosing scope. Numeric tokens already distinguish integers, decimals, and
-rationals, so expression nodes do not duplicate that classification. Recognition
-does not decode strings, convert numbers, reduce rationals, or validate values.
+the enclosing scope. The expression wrapper and literal node have matching spans.
+Numeric tokens already distinguish integers, decimals, and rationals, so
+expression nodes do not duplicate that classification. Recognition does not
+decode strings, convert numbers, reduce rationals, or validate values.
 Malformed string tokens keep their expression shape and lexical diagnostics.
 
 The rule consumes a prefix, leaving punctuation and later input to its caller.
@@ -316,6 +317,9 @@ node. Shared scope recovery reports `expected expression`, retains skipped text
 under `Error`, and can resume at a later literal. Additional significant input
 after that expression produces an end-of-input error, not another expression
 or declaration. Newlines remain trivia; no program-level separation occurs.
+Recovery tracks angle nesting iteratively so literals inside skipped angle text
+cannot become resumption points. A recovered literal node does not imply an
+error-free parse.
 
 Literal recognition neither enters fixed groups nor uses the recursive type
 budget. Unsupported groups remain intact under error nodes, preserving their

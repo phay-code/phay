@@ -48,18 +48,25 @@ pub enum CstKind {
     /// Polymorphic annotations are retained without semantic checks; initializers
     /// use the supported grammar documented by [`crate::parse_expression`].
     LetBinding,
-    /// A value expression wrapping one `StringLiteralExpression` or
-    /// `NumericLiteralExpression` child, including consumed leading trivia.
-    /// Trailing trivia stays with the enclosing scope. Unsupported input is
-    /// retained under `Error`, not represented as an expression.
+    /// A value expression whose sole child is a [`Self::StringLiteralExpression`]
+    /// or [`Self::NumericLiteralExpression`]. Its span matches the child,
+    /// including consumed leading trivia. Trailing trivia stays with the enclosing
+    /// scope. Unsupported input is retained under `Error`, not as an expression.
+    /// Presence does not imply error-free input: recovery can retain a literal
+    /// after skipped input, and malformed strings keep their expression nodes.
+    /// See [`crate::parse_expression`] for syntax, diagnostics, and examples.
     Expression,
     /// One original `StringLiteral` token used as a value, with leading trivia.
     /// Quotes and escapes are not decoded; malformed strings retain this shape
-    /// and their lexical diagnostics. See [`crate::parse_expression`].
+    /// and their lexical diagnostics. Distinct from [`Self::StringLiteralType`].
+    /// See [`crate::parse_expression`] for an inspection example.
     StringLiteralExpression,
     /// One original `NumericLiteral` token used as a value, with leading trivia.
     /// Its integer, decimal, or rational variant and exact spelling (including
     /// a leading `-`) remain unchanged, without conversion or value validation.
+    /// Inspect [`Token::NumericLiteral`]'s payload for that classification.
+    /// Distinct from [`Self::NumericLiteralType`]; see [`crate::parse_expression`]
+    /// for an inspection example.
     NumericLiteralExpression,
     /// A `type` keyword and identifier name, with optional direct `TypeParameters`,
     /// header `Tuple`, and body `Type` children. Real punctuation and trivia
