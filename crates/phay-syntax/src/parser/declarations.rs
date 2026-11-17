@@ -407,6 +407,8 @@ mod tests {
                 ("()", CstKind::TupleExpression),
                 ("(value,)", CstKind::TupleExpression),
                 ("[1, \"foo\", value,]", CstKind::CollectionExpression),
+                ("make(x).field[i, j][]", CstKind::PostfixExpression),
+                ("42()", CstKind::PostfixExpression),
             ] {
                 for annotation in ["", ": <T> [T]"] {
                     let source = format!("{keyword} x{annotation} = /*body*/ {text} //tail\n");
@@ -637,8 +639,6 @@ mod tests {
                 " x = value\nlet next = other\ndef later = next",
                 " x = type Alias = A",
                 " f = (f) -> f",
-                " x = f(x)",
-                " x = x[0]",
                 " x = ([)]",
                 " x = ( /*missing",
             ] {
@@ -840,6 +840,7 @@ mod tests {
                 ":", "..", "(", ")", "[", "]", "{", "}", "/*é*/", "//tail\n", "@",
                 "\"ok\"", "\"bad\\q\"", "-1/0",
                 "0", "-42", "001.0200", "-0/0", "\"unterminated\n",
+                ".",
             ]), 0..100),
         ) {
             let tail = parts.join(" ");

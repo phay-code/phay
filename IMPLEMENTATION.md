@@ -15,9 +15,9 @@ Add the remaining type grammar beyond references, unions, intersections,
 definitions, tuples, collections, records, function types, and string and numeric
 singleton types and standalone annotations with optional type parameters.
 Expression parsing recognizes scalar literals, identifiers, grouping, tuples,
-and collections, including in `def`/`let` initializers. Implement projections,
-calls, and indexing with left-to-right postfix chaining; then add record
-expressions. Other expression forms and a program-level parser also remain.
+and collections with left-to-right projection, call, and index chains, including
+in `def`/`let` initializers. Implement record expressions next. Other expression
+forms and a program-level parser also remain.
 Keep recovery local as more grammatical contexts become available; the standalone
 type, type-definition, annotation, expression, and value-declaration entry points
 reject additional significant input rather than parsing another construct.
@@ -49,8 +49,9 @@ tuple, collection, and record interiors, definition bodies, and function return
 types share the budget. Supporting deeper valid types requires revisiting that
 limit or replacing recursive recognition; rejected text is retained and skipped
 iteratively.
-Expression grouping, tuple interiors, and collection interiors share a separate
-64-level limit; rejected groups likewise remain intact under error nodes.
+Expression grouping, tuple/collection interiors, call arguments, and indices
+share a separate 64-level limit; rejected groups remain intact under error nodes.
+Flat postfix chains do not consume recursive depth.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 
 ## Planned typing work

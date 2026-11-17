@@ -21,7 +21,8 @@ use crate::token::{KEYWORDS, NumericLiteral, OPERATORS, Token};
 /// case-sensitively: `type` is a keyword, but `type_name` and `Type` are identifiers.
 /// See [`KEYWORDS`] and [`OPERATORS`] for the fixed vocabulary.
 /// Symbols use the longest matching spelling: `::` is preferred over `:`,
-/// while `..` and `->` are each one token. A lone `.` is unrecognized input.
+/// while `..` and `->` are each one token. A lone `.` is a [`Token::Dot`],
+/// distinct from a decimal point retained inside a numeric literal.
 ///
 /// ## Numbers
 ///
@@ -1150,23 +1151,15 @@ mod tests {
     }
 
     #[test]
-    fn dot_runs_form_pairs_without_changing_decimal_scanning() {
+    fn dot_runs_prefer_pairs_without_changing_decimal_scanning() {
         for count in 0..=9 {
             let text = ".".repeat(count);
             let mut expected = vec![Token::DotDot; count / 2];
-            let mut diagnostics = Vec::new();
             if count % 2 != 0 {
-                expected.push(Token::Invalid(".".into()));
-                diagnostics.push(Diagnostic {
-                    kind: DiagnosticKind::UnrecognizedCharacter { character: '.' },
-                    span: Span {
-                        start: count - 1,
-                        end: count,
-                    },
-                });
+                expected.push(Token::Dot);
             }
             assert_tokens(&text, &expected);
-            assert_diagnostics(&text, &diagnostics);
+            assert_diagnostics(&text, &[]);
         }
         assert_tokens(
             "1..2 1.2..3",
@@ -1181,6 +1174,47 @@ mod tests {
             ],
         );
         assert_diagnostics("1..2 1.2..3", &[]);
+    }
+
+    #[test]
+    fn projection_dots_preserve_numeric_literals_and_longest_match() {
+        let integer = |text: &str| Token::NumericLiteral(NumericLiteral::Integer(text.into()));
+        let identifier = |text: &str| Token::Identifier(text.into());
+        for (source, expected) in [
+            (
+                "foo.bar",
+                vec![identifier("foo"), Token::Dot, identifier("bar")],
+            ),
+            ("1.foo", vec![integer("1"), Token::Dot, identifier("foo")]),
+            (
+                "1.2.foo",
+                vec![
+                    Token::NumericLiteral(NumericLiteral::Decimal("1.2".into())),
+                    Token::Dot,
+                    identifier("foo"),
+                ],
+            ),
+            (
+                "-1/2.foo",
+                vec![
+                    Token::NumericLiteral(NumericLiteral::Rational("-1/2".into())),
+                    Token::Dot,
+                    identifier("foo"),
+                ],
+            ),
+            (
+                "1..foo",
+                vec![integer("1"), Token::DotDot, identifier("foo")],
+            ),
+            (
+                "1...foo",
+                vec![integer("1"), Token::DotDot, Token::Dot, identifier("foo")],
+            ),
+            (".5", vec![Token::Dot, integer("5")]),
+        ] {
+            assert_tokens(source, &expected);
+            assert_diagnostics(source, &[]);
+        }
     }
 
     #[test]
@@ -1676,7 +1710,7 @@ mod tests {
             "-.5",
             &[
                 Token::Invalid("-".into()),
-                Token::Invalid(".".into()),
+                Token::Dot,
                 Token::NumericLiteral(NumericLiteral::Integer("5".into())),
             ],
         );
@@ -1809,17 +1843,8 @@ mod tests {
             assert_diagnostics(source, &[]);
         }
         // A denominator consumes digits only, not a following decimal point.
-        assert_tokens(
-            "1/2.3",
-            &[rational("1/2"), Token::Invalid(".".into()), integer("3")],
-        );
-        assert_diagnostics(
-            "1/2.3",
-            &[Diagnostic {
-                kind: DiagnosticKind::UnrecognizedCharacter { character: '.' },
-                span: Span { start: 3, end: 4 },
-            }],
-        );
+        assert_tokens("1/2.3", &[rational("1/2"), Token::Dot, integer("3")]);
+        assert_diagnostics("1/2.3", &[]);
     }
 
     #[test]
@@ -1888,13 +1913,13 @@ mod tests {
             "123.",
             &[
                 Token::NumericLiteral(NumericLiteral::Integer("123".into())),
-                Token::Invalid(".".into()),
+                Token::Dot,
             ],
         );
         assert_tokens(
             ".456",
             &[
-                Token::Invalid(".".into()),
+                Token::Dot,
                 Token::NumericLiteral(NumericLiteral::Integer("456".into())),
             ],
         );
@@ -1902,7 +1927,7 @@ mod tests {
             "1.2.3",
             &[
                 Token::NumericLiteral(NumericLiteral::Decimal("1.2".into())),
-                Token::Invalid(".".into()),
+                Token::Dot,
                 Token::NumericLiteral(NumericLiteral::Integer("3".into())),
             ],
         );

@@ -1,17 +1,18 @@
-//! Primary-expression recognition within one cursor scope.
+//! Primary and postfix expression recognition within one cursor scope.
 //!
-//! Literals and identifiers retain original tokens. Grouping, tuples, and
-//! collections enter fixed groups under an expression-only depth budget. Rules
-//! consume one prefix; enclosing callers retain unsupported or extra input.
+//! Literals and identifiers retain original tokens. Grouping, tuples,
+//! collections, calls, and indices enter groups under one expression-only depth
+//! budget. Postfix suffixes form a flat, left-to-right chain without recursive
+//! descent per suffix or shifting already-emitted events.
 
 use super::grammar::{
     Event, GrammarKind, Recovery, at_group, at_parentheses, parse_group, parse_group_items,
-    parse_node,
+    parse_node, skip_to,
 };
 use super::{Cursor, Expected, ParseError};
 use crate::token::{Delimiter, Token};
 
-/// Parses one primary expression, including its leading but not trailing trivia.
+/// Parses one expression, including its leading but not trailing trivia.
 /// Initial failure changes neither cursor nor events. Malformed string tokens
 /// remain recognizable without repeating lexical checks. Group interiors recurse
 /// under the expression budget without consuming recursive type depth.
@@ -24,30 +25,119 @@ pub(super) fn parse_expression(
         return Err(cursor.error(Expected::Item("expression")));
     }
     parse_node(GrammarKind::Expression, cursor, events, |cursor, events| {
-        if at_parentheses(cursor) {
-            return parse_parentheses(cursor, events, recovery);
+        let marker = events.len();
+        let position = cursor.position();
+        events.push(Event::Placeholder);
+        parse_primary(cursor, events, recovery)?;
+        let mut postfix = false;
+        while starts_suffix(cursor) {
+            if !postfix {
+                events[marker] = Event::Start {
+                    kind: GrammarKind::PostfixExpression,
+                    position,
+                };
+                postfix = true;
+            }
+            if cursor.at(&Token::Dot) {
+                parse_projection(cursor, events, recovery)?;
+            } else {
+                let kind = if at_parentheses(cursor) {
+                    GrammarKind::CallSuffix
+                } else {
+                    GrammarKind::IndexSuffix
+                };
+                parse_group(
+                    kind,
+                    cursor,
+                    events,
+                    recovery,
+                    parse_elements,
+                    starts_expression,
+                )?;
+            }
         }
-        if at_group(cursor, Delimiter::Bracket) {
-            return parse_group(
-                GrammarKind::CollectionExpression,
-                cursor,
-                events,
-                recovery,
-                parse_elements,
-                starts_expression,
-            );
+        if postfix {
+            events.push(Event::Finish {
+                position: cursor.position(),
+            });
         }
-        let kind = match cursor.peek_token() {
-            Some(Token::StringLiteral(_)) => GrammarKind::StringLiteralExpression,
-            Some(Token::NumericLiteral(_)) => GrammarKind::NumericLiteralExpression,
-            Some(Token::Identifier(_)) => GrammarKind::IdentifierExpression,
-            _ => unreachable!("expression start must identify a supported primary"),
-        };
-        parse_node(kind, cursor, events, |cursor, _| {
-            cursor.bump();
-            Ok(())
-        })
+        Ok(())
     })
+}
+
+/// Recognizes one already-selected primary, preserving original group structure.
+fn parse_primary(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+) -> Result<(), ParseError> {
+    if at_parentheses(cursor) {
+        return parse_parentheses(cursor, events, recovery);
+    }
+    if at_group(cursor, Delimiter::Bracket) {
+        return parse_group(
+            GrammarKind::CollectionExpression,
+            cursor,
+            events,
+            recovery,
+            parse_elements,
+            starts_expression,
+        );
+    }
+    let kind = match cursor.peek_token() {
+        Some(Token::StringLiteral(_)) => GrammarKind::StringLiteralExpression,
+        Some(Token::NumericLiteral(_)) => GrammarKind::NumericLiteralExpression,
+        Some(Token::Identifier(_)) => GrammarKind::IdentifierExpression,
+        _ => unreachable!("expression start must identify a supported primary"),
+    };
+    parse_node(kind, cursor, events, |cursor, _| {
+        cursor.bump();
+        Ok(())
+    })
+}
+
+/// Suffix lookahead ignores trivia, including newlines. After a primary,
+/// parentheses and brackets are operations rather than new primary expressions.
+fn starts_suffix(cursor: &Cursor<'_>) -> bool {
+    cursor.at(&Token::Dot) || at_parentheses(cursor) || at_group(cursor, Delimiter::Bracket)
+}
+
+/// A dot commits to projection. Missing names recover at identifiers or later
+/// suffixes, leaving list separators and scope boundaries for their owners.
+/// Names remain plain tokens rather than independently evaluated expressions.
+fn parse_projection(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+) -> Result<(), ParseError> {
+    parse_node(
+        GrammarKind::ProjectionSuffix,
+        cursor,
+        events,
+        |cursor, events| {
+            cursor.expect(&Token::Dot)?;
+            if !matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
+                recovery.report_once(cursor.error(Expected::Item("identifier")));
+                skip_to(
+                    cursor,
+                    events,
+                    |cursor| {
+                        matches!(cursor.peek_token(), Some(Token::Identifier(_)))
+                            || starts_suffix(cursor)
+                            || matches!(
+                                cursor.peek_token(),
+                                Some(Token::Comma | Token::GreaterThan)
+                            )
+                    },
+                    |_| false,
+                );
+            }
+            if matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
+                cursor.bump();
+            }
+            Ok(())
+        },
+    )
 }
 
 /// Literals, identifiers, and parenthesis/bracket groups start primary expressions.
@@ -136,7 +226,7 @@ mod tests {
     use crate::{group, lex};
     use proptest::prelude::*;
 
-    /// Checks losslessness, independent primary recognition, and group metadata.
+    /// Checks losslessness, independent expression recognition, and group metadata.
     fn checked(source: &str) -> Cst {
         let cst = assert_parse_with(source, crate::parse_expression);
         let grouped = group(lex(source));
@@ -167,11 +257,38 @@ mod tests {
     /// Parentheses and brackets have the same acceptance rule at this layer;
     /// CST-shape tests separately distinguish grouping and tuples.
     fn reference_expression(tokens: &[&Token], position: &mut usize, depth: usize) -> bool {
-        let close = match tokens.get(*position) {
+        match tokens.get(*position) {
             Some(Token::StringLiteral(_) | Token::NumericLiteral(_) | Token::Identifier(_)) => {
                 *position += 1;
-                return true;
             }
+            Some(Token::OpenParen | Token::OpenBracket) => {
+                if !reference_list(tokens, position, depth) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        loop {
+            match tokens.get(*position) {
+                Some(Token::Dot) => {
+                    *position += 1;
+                    if !matches!(tokens.get(*position), Some(Token::Identifier(_))) {
+                        return false;
+                    }
+                    *position += 1;
+                }
+                Some(Token::OpenParen | Token::OpenBracket) => {
+                    if !reference_list(tokens, position, depth) {
+                        return false;
+                    }
+                }
+                _ => return true,
+            }
+        }
+    }
+
+    fn reference_list(tokens: &[&Token], position: &mut usize, depth: usize) -> bool {
+        let close = match tokens.get(*position) {
             Some(Token::OpenParen) => &Token::CloseParen,
             Some(Token::OpenBracket) => &Token::CloseBracket,
             _ => return false,
@@ -212,7 +329,12 @@ mod tests {
     /// Returns the expression, literal node, and original literal token.
     fn literal_ids(cst: &Cst) -> (CstId, CstId, CstId) {
         let expression = child(cst, cst.root(), CstKind::Expression).unwrap();
-        let literal = cst.node(expression).unwrap().children()[0];
+        let form = cst.node(expression).unwrap().children()[0];
+        let literal = if cst.node(form).unwrap().kind() == CstKind::PostfixExpression {
+            cst.node(form).unwrap().children()[0]
+        } else {
+            form
+        };
         let token = *cst.node(literal).unwrap().children().last().unwrap();
         (expression, literal, token)
     }
@@ -238,6 +360,199 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn postfix_chains_keep_a_flat_primary_and_source_ordered_suffixes() {
+        let source = " /*lead*/ [foo, bar][0] /*call*/ (x).field[a, b,]()[] //tail\n";
+        let cst = checked(source);
+        assert!(cst.diagnostics().is_empty());
+        let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+        let chain = child(&cst, expression, CstKind::PostfixExpression).unwrap();
+        assert_eq!(cst.source().span(chain), cst.source().span(expression));
+        assert_eq!(cst.source().slice(chain), source.strip_suffix(" //tail\n"));
+        let forms: Vec<_> = cst
+            .node(chain)
+            .unwrap()
+            .children()
+            .iter()
+            .copied()
+            .filter(|id| cst.node(*id).is_some())
+            .collect();
+        assert_eq!(
+            forms
+                .iter()
+                .map(|id| cst.node(*id).unwrap().kind())
+                .collect::<Vec<_>>(),
+            [
+                CstKind::CollectionExpression,
+                CstKind::IndexSuffix,
+                CstKind::CallSuffix,
+                CstKind::ProjectionSuffix,
+                CstKind::IndexSuffix,
+                CstKind::CallSuffix,
+                CstKind::IndexSuffix,
+            ]
+        );
+        for (id, count, text) in [
+            (forms[0], 2, "[foo, bar]"),
+            (forms[1], 1, "[0]"),
+            (forms[2], 1, "(x)"),
+            (forms[4], 2, "[a, b,]"),
+            (forms[5], 0, "()"),
+            (forms[6], 0, "[]"),
+        ] {
+            assert_eq!(cst.source().slice(id), Some(text));
+            let group = cst.node(id).unwrap().children()[0];
+            assert_eq!(
+                cst.node(group)
+                    .unwrap()
+                    .children()
+                    .iter()
+                    .filter(|id| cst
+                        .node(**id)
+                        .is_some_and(|node| node.kind() == CstKind::Expression))
+                    .count(),
+                count
+            );
+        }
+        let projection = cst.node(forms[3]).unwrap();
+        assert_eq!(projection.children().len(), 2);
+        assert_eq!(cst.token(projection.children()[0]), Some(&Token::Dot));
+        assert_eq!(
+            cst.token(projection.children()[1]),
+            Some(&Token::Identifier("field".into()))
+        );
+    }
+
+    #[test]
+    fn every_primary_can_receive_calls_indices_and_identifier_projections() {
+        for primary in [
+            "name", "42", "\"text\"", "()", "(name)", "(name,)", "[name]",
+        ] {
+            for suffix in [
+                ".field",
+                "(x, y,)",
+                "[]",
+                "[x, (y,z), [a,b],]",
+                "().next[][i](a)[[b,c]]",
+            ] {
+                let source = format!("{primary}{suffix}");
+                assert!(checked(&source).diagnostics().is_empty(), "{source:?}");
+            }
+        }
+        for source in [
+            "foo[a,b]",
+            "foo[(a,b)]",
+            "foo[[a,b]]",
+            "foo[a][b]",
+            "foo()",
+            "foo(())",
+            "foo((a,b))",
+            "foo[]",
+            "[1, \"blah\", foo()]",
+            "foo\n/*gap*/.bar\n(x)\n[y]",
+        ] {
+            assert!(checked(source).diagnostics().is_empty(), "{source:?}");
+        }
+        for source in ["foo.0", "foo.def", "foo[,]"] {
+            assert!(!checked(source).diagnostics().is_empty(), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn postfix_recovery_keeps_later_suffixes_elements_and_enclosing_delimiters() {
+        for (source, focus) in [
+            ("foo.", ""),
+            ("foo.[a](b).next", "["),
+            ("foo.0.bar", "0"),
+            ("foo.def.bar", "def"),
+        ] {
+            let cst = checked(source);
+            let errors = grammar_errors(&cst);
+            assert_eq!(errors.len(), 1, "{source:?}");
+            assert_eq!(errors[0].0, Expected::Item("identifier"));
+            assert_eq!(&source[errors[0].1.range()], focus);
+            let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+            child(&cst, expression, CstKind::PostfixExpression).unwrap();
+        }
+        let cst = checked("foo(, a,, b,)[, c,, d,].tail");
+        assert_eq!(
+            grammar_errors(&cst)
+                .iter()
+                .map(|(expected, _)| *expected)
+                .collect::<Vec<_>>(),
+            [Expected::Item("expression"); 4]
+        );
+        let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+        let chain = child(&cst, expression, CstKind::PostfixExpression).unwrap();
+        for kind in [CstKind::CallSuffix, CstKind::IndexSuffix] {
+            let suffix = child(&cst, chain, kind).unwrap();
+            let group = cst.node(suffix).unwrap().children()[0];
+            assert_eq!(
+                cst.node(group)
+                    .unwrap()
+                    .children()
+                    .iter()
+                    .filter(|id| cst
+                        .node(**id)
+                        .is_some_and(|node| node.kind() == CstKind::Expression))
+                    .count(),
+                2
+            );
+            assert!(cst.node(group).unwrap().closing_delimiter().is_some());
+        }
+        child(&cst, chain, CstKind::ProjectionSuffix).unwrap();
+        let cst = checked("foo([a).next");
+        assert_eq!(cst.diagnostics().len(), 1);
+        assert!(matches!(
+            cst.diagnostics()[0].kind,
+            DiagnosticKind::MissingClosingDelimiter {
+                delimiter: Delimiter::Bracket,
+                ..
+            }
+        ));
+        let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+        let chain = child(&cst, expression, CstKind::PostfixExpression).unwrap();
+        assert_eq!(
+            cst.source()
+                .slice(child(&cst, chain, CstKind::ProjectionSuffix).unwrap()),
+            Some(".next")
+        );
+        let cst = checked("[foo., next]");
+        assert_eq!(grammar_errors(&cst).len(), 1);
+        assert_eq!(grammar_errors(&cst)[0].0, Expected::Item("identifier"));
+    }
+
+    #[test]
+    fn postfix_groups_share_expression_depth_but_flat_chains_do_not_accumulate_it() {
+        let limit = crate::MAX_EXPRESSION_NESTING;
+        for (open, close) in [("f(", ")"), ("f[", "]")] {
+            for depth in [limit, limit + 1] {
+                let source = format!("{}x{}", open.repeat(depth), close.repeat(depth));
+                let cst = checked(&source);
+                assert_eq!(cst.diagnostics().len(), usize::from(depth > limit));
+                if depth > limit {
+                    assert_eq!(
+                        cst.diagnostics()[0].kind,
+                        DiagnosticKind::ExpressionNestingLimitExceeded { limit }
+                    );
+                    assert_eq!(
+                        cst.diagnostics()[0].span,
+                        Span {
+                            start: limit * open.len() + 1,
+                            end: limit * open.len() + 2
+                        }
+                    );
+                }
+            }
+        }
+        let source = format!("f{}", "()[].field".repeat(4096));
+        let cst = checked(&source);
+        assert!(cst.diagnostics().is_empty());
+        let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+        let chain = child(&cst, expression, CstKind::PostfixExpression).unwrap();
+        assert_eq!(cst.node(chain).unwrap().children().len(), 1 + 3 * 4096);
     }
 
     #[test]
@@ -530,12 +845,12 @@ mod tests {
             ("1e3", Expected::EndOfInput, "e3", "1"),
             ("0x10", Expected::EndOfInput, "x10", "0"),
             ("1_000", Expected::EndOfInput, "_000", "1"),
-            ("1.", Expected::EndOfInput, ".", "1"),
+            ("1.", Expected::Item("identifier"), "", "1"),
             ("1/", Expected::EndOfInput, "/", "1"),
             ("1 / 2", Expected::EndOfInput, "/", "1"),
             ("1/-2", Expected::EndOfInput, "/", "1"),
             ("1.0/2", Expected::EndOfInput, "/", "1.0"),
-            ("1/2.0", Expected::EndOfInput, ".", "1/2"),
+            ("1/2.0", Expected::Item("identifier"), "0", "1/2"),
             ("- 1", Expected::Item("expression"), "-", "1"),
             ("-/*gap*/1", Expected::Item("expression"), "-", "1"),
             ("--1", Expected::Item("expression"), "-", "-1"),
@@ -566,8 +881,6 @@ mod tests {
             ("42", "43", "43"),
             ("\"a\"", "\"b\"", "\"b\""),
             ("1.0", "\nlet next = 2", "let"),
-            ("1/2", "[3, 4]", "["),
-            ("42", "(3)", "("),
             ("42", "{x: 3}", "{"),
             ("42", "-> 3", "->"),
             ("42", "::<3>", "::"),
@@ -728,9 +1041,7 @@ mod tests {
     #[test]
     fn literal_recognition_leaves_punctuation_and_existing_recovery_state_untouched() {
         for text in ["\"é\"", "-42", "001.0200", "-1/0", "\"bad\\q\""] {
-            for suffix in [
-                ", next", "> next", "| next", "& next", "-> next", "= next", "[42]",
-            ] {
+            for suffix in [", next", "> next", "| next", "& next", "-> next", "= next"] {
                 let source = format!(" /*lead*/ {text} /*gap*/ {suffix}");
                 let cst = group(lex(&source));
                 let before = cst.tree(cst.root()).unwrap().to_string();
@@ -747,7 +1058,7 @@ mod tests {
                 assert!(starts_expression(&cursor));
                 parse_expression(&mut cursor, &mut events, &mut recovery).unwrap();
                 assert_eq!(events[0], Event::Placeholder);
-                assert_eq!(events.len(), 5);
+                assert_eq!(events.len(), 6);
                 assert_eq!(recovery.depth, crate::MAX_TYPE_NESTING);
                 assert_eq!(recovery.diagnostics, diagnostics);
                 let consumed: String = cursor
@@ -849,9 +1160,7 @@ mod tests {
     #[test]
     fn unsupported_or_extra_input_is_diagnosed_not_wrapped_as_opaque_expressions() {
         for source in [
-            "f(x)",
-            "foo[bar]",
-            "foo.bar",
+            "foo.0",
             "(,)",
             "[,]",
             "{x: 42}",
@@ -883,6 +1192,7 @@ mod tests {
         assert_eq!(cursor.remaining().len(), 3);
         assert!(matches!(events.as_slice(), [
             Event::Start { kind: GrammarKind::Expression, position },
+            Event::Placeholder,
             Event::Start { kind: GrammarKind::NumericLiteralExpression, position: literal },
             Event::Finish { position: literal_end },
             Event::Finish { position: end },
@@ -1060,6 +1370,7 @@ mod tests {
                 "::", ":", "..", "(", ")", "[", "]", "{", "}", "/*é*/", "//tail\n",
                 "/*unterminated", "@", "\"ok\"", "\"bad\\q\"", "-1/0",
                 "0", "-42", "001.0200", "-0/0", "1e3", "1 / 2", "\"unterminated\n",
+                ".",
             ]), 0..100),
         ) {
             checked(&parts.join(" "));

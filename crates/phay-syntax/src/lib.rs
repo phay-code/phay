@@ -14,7 +14,8 @@
 //!   collections, records, functions, and types defined by individual string or
 //!   numeric literals.
 //! - **Parse values:** [`parse_expression`] recognizes literals, identifiers,
-//!   parenthesized grouping, tuples, and collections.
+//!   parenthesized grouping, tuples, collections, and left-to-right projection,
+//!   call, and index chains.
 //!   [`parse_definition`] and [`parse_let_binding`] recognize `def` and `let`
 //!   declarations with optional type annotations and expression initializers.
 //! - **Inspect source:** use [`Cst`] for structure, source locations, diagnostics,
@@ -35,8 +36,8 @@
 //! # Limits
 //!
 //! Parsers handle individual constructs, not complete programs. Expression
-//! grammar, including value initializers, supports primary expressions but not
-//! projections, calls, indexing, operators, or record values.
+//! grammar, including value initializers, does not support infix operators,
+//! function expressions, or record values.
 //! Name resolution, type checking, and semantic validation are not provided.
 //! This crate is specific to phay syntax and independent of `phay-typing`.
 //!

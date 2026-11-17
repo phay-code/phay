@@ -30,6 +30,14 @@ pub(super) enum GrammarKind {
     TupleExpression,
     /// A collection value around its original bracket group.
     CollectionExpression,
+    /// A flat primary followed by source-ordered postfix operations.
+    PostfixExpression,
+    /// A real dot and identifier field name, possibly incomplete after recovery.
+    ProjectionSuffix,
+    /// Call arguments inside one original parenthesis group, possibly empty.
+    CallSuffix,
+    /// Index arguments inside one original bracket group, possibly empty.
+    IndexSuffix,
     /// One `type` declaration, possibly incomplete after recovery.
     TypeDefinition,
     /// An optional parameter prefix followed by a full type, possibly incomplete.
@@ -75,8 +83,8 @@ pub(super) struct Recovery {
     /// Active argument lists, tuple/collection/record interiors, definition bodies,
     /// and function returns.
     pub(super) depth: usize,
-    /// Active grouping, tuple-value, and collection-value interiors. Independent
-    /// of type nesting, including when an initializer follows an annotation.
+    /// Active grouping, tuple/collection-value, call, and index interiors.
+    /// Independent of type nesting, including after a declaration annotation.
     pub(super) expression_depth: usize,
 }
 
@@ -153,7 +161,7 @@ pub(super) fn can_descend(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool 
 
 /// Wraps a real group in a grammar node and parses its interior. `kind` determines
 /// both the delimiter and whether the type or expression nesting budget applies.
-/// Parenthesized/tuple expressions and tuple types require parentheses; collections
+/// Grouping, tuples, and calls require parentheses; collections and indices
 /// require brackets and record types require braces.
 /// The wrapper starts at the opener, leaving preceding trivia with its parent.
 /// The callback recognizes a list, a grouped expression, or one standalone
@@ -171,8 +179,11 @@ pub(super) fn parse_group(
     let delimiter = match kind {
         GrammarKind::Tuple
         | GrammarKind::TupleExpression
-        | GrammarKind::ParenthesizedExpression => Delimiter::Parenthesis,
-        GrammarKind::Collection | GrammarKind::CollectionExpression => Delimiter::Bracket,
+        | GrammarKind::ParenthesizedExpression
+        | GrammarKind::CallSuffix => Delimiter::Parenthesis,
+        GrammarKind::Collection | GrammarKind::CollectionExpression | GrammarKind::IndexSuffix => {
+            Delimiter::Bracket
+        }
         GrammarKind::Record => Delimiter::Brace,
         _ => unreachable!("only fixed-group grammar forms have parsed interiors"),
     };
@@ -181,6 +192,8 @@ pub(super) fn parse_group(
         GrammarKind::ParenthesizedExpression
             | GrammarKind::TupleExpression
             | GrammarKind::CollectionExpression
+            | GrammarKind::CallSuffix
+            | GrammarKind::IndexSuffix
     );
     debug_assert!(at_group(cursor, delimiter));
     let position = cursor.significant_index().unwrap();

@@ -1,8 +1,8 @@
 # phay-syntax
 
 The phay language's tokenizer, delimiter grouper, type/annotation/declaration
-parsers, including primary expressions. Grouping and parsing build lossless
-concrete syntax trees (CSTs), including malformed input. Other expression and type
+parsers, including primary expressions and postfix operations. Grouping and parsing
+build lossless concrete syntax trees (CSTs), including malformed input. Other expression and type
 forms and whole programs are not implemented.
 
 ## Module map
@@ -34,7 +34,7 @@ Do not expose implementation modules to create documentation namespaces.
 | `src/parser/declarations.rs` | Shared `def`/`let` headers, optional annotations, expression initializers, and local recovery. |
 | `src/parser/annotations.rs` | Optional parameter prefixes followed by full types, with annotation-local recovery. |
 | `src/parser/parameters.rs` | Shared possibly empty identifier-only parameter lists and caller-selected recovery boundaries. |
-| `src/parser/expressions.rs` | Literal/identifier expressions, grouping, tuples, collections, and local recovery under the expression nesting budget. |
+| `src/parser/expressions.rs` | Primary expressions, iterative postfix chains, and local recovery under the expression nesting budget. |
 | `src/parser/grammar.rs` | Shared grammar events, recovery state, and iterative synchronization helpers. |
 | `src/parser/build.rs` | Iterative grammar-node construction from balanced events. |
 
@@ -125,8 +125,19 @@ Do not expose implementation modules to create documentation namespaces.
   real direct commas indicate tuples; other interiors indicate grouping, even
   during recovery. `(x)` and `(x,)` must remain distinct value forms.
   Elements are full expressions and share group-local list recovery with types.
-- Check `MAX_EXPRESSION_NESTING` before entering grouping, tuple-value, or
-  collection-value interiors. Restore its separate budget for following elements;
+- Keep postfix chains flat under `PostfixExpression`, with one primary followed
+  by `ProjectionSuffix`, `CallSuffix`, and `IndexSuffix` nodes in source order.
+  Suffixes apply to the accumulated prefix, not a direct receiver child. Reserve
+  one provisional chain event before the primary; activate it only for a suffix.
+  Never shift prior events or recurse once per successive suffix.
+- Projection names are identifier tokens after a real dot. Missing names retain
+  an incomplete suffix and recover locally, preserving later suffixes and commas.
+  Call/index suffixes retain their original group and full expression arguments,
+  including empty lists and one trailing comma. Do not validate receiver support
+  or index arity, or conflate multiple indices with one tuple/collection index.
+- Check `MAX_EXPRESSION_NESTING` before entering grouping, tuple/collection-value,
+  call-argument, or index interiors. Restore its budget for following elements and
+  suffixes; flat chains themselves consume no depth. Keep the type budget separate;
   retain rejected groups atomically under `Error` without interior lookahead.
 - Share `def` and `let` header syntax, but emit distinct `Definition` and
   `LetBinding` nodes. Keep the colon outside `TypeAnnotation` and use the same
@@ -213,7 +224,8 @@ Do not expose implementation modules to create documentation namespaces.
   frame stack and opener indices. Check generated balanced groups against source
   recipes, not groups inferred by the implementation being tested.
 - Add longest-match lexer regressions when introducing overlapping operator
-  spellings. Prefer `::` to `:`, keep `..` atomic, and leave a lone `.` invalid.
+  spellings. Prefer `::` to `:`, keep `..` atomic before `.`, and preserve decimal
+  points inside numeric tokens.
 - Update the renderer's exhaustive token-label match when changing vocabulary;
   take spellings from source slices, not a second spelling table.
 - Follow the workspace rules for inline unit tests and module directories.

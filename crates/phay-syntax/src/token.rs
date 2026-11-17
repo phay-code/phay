@@ -30,6 +30,8 @@ pub enum Token {
     Colon,
     /// `..`.
     DotDot,
+    /// `.`.
+    Dot,
     /// `->`.
     Arrow,
     /// `/`.
@@ -118,6 +120,7 @@ pub const OPERATORS: &[(&str, Token)] = &[
     ("..", Token::DotDot),
     ("->", Token::Arrow),
     (":", Token::Colon),
+    (".", Token::Dot),
     ("/", Token::Slash),
     ("!", Token::Bang),
     ("&", Token::Ampersand),
@@ -301,6 +304,7 @@ mod tests {
             Token::ColonColon,
             Token::Colon,
             Token::DotDot,
+            Token::Dot,
             Token::Arrow,
             Token::LessThan,
             Token::GreaterThan,
@@ -370,6 +374,7 @@ mod tests {
                 Token::ColonColon
                 | Token::Colon
                 | Token::DotDot
+                | Token::Dot
                 | Token::Arrow
                 | Token::Slash
                 | Token::Bang
@@ -411,6 +416,7 @@ mod tests {
             ("::", Token::ColonColon),
             (":", Token::Colon),
             ("..", Token::DotDot),
+            (".", Token::Dot),
             ("->", Token::Arrow),
             ("/", Token::Slash),
             ("!", Token::Bang),

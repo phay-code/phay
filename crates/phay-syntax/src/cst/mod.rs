@@ -48,8 +48,8 @@ pub enum CstKind {
     /// Polymorphic annotations are retained without semantic checks; initializers
     /// use the supported grammar documented by [`crate::parse_expression`].
     LetBinding,
-    /// A value expression containing one literal, identifier, grouping, tuple,
-    /// or collection node, plus any attached trivia. A depth-rejected group stays
+    /// A value expression containing one primary form or postfix chain, plus
+    /// any attached trivia. A depth-rejected primary group stays
     /// under `Error` instead. Trailing trivia stays with the enclosing scope.
     /// Presence does not imply error-free input: recovery can retain an expression
     /// after skipped input, and malformed strings keep their expression nodes.
@@ -90,6 +90,28 @@ pub enum CstKind {
     /// order and duplicates remain uninterpreted. Distinct from [`Self::Collection`].
     /// The wrapper span matches the group; delimiter accessors belong to the group.
     CollectionExpression,
+    /// A flat, source-ordered primary followed by projection/call/index suffixes
+    /// and intervening trivia. Each suffix operates on the accumulated value to
+    /// its left; suffix nodes do not contain a separate receiver child.
+    /// Emitted only when at least one suffix occurs. Recovery can retain
+    /// depth-rejected primaries or suffix groups under `Error` instead.
+    /// See [`crate::parse_expression`] for syntax and an inspection example.
+    PostfixExpression,
+    /// A real `.` token followed by an identifier field name, with consumed
+    /// leading/intervening trivia. Recovery may omit the name or retain skipped
+    /// source under `Error`. The field token is not an `IdentifierExpression`.
+    ProjectionSuffix,
+    /// A call suffix whose sole child is its original parenthesis group.
+    /// Full `Expression` arguments, real commas, trivia, and recovery errors
+    /// remain inside the group. Empty lists and trailing commas are allowed.
+    /// The wrapper span matches the group; delimiter accessors belong to the group.
+    /// The callee is the preceding prefix of [`Self::PostfixExpression`].
+    CallSuffix,
+    /// An index suffix whose sole child is its original bracket group.
+    /// Its shape follows [`Self::CallSuffix`], with full expressions as indices.
+    /// Zero indices, multiple indices, and one tuple/collection-valued index
+    /// remain distinct syntax; their validity and meaning are not checked here.
+    IndexSuffix,
     /// A `type` keyword and identifier name, with optional direct `TypeParameters`,
     /// header `Tuple`, and body `Type` children. Real punctuation and trivia
     /// remain between them. See [`crate::parse_type_definition`] for syntax.

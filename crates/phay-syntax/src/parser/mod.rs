@@ -15,8 +15,8 @@
 //! definitions and annotations share identifier-only lists in `parameters`.
 //! Events and recovery support live in `grammar`;
 //! `build` appends grammar nodes only after immutable recognition cursors drop.
-//! `expressions` recognizes primary values, entering parentheses and brackets
-//! under a separate expression budget without decoding values or resolving names.
+//! `expressions` recognizes primary values and iterative postfix chains, entering
+//! value groups under a separate budget without decoding values or resolving names.
 
 use crate::cst::{Cst, CstKind};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, ExpectedSyntax as Expected};
@@ -45,8 +45,9 @@ pub const MAX_TYPE_NESTING: usize = 64;
 
 /// Maximum simultaneously active recursive expression groups accepted by the parsers.
 ///
-/// Grouping, tuple, and collection interiors share this budget, independently of
-/// [`MAX_TYPE_NESTING`]. Literals and identifiers do not consume it. A rejected
+/// Grouping, tuple, collection, call-argument, and index interiors share this
+/// budget, independently of [`MAX_TYPE_NESTING`]. Literals, identifiers, and
+/// successive postfix operations do not themselves consume it. A rejected
 /// group stays intact under an error node without entering its interior, and the
 /// budget is restored for following elements. This applies to standalone
 /// expressions and `def`/`let` initializers.
@@ -432,13 +433,18 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
     )
 }
 
-/// Parses one complete primary expression into a lossless CST.
+/// Parses one complete expression into a lossless CST.
 ///
 /// Consumes lexical output and groups fixed delimiters before recognizing:
 ///
 /// ```text
-/// Expression     = StringLiteral | NumericLiteral | Identifier
+/// Expression     = Postfix
+/// Postfix        = Primary { Projection | Call | Index }
+/// Primary        = StringLiteral | NumericLiteral | Identifier
 ///                | Grouping | Tuple | Collection
+/// Projection     = "." Identifier
+/// Call           = "(" [ ExpressionList ] ")"
+/// Index          = "[" [ ExpressionList ] "]"
 /// Grouping       = "(" Expression ")"
 /// Tuple          = "(" ")" | "(" Expression "," [ ExpressionList ] ")"
 /// Collection     = "[" [ ExpressionList ] "]"
@@ -453,9 +459,23 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// list/set interpretation. Elements use the full expression rule. One trailing
 /// comma after an element is allowed; comma-only and repeated-comma lists are errors.
 ///
+/// Projections, calls, and indices apply left to right to any primary or previous
+/// operation's result: `foo.bar(x)[i].next`. Spaces, comments, and newlines do not
+/// prevent suffix attachment. Projection names must be identifiers, not numbers
+/// or keywords. Calls and indices accept zero or more full expressions, including
+/// one trailing comma after an argument. `foo[]` is retained without an arity check.
+/// `foo[a, b]`, `foo[(a, b)]`, and `foo[[a, b]]` are distinct: two indices, one
+/// tuple-valued index, and one collection-valued index. Likewise `foo(a, b)` has
+/// two arguments, while `foo((a, b))` has one tuple argument.
+///
+/// [`CstKind::PostfixExpression`] stores the primary and suffixes as a flat,
+/// source-ordered chain, not nested receiver nodes. Each suffix operates on the
+/// accumulated value to its left. The parser does not check whether a value
+/// supports projection, calling, or indexing; even `42()` is valid syntax.
+///
 /// Strings, integers, decimals, and rationals use the spellings documented by
 /// [`crate::lex`], including adjacent leading `-` signs on numbers. Qualified
-/// names, projections, calls, indexing, records, and operators are not supported.
+/// names, record values, infix operators, and function expressions are not supported.
 /// In particular, `1/2` is a rational literal, but `1 / 2` requires division
 /// syntax, which is not implemented.
 ///
@@ -466,7 +486,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// strings are not decoded and numbers
 /// are not converted, reduced, range-checked, or checked for zero denominators.
 /// Group interiors share [`MAX_EXPRESSION_NESTING`], independently of
-/// [`MAX_TYPE_NESTING`]. Literals and identifiers consume neither budget.
+/// [`MAX_TYPE_NESTING`]. Flat postfix chains do not add recursive depth.
 ///
 /// These nodes describe values, distinct from the type nodes produced by
 /// [`parse_type`], including [`CstKind::StringLiteralType`] and
@@ -487,8 +507,10 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// Unsupported input produces an `expected expression` diagnostic. Recovery
 /// retains skipped source under [`CstKind::Error`] and can resume at a later
 /// expression start outside skipped groups or angle-delimited text. Grouping,
-/// tuple, and collection interiors recover within their own delimiter scope.
-/// Parentheses with empty significant interiors or real direct commas retain
+/// tuple, collection, call, and index interiors recover within their own delimiter
+/// scope. Missing projection names produce an identifier expectation, preserving
+/// later suffixes and enclosing list separators where possible.
+/// Primary parentheses with empty significant interiors or real direct commas retain
 /// tuple shape even during recovery; other parentheses retain grouping shape.
 /// Unsupported or depth-rejected groups stay intact under error nodes.
 /// Extra significant input after the expression produces an end-of-input error,
@@ -516,7 +538,25 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///     let form = cst.node(expression).unwrap().children()[0];
 ///     assert_eq!(cst.node(form).unwrap().kind(), expected);
 /// }
-/// assert!(!parse_expression(lex("f(x)")).diagnostics().is_empty());
+/// assert!(!parse_expression(lex("{value: x}")).diagnostics().is_empty());
+/// ```
+///
+/// Inspect the flat operation order of a postfix chain:
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, lex, parse_expression};
+///
+/// let cst = parse_expression(lex("foo.bar(x)[i, j][]"));
+/// assert!(cst.diagnostics().is_empty());
+/// let expression = cst.node(cst.root()).unwrap().children()[0];
+/// let chain = cst.node(cst.node(expression).unwrap().children()[0]).unwrap();
+/// assert_eq!(chain.kind(), CstKind::PostfixExpression);
+/// let forms: Vec<_> = chain.children().iter()
+///     .filter_map(|id| cst.node(*id).map(|node| node.kind())).collect();
+/// assert_eq!(forms, [
+///     CstKind::IdentifierExpression, CstKind::ProjectionSuffix,
+///     CstKind::CallSuffix, CstKind::IndexSuffix, CstKind::IndexSuffix,
+/// ]);
 /// ```
 ///
 /// ```
@@ -607,8 +647,8 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// annotation. Headers add no recursive type depth; annotations use the shared
 /// [`MAX_TYPE_NESTING`] budget.
 ///
-/// The initializer uses [`parse_expression`]'s supported grammar, currently
-/// primary expressions. It includes consumed leading trivia, but leaves trailing
+/// The initializer uses [`parse_expression`]'s supported grammar, including
+/// postfix chains. It includes consumed leading trivia, but leaves trailing
 /// trivia outside the binding. Extra significant input is an error, including
 /// apparent later declarations. Newlines do not separate declarations; this is
 /// not a program parser. Initializer groups use [`MAX_EXPRESSION_NESTING`],
@@ -1226,6 +1266,7 @@ mod tests {
                             | CstKind::ParenthesizedExpression
                             | CstKind::TupleExpression
                             | CstKind::CollectionExpression
+                            | CstKind::PostfixExpression
                             | CstKind::Error
                     ));
                 }
@@ -1254,6 +1295,38 @@ mod tests {
                         ) | (CstKind::IdentifierExpression, Some(Token::Identifier(_)))
                     ));
                 }
+                if node.kind() == CstKind::PostfixExpression {
+                    let forms: Vec<_> = node
+                        .children()
+                        .iter()
+                        .filter_map(|id| {
+                            if let Some(node) = cst.node(*id) {
+                                Some(node.kind())
+                            } else {
+                                assert!(matches!(cst.token(*id), Some(Token::Trivia(_))));
+                                None
+                            }
+                        })
+                        .collect();
+                    assert!(forms.len() >= 2);
+                    assert!(matches!(
+                        forms[0],
+                        CstKind::StringLiteralExpression
+                            | CstKind::NumericLiteralExpression
+                            | CstKind::IdentifierExpression
+                            | CstKind::ParenthesizedExpression
+                            | CstKind::TupleExpression
+                            | CstKind::CollectionExpression
+                            | CstKind::Error
+                    ));
+                    assert!(forms[1..].iter().all(|kind| matches!(
+                        kind,
+                        CstKind::ProjectionSuffix
+                            | CstKind::CallSuffix
+                            | CstKind::IndexSuffix
+                            | CstKind::Error
+                    )));
+                }
                 if matches!(
                     node.kind(),
                     CstKind::Tuple
@@ -1262,6 +1335,8 @@ mod tests {
                         | CstKind::ParenthesizedExpression
                         | CstKind::TupleExpression
                         | CstKind::CollectionExpression
+                        | CstKind::CallSuffix
+                        | CstKind::IndexSuffix
                 ) {
                     assert_eq!(node.children().len(), 1);
                     let group = node.children()[0];
@@ -1270,9 +1345,11 @@ mod tests {
                         CstKind::Group(match node.kind() {
                             CstKind::Tuple
                             | CstKind::ParenthesizedExpression
-                            | CstKind::TupleExpression => crate::token::Delimiter::Parenthesis,
-                            CstKind::Collection | CstKind::CollectionExpression =>
-                                crate::token::Delimiter::Bracket,
+                            | CstKind::TupleExpression
+                            | CstKind::CallSuffix => crate::token::Delimiter::Parenthesis,
+                            CstKind::Collection
+                            | CstKind::CollectionExpression
+                            | CstKind::IndexSuffix => crate::token::Delimiter::Bracket,
                             CstKind::Record => crate::token::Delimiter::Brace,
                             _ => unreachable!(),
                         })

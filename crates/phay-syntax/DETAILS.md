@@ -31,8 +31,8 @@ group lexical output and recognize one type, definition, or optionally parameter
 annotation. Types include unions, intersections, tuples, collections, records,
 functions, and literal types for strings and numbers. These parsers add
 grammar nodes and recover locally. `parse_expression` recognizes literals,
-identifiers, grouping, tuples, and collections. Other type and expression forms
-and whole programs are not implemented.
+identifiers, grouping, tuples, collections, and postfix chains. Other type and
+expression forms and whole programs are not implemented.
 `parse_definition` and `parse_let_binding` recognize value declaration headers,
 using full type annotations and the same expression grammar for initializers.
 
@@ -66,9 +66,10 @@ spellings remain unchanged: `-1->-2` is an integer, an arrow, and an integer.
 
 Path qualification uses a single `::` token, so whitespace or comments cannot
 split the separator into a path operator. The operator table prefers `::` to the
-single `:` token used in record properties. `..` is one token for record openness;
-a lone `.` is unrecognized input. These tokens do not themselves parse paths or
-records, or change automatic delimiter grouping.
+single `:` token used in record properties. `..` is one token for record openness,
+preferred over the single `.` used in projections. Numeric scanning retains a
+decimal point inside its literal token. These tokens do not themselves parse
+paths, projections, or records, or change automatic delimiter grouping.
 
 ## Scanning
 
@@ -295,11 +296,17 @@ policies around these strict helpers.
 ## Expressions
 
 `parse_expression(lexed)` uses the same grouping and event-construction pipeline
-as type parsing. Its rule in `parser/expressions.rs` recognizes primary expressions:
+as type parsing. Its rule in `parser/expressions.rs` recognizes primaries and
+left-to-right postfix operations:
 
 ```text
-Expression     = StringLiteral | NumericLiteral | Identifier
+Expression     = Postfix
+Postfix        = Primary { Projection | Call | Index }
+Primary        = StringLiteral | NumericLiteral | Identifier
                | Grouping | Tuple | Collection
+Projection     = "." Identifier
+Call           = "(" [ ExpressionList ] ")"
+Index          = "[" [ ExpressionList ] "]"
 Grouping       = "(" Expression ")"
 Tuple          = "(" ")" | "(" Expression "," [ ExpressionList ] ")"
 Collection     = "[" [ ExpressionList ] "]"
@@ -313,6 +320,25 @@ Numeric tokens already distinguish integers, decimals, and rationals, so
 expression nodes do not duplicate that classification. Recognition does not
 decode strings, convert numbers, reduce rationals, or validate values.
 Malformed string tokens keep their expression shape and lexical diagnostics.
+
+Postfix recognition loops after one primary. The first suffix activates a
+provisional `PostfixExpression` event reserved before that primary; otherwise no
+chain node is allocated. Its children are the primary, `ProjectionSuffix`,
+`CallSuffix`, and `IndexSuffix` nodes in source order, with intervening trivia.
+Each suffix operates on the accumulated prefix to its left, without storing that
+receiver again under the suffix. This flat representation preserves operation
+order without shifting events, duplicating source occurrences, or adding recursive
+descent and CST depth per successive operation.
+
+Projection suffixes retain a real dot and an identifier name token, not an
+independently evaluated identifier expression. Missing names recover at another
+identifier, a later suffix, or list punctuation; the dot still commits an
+incomplete suffix. Call and index suffixes retain their original parenthesis or
+bracket group, containing full expression arguments and local comma-list recovery.
+Both may be empty and accept one trailing comma after an argument. Multiple
+indices remain distinct from one tuple/collection-valued index, just as call
+arguments remain distinct from tuple arguments. Receiver support and index arity
+are semantic questions, not syntax restrictions.
 
 Grouping, tuples, and collections retain their original fixed group as the sole
 child of `ParenthesizedExpression`, `TupleExpression`, or `CollectionExpression`.
@@ -337,20 +363,20 @@ under `Error`, and can resume at a later expression start. Additional significan
 input after that expression produces an end-of-input error, not another expression
 or declaration. Newlines remain trivia; no program-level separation occurs.
 Recovery tracks angle nesting iteratively so expression starts inside skipped
-angle text cannot become resumption points. A recovered expression node does not imply an
-error-free parse.
+angle text cannot become resumption points. A recovered expression node does not
+imply an error-free parse.
 
-Grouping uses single-expression scope recovery; tuples and collections share the
-group-local comma-list recovery used by type groups. The group helper enters
-recognized value groups under `MAX_EXPRESSION_NESTING`, independently of the type
+Grouping uses single-expression scope recovery; tuples, collections, calls, and
+indices share the group-local comma-list recovery used by type groups. The helper
+enters recognized value groups under `MAX_EXPRESSION_NESTING`, independently of the type
 budget. At 64 active expression groups, it retains the next group intact under
 `Error`, highlighting its opener without entering or classifying its interior.
-Following elements recover their budget. Unsupported groups, including record
-values, likewise remain intact when skipped. This preserves group IDs, spans,
+Following elements and successive suffixes recover their budget. Flat chains
+themselves consume none. Unsupported groups, including record values, likewise
+remain intact when skipped. This preserves group IDs, spans,
 delimiters, and completion metadata; parsed groups replace only interior edges.
 The same expression rule supplies value initializers. There is no fallback
-accepting arbitrary input as an expression. Projections, calls, indexing, and
-record values are not implemented.
+accepting arbitrary input as an expression. Record values remain unimplemented.
 
 ## Value declaration headers
 
