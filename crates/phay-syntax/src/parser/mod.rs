@@ -31,6 +31,7 @@ mod expressions;
 mod functions;
 mod grammar;
 mod parameters;
+mod record_expressions;
 mod records;
 mod types;
 
@@ -45,8 +46,8 @@ pub const MAX_TYPE_NESTING: usize = 64;
 
 /// Maximum simultaneously active recursive expression groups accepted by the parsers.
 ///
-/// Grouping, tuple, collection, call-argument, and index interiors share this
-/// budget, independently of [`MAX_TYPE_NESTING`]. Literals, identifiers, and
+/// Grouping, tuple, collection, record, call-argument, and index interiors share
+/// this budget, independently of [`MAX_TYPE_NESTING`]. Literals, identifiers, and
 /// successive postfix operations do not themselves consume it. A rejected
 /// group stays intact under an error node without entering its interior, and the
 /// budget is restored for following elements and suffixes. This applies to
@@ -441,13 +442,15 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// Expression     = Postfix
 /// Postfix        = Primary { Projection | Call | Index }
 /// Primary        = StringLiteral | NumericLiteral | Identifier
-///                | Grouping | Tuple | Collection
+///                | Grouping | Tuple | Collection | Record
 /// Projection     = "." Identifier
 /// Call           = "(" [ ExpressionList ] ")"
 /// Index          = "[" [ ExpressionList ] "]"
 /// Grouping       = "(" Expression ")"
 /// Tuple          = "(" ")" | "(" Expression "," [ ExpressionList ] ")"
 /// Collection     = "[" [ ExpressionList ] "]"
+/// Record         = "{" [ RecordField { "," RecordField } [ "," ] ] "}"
+/// RecordField    = Identifier ":" Expression
 /// ExpressionList = Expression { "," Expression } [ "," ]
 /// ```
 ///
@@ -462,6 +465,14 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// Collections may be empty or singleton, and retain order and duplicates without
 /// list/set interpretation. Elements use the full expression rule. One trailing
 /// comma after an element is allowed; comma-only and repeated-comma lists are errors.
+///
+/// Records use identifier names and full expression values: `{}`, `{x: 1}`, and
+/// `{point: {x: 1, y: 2}, result: compute(x)[i].value,}`. One trailing comma is
+/// allowed. Duplicate fields remain in source order without uniqueness checks.
+/// Shorthand, quoted/computed names, spreading, and the record-type openness
+/// marker `..` are not supported. Braces form records, not blocks.
+/// A [`CstKind::RecordExpression`] retains its original brace group, containing
+/// [`CstKind::RecordField`] nodes with name tokens, colons, and value expressions.
 ///
 /// # Postfix operations
 ///
@@ -509,8 +520,8 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///
 /// Strings, integers, decimals, and rationals use the spellings documented by
 /// [`crate::lex`], including adjacent leading `-` signs on numbers. Names qualified
-/// with `::`, record values, infix operators, and function expressions are not
-/// supported. In particular, `1/2` is a rational literal, but `1 / 2` requires
+/// with `::`, infix operators, and function expressions are not supported.
+/// In particular, `1/2` is a rational literal, but `1 / 2` requires
 /// division syntax, which is not implemented.
 ///
 /// [`parse_definition`] and [`parse_let_binding`] use the same expression grammar
@@ -526,9 +537,9 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// Unsupported input produces an `expected expression` diagnostic. Recovery
 /// retains skipped source under [`CstKind::Error`] and can resume at a later
 /// expression start outside skipped groups or angle-delimited text. Grouping,
-/// tuple, collection, call, and index interiors recover within their own delimiter
-/// scope. Missing projection names produce an identifier expectation, preserving
-/// later suffixes and enclosing list separators where possible.
+/// tuple, collection, record, call, and index interiors recover within their own
+/// delimiter scope. Missing projection names produce an identifier expectation,
+/// preserving later suffixes and enclosing list separators where possible.
 /// Primary parentheses with empty significant interiors or real direct commas
 /// retain tuple shape even during recovery; other primary parentheses retain
 /// grouping shape. Call parentheses are not classified as grouping or tuple values.
@@ -551,6 +562,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///     ("(name,)", CstKind::TupleExpression),
 ///     ("()", CstKind::TupleExpression),
 ///     ("[1, name, (\"foo\",)]", CstKind::CollectionExpression),
+///     ("{point: {x: 1, y: 2},}", CstKind::RecordExpression),
 /// ] {
 ///     let cst = parse_expression(lex(source));
 ///     assert!(cst.diagnostics().is_empty());
@@ -558,7 +570,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///     let form = cst.node(expression).unwrap().children()[0];
 ///     assert_eq!(cst.node(form).unwrap().kind(), expected);
 /// }
-/// assert!(!parse_expression(lex("{value: x}")).diagnostics().is_empty());
+/// assert!(!parse_expression(lex("{value}")).diagnostics().is_empty());
 /// ```
 ///
 /// Inspect the flat operation order of a postfix chain:
@@ -1301,6 +1313,7 @@ mod tests {
                             | CstKind::ParenthesizedExpression
                             | CstKind::TupleExpression
                             | CstKind::CollectionExpression
+                            | CstKind::RecordExpression
                             | CstKind::PostfixExpression
                             | CstKind::Error
                     ));
@@ -1352,6 +1365,7 @@ mod tests {
                             | CstKind::ParenthesizedExpression
                             | CstKind::TupleExpression
                             | CstKind::CollectionExpression
+                            | CstKind::RecordExpression
                             | CstKind::Error
                     ));
                     assert!(forms[1..].iter().all(|kind| matches!(
@@ -1370,6 +1384,7 @@ mod tests {
                         | CstKind::ParenthesizedExpression
                         | CstKind::TupleExpression
                         | CstKind::CollectionExpression
+                        | CstKind::RecordExpression
                         | CstKind::CallSuffix
                         | CstKind::IndexSuffix
                 ) {
@@ -1385,7 +1400,8 @@ mod tests {
                             CstKind::Collection
                             | CstKind::CollectionExpression
                             | CstKind::IndexSuffix => crate::token::Delimiter::Bracket,
-                            CstKind::Record => crate::token::Delimiter::Brace,
+                            CstKind::Record | CstKind::RecordExpression =>
+                                crate::token::Delimiter::Brace,
                             _ => unreachable!(),
                         })
                     );

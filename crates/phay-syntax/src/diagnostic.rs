@@ -144,8 +144,8 @@ pub enum DiagnosticKind {
     },
     /// An expression group would exceed the supported recursive-descent depth.
     ExpressionNestingLimitExceeded {
-        /// Maximum active grouping, tuple/collection-value, call-argument, and
-        /// index interiors combined, independent of the type nesting budget.
+        /// Maximum active grouping, tuple/collection/record-value, call-argument,
+        /// and index interiors combined, independent of the type nesting budget.
         limit: usize,
     },
 }

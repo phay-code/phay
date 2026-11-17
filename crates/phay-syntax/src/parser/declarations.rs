@@ -223,7 +223,7 @@ mod tests {
         for keyword in ["def", "let"] {
             for (prefix, focus) in [
                 ("| &", "|"),
-                ("{x: 1}", "{"),
+                ("<{x: 1}>", "<"),
                 ("<1, <2>>", "<"),
                 ("def =", "def"),
             ] {
@@ -273,7 +273,7 @@ mod tests {
     #[test]
     fn unsupported_group_initializers_do_not_reinterpret_nested_literals_as_types_or_values() {
         for keyword in ["def", "let"] {
-            for text in ["{value: (1, [2, \"tag\"])}", "<1, <2>"] {
+            for text in ["<{value: (1, [2, \"tag\"])}>", "<1, <2>"] {
                 let source = format!("{keyword} x: [type Alias = 1] = {text} //tail\n");
                 let grouped = group(lex(&source));
                 let cst = checked(&source, keyword);
@@ -407,6 +407,7 @@ mod tests {
                 ("()", CstKind::TupleExpression),
                 ("(value,)", CstKind::TupleExpression),
                 ("[1, \"foo\", value,]", CstKind::CollectionExpression),
+                ("{x: 1, nested: {y: value},}", CstKind::RecordExpression),
                 ("make(x).field[i, j][]", CstKind::PostfixExpression),
                 ("42()", CstKind::PostfixExpression),
             ] {

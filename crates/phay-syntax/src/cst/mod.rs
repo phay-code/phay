@@ -91,6 +91,18 @@ pub enum CstKind {
     /// order and duplicates remain uninterpreted. Distinct from [`Self::Collection`].
     /// The wrapper span matches the group; delimiter accessors belong to the group.
     CollectionExpression,
+    /// A record value whose sole child is its original brace group.
+    /// The group contains `RecordField` nodes, real commas, trivia, and any errors
+    /// in source order. Empty records and one trailing comma are allowed; duplicate
+    /// field names remain unchecked. Distinct from the record type [`Self::Record`].
+    /// The wrapper span matches the group, excluding preceding trivia; delimiter
+    /// accessors belong to the child group, not this wrapper.
+    RecordExpression,
+    /// An identifier field name, real `:`, and full `Expression` value in a record.
+    /// The name is a token, not an `IdentifierExpression`; leading trivia is
+    /// included. Recovery may omit the colon or value. Distinct from the type
+    /// property [`Self::RecordProperty`]. No binding or value checks occur here.
+    RecordField,
     /// A flat, source-ordered primary followed by projection/call/index suffixes
     /// and intervening trivia. Each suffix operates on the accumulated value to
     /// its left; suffix nodes do not contain a separate receiver child.

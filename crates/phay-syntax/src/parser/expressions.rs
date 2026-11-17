@@ -1,15 +1,15 @@
 //! Primary and postfix expression recognition within one cursor scope.
 //!
 //! Literals and identifiers retain original tokens. Grouping, tuples,
-//! collections, calls, and indices enter groups under one expression-only depth
-//! budget. Postfix suffixes form a flat, left-to-right chain without recursive
+//! collections, records, calls, and indices enter groups under one expression-only
+//! depth budget. Postfix suffixes form a flat, left-to-right chain without recursive
 //! descent per suffix or shifting already-emitted events.
 
 use super::grammar::{
     Event, GrammarKind, Recovery, at_group, at_parentheses, parse_group, parse_group_items,
     parse_node, skip_to,
 };
-use super::{Cursor, Expected, ParseError};
+use super::{Cursor, Expected, ParseError, record_expressions};
 use crate::token::{Delimiter, Token};
 
 /// Parses one expression, including leading trivia. Trailing trivia stays
@@ -74,6 +74,9 @@ fn parse_primary(
 ) -> Result<(), ParseError> {
     if at_parentheses(cursor) {
         return parse_parentheses(cursor, events, recovery);
+    }
+    if at_group(cursor, Delimiter::Brace) {
+        return record_expressions::parse_record(cursor, events, recovery);
     }
     if at_group(cursor, Delimiter::Bracket) {
         return parse_group(
@@ -141,13 +144,14 @@ fn parse_projection(
     )
 }
 
-/// Literals, identifiers, and parenthesis/bracket groups start primary expressions.
+/// Literals, identifiers, and fixed delimiter groups start primary expressions.
 pub(super) fn starts_expression(cursor: &Cursor<'_>) -> bool {
     matches!(
         cursor.peek_token(),
         Some(Token::StringLiteral(_) | Token::NumericLiteral(_) | Token::Identifier(_))
     ) || at_parentheses(cursor)
         || at_group(cursor, Delimiter::Bracket)
+        || at_group(cursor, Delimiter::Brace)
 }
 
 /// Classifies parentheses from their original direct children, not recovered
@@ -256,13 +260,14 @@ mod tests {
 
     /// Independent bounded recognizer over flat tokens, without CST or recovery.
     /// Parentheses and brackets have the same acceptance rule at this layer;
-    /// CST-shape tests separately distinguish grouping and tuples.
+    /// braces require `name:` before each value. CST-shape tests separately
+    /// distinguish grouping and tuples.
     fn reference_expression(tokens: &[&Token], position: &mut usize, depth: usize) -> bool {
         match tokens.get(*position) {
             Some(Token::StringLiteral(_) | Token::NumericLiteral(_) | Token::Identifier(_)) => {
                 *position += 1;
             }
-            Some(Token::OpenParen | Token::OpenBracket) => {
+            Some(Token::OpenParen | Token::OpenBracket | Token::OpenBrace) => {
                 if !reference_list(tokens, position, depth) {
                     return false;
                 }
@@ -289,9 +294,11 @@ mod tests {
     }
 
     fn reference_list(tokens: &[&Token], position: &mut usize, depth: usize) -> bool {
+        let record = matches!(tokens.get(*position), Some(Token::OpenBrace));
         let close = match tokens.get(*position) {
             Some(Token::OpenParen) => &Token::CloseParen,
             Some(Token::OpenBracket) => &Token::CloseBracket,
+            Some(Token::OpenBrace) => &Token::CloseBrace,
             _ => return false,
         };
         if depth == crate::MAX_EXPRESSION_NESTING {
@@ -300,6 +307,16 @@ mod tests {
         *position += 1;
         if tokens.get(*position) != Some(&close) {
             loop {
+                if record {
+                    if !matches!(tokens.get(*position), Some(Token::Identifier(_))) {
+                        return false;
+                    }
+                    *position += 1;
+                    if tokens.get(*position) != Some(&&Token::Colon) {
+                        return false;
+                    }
+                    *position += 1;
+                }
                 if !reference_expression(tokens, position, depth + 1) {
                     return false;
                 }
@@ -620,7 +637,7 @@ mod tests {
     #[test]
     fn every_primary_can_receive_calls_indices_and_identifier_projections() {
         for primary in [
-            "name", "42", "\"text\"", "()", "(name)", "(name,)", "[name]",
+            "name", "42", "\"text\"", "()", "(name)", "(name,)", "[name]", "{}", "{x: 1}",
         ] {
             for suffix in [
                 ".field",
@@ -837,9 +854,9 @@ mod tests {
                 vec!["a", " b", "c"],
             ),
             (
-                "a, {hidden: x}, b",
+                "a, <{hidden: x}>, b",
                 Expected::Item("expression"),
-                "{",
+                "<",
                 vec!["a", " b"],
             ),
             (
@@ -1191,7 +1208,7 @@ mod tests {
                 Expected::EndOfInput,
             ),
             (
-                "[x, {value: 1}, y]",
+                "[x, <{value: 1}>, y]",
                 CstKind::CollectionExpression,
                 2,
                 Expected::Item("expression"),
@@ -1456,14 +1473,14 @@ mod tests {
     fn initial_recovery_skips_group_interiors_and_nested_angle_text() {
         for (source, skipped, retained) in [
             (
-                "{name: (1, 2), value: [3]} 5",
-                "{name: (1, 2), value: [3]}",
+                "<{name: (1, 2), value: [3]}> 5",
+                "<{name: (1, 2), value: [3]}>",
                 Some("5"),
             ),
             ("<1, <2>> -3.0", "<1, <2>>", Some("-3.0")),
-            ("{x: <1} \"ok\"", "{x: <1}", Some("\"ok\"")),
+            ("<{x: <1}> \"ok\"", "<{x: <1}>", Some("\"ok\"")),
             ("def = \"value\"", "def =", Some("\"value\"")),
-            ("{x: (1, 2)}", "{x: (1, 2)}", None),
+            ("<{x: (1, 2)}>", "<{x: (1, 2)}>", None),
             ("<1, 2 3", "<1, 2 3", None),
         ] {
             let cst = checked(source);
@@ -1710,7 +1727,7 @@ mod tests {
             "foo.0",
             "(,)",
             "[,]",
-            "{x: 42}",
+            "{x}",
             "| = ->",
             "@",
             "([)]",
@@ -1777,7 +1794,7 @@ mod tests {
             " /*only trivia*/ ",
             "name = //missing",
             "def",
-            "{value: 42}",
+            "::value",
             "@",
             ".",
             ".field()[]",

@@ -30,6 +30,10 @@ pub(super) enum GrammarKind {
     TupleExpression,
     /// A collection value around its original bracket group.
     CollectionExpression,
+    /// A record value around its original brace group.
+    RecordExpression,
+    /// An identifier field name, colon, and full expression value.
+    RecordField,
     /// A flat primary followed by source-ordered postfix operations.
     PostfixExpression,
     /// A real dot and identifier field name, possibly incomplete after recovery.
@@ -83,7 +87,7 @@ pub(super) struct Recovery {
     /// Active generic argument lists, type tuple/collection/record interiors,
     /// definition bodies, and function returns.
     pub(super) depth: usize,
-    /// Active grouping, tuple/collection-value, call, and index interiors.
+    /// Active grouping, tuple/collection/record-value, call, and index interiors.
     /// Independent of type nesting, including after a declaration annotation.
     pub(super) expression_depth: usize,
 }
@@ -162,7 +166,7 @@ pub(super) fn can_descend(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool 
 /// Wraps a real group in a grammar node and parses its interior. `kind` determines
 /// both the delimiter and whether the type or expression nesting budget applies.
 /// Grouping, tuples, and calls require parentheses; collections and indices
-/// require brackets and record types require braces.
+/// require brackets and records require braces.
 /// The wrapper starts at the opener, leaving preceding trivia with its parent.
 /// The callback recognizes a list, a grouped expression, or one standalone
 /// definition with its optional comma.
@@ -184,7 +188,7 @@ pub(super) fn parse_group(
         GrammarKind::Collection | GrammarKind::CollectionExpression | GrammarKind::IndexSuffix => {
             Delimiter::Bracket
         }
-        GrammarKind::Record => Delimiter::Brace,
+        GrammarKind::Record | GrammarKind::RecordExpression => Delimiter::Brace,
         _ => unreachable!("only fixed-group grammar forms have parsed interiors"),
     };
     let expression = matches!(
@@ -192,6 +196,7 @@ pub(super) fn parse_group(
         GrammarKind::ParenthesizedExpression
             | GrammarKind::TupleExpression
             | GrammarKind::CollectionExpression
+            | GrammarKind::RecordExpression
             | GrammarKind::CallSuffix
             | GrammarKind::IndexSuffix
     );

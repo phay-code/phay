@@ -31,8 +31,8 @@ group lexical output and recognize one type, definition, or optionally parameter
 annotation. Types include unions, intersections, tuples, collections, records,
 functions, and literal types for strings and numbers. These parsers add
 grammar nodes and recover locally. `parse_expression` recognizes literals,
-identifiers, grouping, tuples, collections, and postfix chains. Other type and
-expression forms and whole programs are not implemented.
+identifiers, grouping, tuples, collections, records, and postfix chains. Other
+type and expression forms and whole programs are not implemented.
 `parse_definition` and `parse_let_binding` recognize value declaration headers,
 using full type annotations and the same expression grammar for initializers.
 
@@ -309,6 +309,14 @@ expression nodes do not duplicate that classification. Recognition does not
 decode strings, convert numbers, reduce rationals, or validate values.
 Malformed string tokens keep their expression shape and lexical diagnostics.
 
+Record values use `record_expressions.rs`, separately from record types in
+`records.rs`. A `RecordExpression` retains its original brace group; that group
+contains source-ordered `RecordField` nodes, punctuation, trivia, and any errors.
+Each field retains an identifier name token, a real colon, and a full `Expression`
+value. Keeping names as tokens distinguishes field labels from evaluated
+identifier expressions. Duplicate names remain unchecked. Record-type openness
+markers do not apply to values.
+
 Postfix recognition loops after one primary. The first suffix activates a
 provisional `PostfixExpression` event reserved before that primary; otherwise no
 chain node is allocated. Its children are the primary, `ProjectionSuffix`,
@@ -358,18 +366,17 @@ Recovery tracks angle nesting iteratively so expression starts inside skipped
 angle text cannot become resumption points. A recovered expression node does not
 imply an error-free parse.
 
-Grouping uses single-expression scope recovery; tuples, collections, calls, and
-indices share the group-local comma-list recovery used by type groups. The helper
-enters recognized value groups under `MAX_EXPRESSION_NESTING`, independently of
-the type budget. At 64 active expression groups, it retains the next group intact
+Grouping uses single-expression scope recovery; tuples, collections, records,
+calls, and indices share the group-local comma-list recovery used by type groups.
+The helper enters recognized value groups under `MAX_EXPRESSION_NESTING`,
+independently of the type budget. At 64 active expression groups, it retains the next group intact
 under `Error`, highlighting its opener without entering or classifying its
 interior. Returning from an interior restores its budget for following elements
-and suffixes. Flat chains themselves consume none. Unsupported groups, including
-record values, likewise remain intact when skipped. This preserves group IDs,
-spans, delimiters, and completion metadata; parsed groups replace only interior
-edges.
+and suffixes. Flat chains themselves consume none. Groups skipped during recovery
+likewise remain intact. This preserves group IDs, spans, delimiters, and completion
+metadata; parsed groups replace only interior edges.
 The same expression rule supplies value initializers. There is no fallback
-accepting arbitrary input as an expression. Record values remain unimplemented.
+accepting arbitrary input as an expression.
 
 ## Value declaration headers
 

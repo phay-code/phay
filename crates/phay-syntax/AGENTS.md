@@ -30,6 +30,7 @@ Do not expose implementation modules to create documentation namespaces.
 | `src/parser/types.rs` | Union/intersection/reference/tuple/collection/literal rules, permissive definition operands, and local recovery. |
 | `src/parser/functions.rs` | Tuple-prefixed function types, full return types, and local recovery. |
 | `src/parser/records.rs` | Record atoms, identifier properties with full type values, open markers, and local recovery. |
+| `src/parser/record_expressions.rs` | Record values with identifier fields and full expressions, using group-local list recovery. |
 | `src/parser/definitions.rs` | Type-definition headers, optional bodies, and declaration recovery. |
 | `src/parser/declarations.rs` | Shared `def`/`let` headers, optional annotations, expression initializers, and local recovery. |
 | `src/parser/annotations.rs` | Optional parameter prefixes followed by full types, with annotation-local recovery. |
@@ -125,6 +126,11 @@ Do not expose implementation modules to create documentation namespaces.
   or real direct commas indicate tuples; other interiors indicate grouping, even
   during recovery. `(x)` and `(x,)` must remain distinct value forms.
   Elements are full expressions and share group-local list recovery with types.
+- Keep record values distinct from record types: `RecordExpression` wraps its
+  original brace group, containing `RecordField` nodes with identifier name
+  tokens, real colons, and full expression values. Preserve duplicate fields
+  without semantic checks. Empty records and one trailing comma are valid;
+  shorthand, quoted/computed names, and `..` value markers are not supported.
 - Keep postfix chains flat under `PostfixExpression`, with one primary followed
   by `ProjectionSuffix`, `CallSuffix`, and `IndexSuffix` nodes in source order.
   Suffixes apply to the accumulated prefix, not a direct receiver child. Reserve
@@ -135,10 +141,11 @@ Do not expose implementation modules to create documentation namespaces.
   Call/index suffixes retain their original group and full expression arguments,
   including empty lists and one trailing comma. Do not validate receiver support
   or index arity, or conflate multiple indices with one tuple/collection index.
-- Check `MAX_EXPRESSION_NESTING` before entering grouping, tuple/collection-value,
-  call-argument, or index interiors. Restore its budget for following elements and
-  suffixes; flat chains themselves consume no depth. Keep the type budget separate;
-  retain rejected groups atomically under `Error` without interior lookahead.
+- Check `MAX_EXPRESSION_NESTING` before entering grouping,
+  tuple/collection/record-value, call-argument, or index interiors. Restore its
+  budget for following elements and suffixes; flat chains themselves consume no
+  depth. Keep the type budget separate; retain rejected groups atomically under
+  `Error` without interior lookahead.
 - Share `def` and `let` header syntax, but emit distinct `Definition` and
   `LetBinding` nodes. Keep the colon outside `TypeAnnotation` and use the same
   expression rule as the standalone entry. Missing `=` may retain a supported
