@@ -885,6 +885,97 @@ mod tests {
     }
 
     #[test]
+    fn record_initializers_share_standalone_recovery_and_keep_type_nodes_distinct() {
+        for keyword in ["def", "let"] {
+            for body in [
+                "{x: 1, nested: {y: f({z: 2})[i]},}.nested",
+                "{bad: good: 2}",
+                "{bad: f. good: 2}.good",
+                "{: f(), good: 2}",
+            ] {
+                for equals in [" =", ""] {
+                    let header = format!("{keyword} x: {{value: [A], ..}}{equals}");
+                    let source = format!("{header} {body} //tail\n");
+                    let cst = checked(&source, keyword);
+                    let id = declaration(&cst, keyword);
+                    let annotation = child(&cst, id, CstKind::TypeAnnotation).unwrap();
+                    let ty = child(&cst, annotation, CstKind::Type).unwrap();
+                    child(&cst, ty, CstKind::Record).unwrap();
+                    let initializer = child(&cst, id, CstKind::Expression).unwrap();
+                    assert_eq!(
+                        cst.source().slice(initializer),
+                        Some(format!(" {body}").as_str())
+                    );
+                    let standalone = crate::parse_expression(lex(format!(" {body}")));
+                    let expression =
+                        child(&standalone, standalone.root(), CstKind::Expression).unwrap();
+                    assert_eq!(
+                        cst.tree(initializer).unwrap().to_string(),
+                        standalone.tree(expression).unwrap().to_string()
+                    );
+                    let mut expected = Vec::new();
+                    if equals.is_empty() {
+                        expected.push(Expected::Token(&Token::Equals));
+                    }
+                    expected.extend(expectations(&standalone));
+                    // A missing `=` and an initial record error highlight different
+                    // tokens, so neither suppresses the other's expectation.
+                    assert_eq!(expectations(&cst), expected, "{source:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn record_initializers_restore_budgets_after_full_depth_annotations() {
+        let limit = crate::MAX_EXPRESSION_NESTING;
+        for keyword in ["def", "let"] {
+            for depth in [limit - 1, limit] {
+                let source = format!(
+                    "{keyword} x: {}T{} = {{deep: {}x{}, next: {{value: y}}}}.next[]",
+                    "Box<".repeat(MAX_TYPE_NESTING),
+                    ">".repeat(MAX_TYPE_NESTING),
+                    "{child:".repeat(depth),
+                    "}".repeat(depth)
+                );
+                let cst = checked(&source, keyword);
+                assert_eq!(cst.diagnostics().len(), usize::from(depth == limit));
+                if depth == limit {
+                    assert_eq!(
+                        cst.diagnostics()[0].kind,
+                        DiagnosticKind::ExpressionNestingLimitExceeded { limit }
+                    );
+                }
+                let initializer =
+                    child(&cst, declaration(&cst, keyword), CstKind::Expression).unwrap();
+                let chain = child(&cst, initializer, CstKind::PostfixExpression).unwrap();
+                let record = child(&cst, chain, CstKind::RecordExpression).unwrap();
+                let group = cst.node(record).unwrap().children()[0];
+                let next = cst
+                    .node(group)
+                    .unwrap()
+                    .children()
+                    .iter()
+                    .filter_map(|id| cst.node(*id))
+                    .filter(|node| node.kind() == CstKind::RecordField)
+                    .nth(1)
+                    .unwrap();
+                let value = next
+                    .children()
+                    .iter()
+                    .find(|id| {
+                        cst.node(**id)
+                            .is_some_and(|node| node.kind() == CstKind::Expression)
+                    })
+                    .unwrap();
+                child(&cst, *value, CstKind::RecordExpression).unwrap();
+                child(&cst, chain, CstKind::ProjectionSuffix).unwrap();
+                child(&cst, chain, CstKind::IndexSuffix).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn all_utf8_declaration_truncations_preserve_the_source() {
         for keyword in ["def", "let"] {
             for suffix in [

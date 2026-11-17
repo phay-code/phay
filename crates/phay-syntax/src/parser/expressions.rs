@@ -22,7 +22,20 @@ pub(super) fn parse_expression(
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
-    if !starts_expression(cursor) {
+    parse_expression_until(cursor, events, recovery, |_| false)
+}
+
+/// Recognizes an expression without consuming a caller-owned boundary.
+/// The boundary applies to this scope's primary/suffix starts and projection
+/// names, including during recovery. Nested groups use their own expression rules.
+/// Initial failure leaves the cursor, events, and recovery unchanged.
+pub(super) fn parse_expression_until(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+    boundary: impl Fn(&Cursor<'_>) -> bool,
+) -> Result<(), ParseError> {
+    if boundary(cursor) || !starts_expression(cursor) {
         return Err(cursor.error(Expected::Item("expression")));
     }
     parse_node(GrammarKind::Expression, cursor, events, |cursor, events| {
@@ -31,7 +44,7 @@ pub(super) fn parse_expression(
         events.push(Event::Placeholder);
         parse_primary(cursor, events, recovery)?;
         let mut postfix = false;
-        while starts_suffix(cursor) {
+        while !boundary(cursor) && starts_suffix(cursor) {
             if !postfix {
                 events[marker] = Event::Start {
                     kind: GrammarKind::PostfixExpression,
@@ -40,7 +53,7 @@ pub(super) fn parse_expression(
                 postfix = true;
             }
             if cursor.at(&Token::Dot) {
-                parse_projection(cursor, events, recovery)?;
+                parse_projection(cursor, events, recovery, &boundary)?;
             } else {
                 let kind = if at_parentheses(cursor) {
                     GrammarKind::CallSuffix
@@ -107,12 +120,13 @@ fn starts_suffix(cursor: &Cursor<'_>) -> bool {
 }
 
 /// A dot commits to projection. Missing names recover at identifiers or later
-/// suffixes, leaving list separators and scope boundaries for their owners.
+/// suffixes, leaving list separators and caller-owned boundaries for their owners.
 /// Names remain plain tokens rather than independently evaluated expressions.
 fn parse_projection(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
+    boundary: &impl Fn(&Cursor<'_>) -> bool,
 ) -> Result<(), ParseError> {
     parse_node(
         GrammarKind::ProjectionSuffix,
@@ -120,13 +134,14 @@ fn parse_projection(
         events,
         |cursor, events| {
             cursor.expect(&Token::Dot)?;
-            if !matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
+            if boundary(cursor) || !matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
                 recovery.report_once(cursor.error(Expected::Item("identifier")));
                 skip_to(
                     cursor,
                     events,
                     |cursor| {
-                        matches!(cursor.peek_token(), Some(Token::Identifier(_)))
+                        boundary(cursor)
+                            || matches!(cursor.peek_token(), Some(Token::Identifier(_)))
                             || starts_suffix(cursor)
                             || matches!(
                                 cursor.peek_token(),
@@ -136,7 +151,7 @@ fn parse_projection(
                     |_| false,
                 );
             }
-            if matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
+            if !boundary(cursor) && matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
                 cursor.bump();
             }
             Ok(())

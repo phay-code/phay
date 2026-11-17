@@ -547,6 +547,13 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// Extra significant input after the expression produces an end-of-input error,
 /// not a second expression or declaration. Newlines are trivia, not separators.
 ///
+/// Record-field recovery may omit a name, colon, or value without synthesizing
+/// tokens. A bare `:` retains a nameless field. A visible `name:` in the same
+/// brace scope starts a later field rather than supplying a missing value or
+/// projection name: `{bad: good: 2}` and `{bad: f. good: 2}` retain both fields.
+/// Nested groups use their own recovery rules; names inside skipped angle text
+/// are not treated as later fields.
+///
 /// [`Cst::diagnostics`] also retains lexical and grouping errors. Malformed
 /// strings keep their literal-expression shape and lexical diagnostics without
 /// repeating spelling checks or synthesizing missing quotes.
@@ -1290,6 +1297,34 @@ mod tests {
                         rest.next();
                     }
                     assert!(rest.next().is_none());
+                }
+                if node.kind() == CstKind::RecordField {
+                    let mut name = false;
+                    let mut colon = false;
+                    let mut value = false;
+                    for child in node.children() {
+                        match cst.node(*child).map(|node| node.kind()) {
+                            Some(CstKind::Expression) => {
+                                assert!(!value);
+                                value = true;
+                            }
+                            Some(CstKind::Error) => assert!(!value),
+                            None => match cst.token(*child).unwrap() {
+                                Token::Trivia(_) => {}
+                                Token::Identifier(_) => {
+                                    assert!(!name && !colon && !value);
+                                    name = true;
+                                }
+                                Token::Colon => {
+                                    assert!(!colon && !value);
+                                    colon = true;
+                                }
+                                token => panic!("unexpected record-field token: {token:?}"),
+                            },
+                            kind => panic!("unexpected record-field child: {kind:?}"),
+                        }
+                    }
+                    assert!(name || colon);
                 }
                 if node.kind() == CstKind::Expression {
                     let forms: Vec<_> = node

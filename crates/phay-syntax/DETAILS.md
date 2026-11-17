@@ -317,6 +317,15 @@ value. Keeping names as tokens distinguishes field labels from evaluated
 identifier expressions. Duplicate names remain unchecked. Record-type openness
 markers do not apply to values.
 
+Field recognition commits on a real name or colon, so recovery can retain
+incomplete and nameless fields without synthetic tokens. Two significant direct
+children, an identifier and `:`, identify a later field rather than a missing
+value. Record values pass that boundary to expression recognition, including
+projection-name recovery, so an incomplete `f.` cannot consume the next field's
+label. The boundary applies only within the current brace scope; nested grouping,
+call, and index interiors use their own rules. Skipped angle text remains atomic
+for synchronization, rather than exposing its internal names as fields.
+
 Postfix recognition loops after one primary. The first suffix activates a
 provisional `PostfixExpression` event reserved before that primary; otherwise no
 chain node is allocated. Its children are the primary, `ProjectionSuffix`,

@@ -100,8 +100,10 @@ pub enum CstKind {
     RecordExpression,
     /// An identifier field name, real `:`, and full `Expression` value in a record.
     /// The name is a token, not an `IdentifierExpression`; leading trivia is
-    /// included. Recovery may omit the colon or value. Distinct from the type
-    /// property [`Self::RecordProperty`]. No binding or value checks occur here.
+    /// included. Recovery may omit the name, colon, or value and retain skipped
+    /// source under `Error`; a real name or colon always remains. Distinct from
+    /// the type property [`Self::RecordProperty`]. No binding or value checks
+    /// occur here.
     RecordField,
     /// A flat, source-ordered primary followed by projection/call/index suffixes
     /// and intervening trivia. Each suffix operates on the accumulated value to

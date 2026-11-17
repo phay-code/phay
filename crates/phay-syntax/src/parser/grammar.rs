@@ -32,7 +32,8 @@ pub(super) enum GrammarKind {
     CollectionExpression,
     /// A record value around its original brace group.
     RecordExpression,
-    /// An identifier field name, colon, and full expression value.
+    /// An identifier field name, colon, and full expression value, possibly
+    /// incomplete after recovery.
     RecordField,
     /// A flat primary followed by source-ordered postfix operations.
     PostfixExpression,

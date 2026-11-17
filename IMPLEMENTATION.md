@@ -21,9 +21,6 @@ parser remain.
 Keep recovery local as more grammatical contexts become available; the standalone
 type, type-definition, annotation, expression, and value-declaration entry points
 reject additional significant input rather than parsing another construct.
-Record-value recovery uses identifier field starts and generic comma-list
-synchronization. Add record-aware resumption at `name:` and bare colons so missing
-names or values do not discard later fields.
 Annotation recovery still uses type-local synchronization after a type starts.
 For example, `def x: A | = value` can absorb the initializer marker while
 recovering the missing union operand. Investigate context-aware synchronization
