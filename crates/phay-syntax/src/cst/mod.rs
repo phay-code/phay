@@ -4,10 +4,12 @@
 //! grammar nodes.
 //! Tokens are its leaves, including whitespace, comments, and invalid input.
 //! Build one with [`crate::group`] for delimiters, [`crate::parse_type`] for a type,
-//! [`crate::parse_type_definition`] for a declaration, or
+//! [`crate::parse_type_definition`] for a type declaration, or
 //! [`crate::parse_type_annotation`] for an optionally parameterized annotation.
 //! [`crate::parse_expression`] stores an opaque expression stub without validating
 //! expression grammar.
+//! [`crate::parse_definition`] and [`crate::parse_let_binding`] recognize value
+//! declaration headers with opaque initializers.
 //! Use [`Cst::node`] and
 //! [`CstNode::children`] to inspect its structure. [`Cst::source`] provides
 //! original text and source locations for token and node IDs.
@@ -16,7 +18,7 @@
 //! calls. [`Cst::tree`] provides an indented view for inspecting its structure.
 //! Unbalanced input still produces a tree and diagnostics; missing closers
 //! add no synthetic tokens. Delimiter groups alone do not identify grammar
-//! constructs; type parsing adds explicit grammar nodes and recovery error nodes.
+//! constructs; parsing adds explicit grammar nodes and recovery error nodes.
 
 use std::fmt;
 
@@ -40,6 +42,8 @@ pub use tree::RenderedTree;
 /// annotations, parameter lists, and skipped error regions.
 /// [`crate::parse_expression`] adds only an opaque expression wrapper; expression
 /// grammar is not represented.
+/// [`crate::parse_definition`] and [`crate::parse_let_binding`] identify value
+/// declaration headers and retain opaque initializers.
 /// Kinds do not guarantee valid grammar: recovery can leave required items or
 /// punctuation missing. Inspect children and diagnostics rather than assuming
 /// every grammar node has a complete, valid shape.
@@ -49,6 +53,14 @@ pub enum CstKind {
     Root,
     /// A delimiter group, possibly missing its closing token.
     Group(Delimiter),
+    /// A `def` keyword, identifier name, optional `TypeAnnotation` after `:`,
+    /// `=`, and an opaque `Expression` initializer consuming the whole remainder.
+    /// Recovery may omit required fields; binding and recursion are not checked.
+    Definition,
+    /// A `let` binding with the same structure as `Definition` but its own keyword.
+    /// Polymorphic annotations and recursive-looking initializers are retained
+    /// without semantic checks; the initializer is opaque, not grammar-validated.
+    LetBinding,
     /// An opaque expression stub containing original tokens and fixed groups,
     /// including leading/trailing trivia. Requires significant input, but does
     /// not validate expression grammar or separate declarations. Its presence
@@ -192,8 +204,9 @@ impl CstNode {
 /// text remain accessible through [`Self::source`].
 ///
 /// Construct with [`crate::group`], [`crate::parse_type`],
-/// [`crate::parse_type_definition`], [`crate::parse_type_annotation`], or
-/// [`crate::parse_expression`] and walk tokens with [`Self::leaves`].
+/// [`crate::parse_type_definition`], [`crate::parse_type_annotation`],
+/// [`crate::parse_expression`], [`crate::parse_definition`], or
+/// [`crate::parse_let_binding`]. Walk tokens with [`Self::leaves`].
 /// Grouping, traversal, and destruction do not recurse through
 /// nesting; type recognition uses bounded recursive descent. Debug output
 /// summarizes the root ID and counts without dumping source text or expanding

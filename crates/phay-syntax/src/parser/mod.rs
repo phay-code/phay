@@ -11,8 +11,9 @@
 //! their real opener and closer are outside that cursor's input range.
 //!
 //! The public entry points group lexical input and invoke the recovering `types`,
-//! `definitions`, or `annotations` rules. Definitions and annotations share
-//! identifier-only lists in `parameters`. Events and recovery support live in `grammar`;
+//! type `definitions`, `annotations`, or value `declarations` rules. Type
+//! definitions and annotations share identifier-only lists in `parameters`.
+//! Events and recovery support live in `grammar`;
 //! `build` appends grammar nodes only after immutable recognition cursors drop.
 //! `expressions` wraps the remaining scope as opaque input, checking only for
 //! significant content without entering groups or validating expression grammar.
@@ -24,6 +25,7 @@ use crate::token::Token;
 
 mod annotations;
 mod build;
+mod declarations;
 mod definitions;
 mod expressions;
 mod functions;
@@ -234,6 +236,87 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
         lexed,
         expressions::parse_expression,
         expressions::starts_expression,
+    )
+}
+
+/// Parses one `let` binding with an opaque initializer into a lossless CST.
+///
+/// Syntax is `"let" Identifier [ ":" TypeAnnotation ] "=" Expression`. A
+/// [`CstKind::LetBinding`] retains its keyword, name, optional annotation, real
+/// punctuation, and initializer. Annotations accept full types and optional
+/// identifier-only type parameters, using [`parse_type_annotation`]'s grammar
+/// and nesting limit. Polymorphic `let` annotations are retained, not rejected.
+///
+/// The initializer is the opaque [`parse_expression`] stub: it requires
+/// significant input and consumes the whole remainder, including trailing trivia
+/// and apparent later declarations. It does not validate expression grammar.
+/// This is not a program parser.
+///
+/// Missing syntax produces diagnostics without synthetic tokens or empty nodes.
+/// Recovery can omit a name, annotation, or initializer. A missing `=` is
+/// diagnosed while retaining a nonempty remainder as the initializer. All
+/// original tokens, groups, IDs, spans, and lexical/grouping errors are preserved.
+///
+/// Type definitions in annotations keep their ordinary greedy body rule. To end
+/// such an annotation before the initializer's `=`, group the definition itself:
+/// `let x: (type Alias = A) = value`, not `let x: type Alias = value`.
+///
+/// Binding, lexical visibility, recursion, and polymorphism restrictions belong
+/// to later stages. [`parse_definition`] uses identical syntax except for `def`
+/// and its distinct CST kind.
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, lex, parse_let_binding};
+///
+/// let cst = parse_let_binding(lex("let value: Box<A> = make(a) //tail\n"));
+/// assert!(cst.diagnostics().is_empty());
+/// let binding = cst.node(cst.root()).unwrap().children()[0];
+/// assert_eq!(cst.node(binding).unwrap().kind(), CstKind::LetBinding);
+/// assert!(parse_let_binding(lex("let x = value")).diagnostics().is_empty());
+/// assert!(parse_let_binding(lex("let f: <T> (T) -> T = identity")).diagnostics().is_empty());
+/// assert!(!parse_let_binding(lex("let x = /*missing*/")).diagnostics().is_empty());
+/// ```
+pub fn parse_let_binding(lexed: crate::Lexed) -> Cst {
+    parse_complete(
+        lexed,
+        |cursor, events, recovery| {
+            declarations::parse_declaration(cursor, events, recovery, &Token::Let)
+        },
+        |cursor| cursor.at(&Token::Let),
+    )
+}
+
+/// Parses one `def` declaration with an opaque initializer into a lossless CST.
+///
+/// Syntax is `"def" Identifier [ ":" TypeAnnotation ] "=" Expression`.
+/// Returns a [`CstKind::Definition`] rather than a [`CstKind::LetBinding`];
+/// annotation grammar, recovery, losslessness, and opaque initializer behavior
+/// are otherwise identical to [`parse_let_binding`]. The initializer consumes
+/// the whole remainder, not just one expression or declaration.
+///
+/// Static resolution, binding, recursion, and mutual recursion are not checked.
+/// To keep a type definition's body inside an annotation, group the definition:
+/// `def x: (type Alias = A) = value`.
+/// This entry point recognizes `def`, not `type`; use [`parse_type_definition`]
+/// for type declarations.
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, lex, parse_definition};
+///
+/// let cst = parse_definition(lex("def map: <A, B> (List<A>, (A) -> B) -> List<B> = implementation"));
+/// assert!(cst.diagnostics().is_empty());
+/// let definition = cst.node(cst.root()).unwrap().children()[0];
+/// assert_eq!(cst.node(definition).unwrap().kind(), CstKind::Definition);
+/// assert!(parse_definition(lex("def answer = 42")).diagnostics().is_empty());
+/// assert!(!parse_definition(lex("def answer =")).diagnostics().is_empty());
+/// ```
+pub fn parse_definition(lexed: crate::Lexed) -> Cst {
+    parse_complete(
+        lexed,
+        |cursor, events, recovery| {
+            declarations::parse_declaration(cursor, events, recovery, &Token::Def)
+        },
+        |cursor| cursor.at(&Token::Def),
     )
 }
 
@@ -647,6 +730,62 @@ mod tests {
                     }
                     assert!(parameters <= 1 && types <= 1);
                     assert!(parameters + types > 0);
+                }
+                if matches!(node.kind(), CstKind::Definition | CstKind::LetBinding) {
+                    let mut annotation = false;
+                    let mut expression = false;
+                    let mut tokens = Vec::new();
+                    for child in node.children() {
+                        match cst.node(*child).map(|node| node.kind()) {
+                            Some(CstKind::TypeAnnotation) => {
+                                assert!(!annotation && !expression);
+                                annotation = true;
+                            }
+                            Some(CstKind::Expression) => {
+                                assert!(!expression);
+                                expression = true;
+                            }
+                            Some(CstKind::Error) => assert!(!expression),
+                            None => {
+                                assert!(!expression);
+                                if !matches!(cst.token(*child), Some(Token::Trivia(_))) {
+                                    tokens.push(cst.token(*child).unwrap());
+                                }
+                            }
+                            other => panic!("unexpected declaration child: {other:?}"),
+                        }
+                    }
+                    assert_eq!(
+                        tokens[0],
+                        if node.kind() == CstKind::Definition {
+                            &Token::Def
+                        } else {
+                            &Token::Let
+                        }
+                    );
+                    let mut rest = tokens[1..].iter().copied().peekable();
+                    if matches!(rest.peek(), Some(Token::Identifier(_))) {
+                        rest.next();
+                    }
+                    if rest.peek() == Some(&&Token::Colon) {
+                        rest.next();
+                    }
+                    if rest.peek() == Some(&&Token::Equals) {
+                        rest.next();
+                    }
+                    assert!(rest.next().is_none());
+                }
+                if node.kind() == CstKind::Expression {
+                    assert!(
+                        node.children()
+                            .iter()
+                            .any(|id| !matches!(cst.token(*id), Some(Token::Trivia(_))))
+                    );
+                    for child in node.children() {
+                        if let Some(node) = cst.node(*child) {
+                            assert!(matches!(node.kind(), CstKind::Group(_)));
+                        }
+                    }
                 }
                 if matches!(
                     node.kind(),

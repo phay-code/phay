@@ -1,6 +1,6 @@
 # Syntax front-end design
 
-`phay-syntax` separates token recognition, delimiter grouping, and type parsing
+`phay-syntax` separates token recognition, delimiter grouping, and grammar parsing
 while preserving the original source. This guide explains the representations
 and algorithm choices. Start with the [README](README.md) for usage and supported
 syntax; Rustdoc defines API contracts. The
@@ -33,6 +33,8 @@ literal types for strings and numbers. These parsers add
 grammar nodes and recover locally. Other type forms, expression grammar, and whole
 programs are not implemented. `parse_expression` stores nonempty significant input
 under an opaque wrapper without validating expression grammar or separating declarations.
+`parse_definition` and `parse_let_binding` recognize value declaration headers,
+using full type annotations and opaque initializers.
 
 Tokenization, grouping, and grammar parsing are hand-written and specific to
 phay, rather than provided by a configurable parsing library.
@@ -57,8 +59,7 @@ a table entry, not a change to scanning control flow. The operator table is
 longest-first so the scanner takes the first match without sorting at runtime.
 Keyword lookup follows scanning of a complete identifier and is case-sensitive.
 The keywords are `def`, `let`, and `type`; longer names such as `define` and
-`let_value` remain identifiers. Only `type` has declaration grammar; `def` and
-`let` are currently lexical keywords without parser rules.
+`let_value` remain identifiers. All three have standalone declaration entry points.
 
 `->` is one `Arrow` token, not a negative sign followed by `>`. Negative numeric
 spellings remain unchanged: `-1->-2` is an integer, an arrow, and an integer.
@@ -181,8 +182,8 @@ Dropping a tree therefore does not recurse through its nesting. Tree debug outpu
 shows the root ID and counts; node debug output shows kind and child IDs without
 expanding descendants or spans.
 
-`CstKind` distinguishes the root, delimiter groups, type grammar/error nodes, and
-an opaque expression wrapper.
+`CstKind` distinguishes the root, delimiter groups, type and value declaration
+grammar nodes, error regions, and an opaque expression wrapper.
 The root covers all source text, including trivia and empty input. A group's
 opening delimiter is its first child. A present closing delimiter is its last
 child and is also referenced by completion metadata, not duplicated as a second
@@ -307,10 +308,48 @@ Otherwise the stub adds no grammar diagnostics, even for invalid tokens,
 incomplete groups, or declaration-looking text. Lexical and grouping errors
 remain intact.
 
-The opaque rule provides initializer storage for planned declaration parsers
+The opaque rule provides initializer storage for value declaration parsers
 without committing to expression grammar. The stub consumes the whole remaining
 scope rather than guessing where another declaration begins. An `Expression`
 node therefore records retained input, not validated expression syntax.
+
+## Value declaration headers
+
+`parse_definition` recognizes `def` declarations, while `parse_let_binding`
+recognizes `let` bindings:
+
+```text
+Definition = "def" Identifier [ ":" TypeAnnotation ] "=" Expression
+LetBinding = "let" Identifier [ ":" TypeAnnotation ] "=" Expression
+```
+
+Both use `parser/declarations.rs`; only the leading keyword and resulting CST
+kind differ. A declaration retains its keyword, identifier name, optional
+`TypeAnnotation`, real colon and equals tokens, and opaque `Expression`, with
+trivia in source order. The annotation excludes the colon. The initializer
+includes trailing trivia and everything that follows, including text resembling
+another declaration. There is no program-level separation.
+
+The header adds no recursive type depth. Its annotation delegates to the
+existing full-type rule, including type definitions with greedy bodies.
+Thus `def x: type Alias = value` consumes `= value` as the annotation definition's
+body and leaves no initializer. Group the definition itself:
+`def x: (type Alias) = value` or `def x: (type Alias = A) = value`.
+An ungrouped body also works when a separate initializer marker follows:
+`def x: type Alias = A = value`. These rules apply to `let` as well.
+
+A leading keyword commits recognition, even with no remaining header. Name
+recovery synchronizes at an identifier, `:`, or `=`, preserving the two markers
+even inside skipped unbalanced angle text. A missing annotation resumes at an
+annotation start or `=`. Once an annotation starts, its existing type recovery
+rules apply. Missing `=` is diagnosed while leaving the remainder for the opaque
+initializer rather than discarding a possible expression. Repeated expectations
+at one boundary are suppressed; missing fields create no empty nodes.
+
+Keeping these headers syntactically identical separates recognition from binding
+policy. Static resolution, lexical visibility, recursion, and polymorphism
+restrictions belong to later compiler stages. In particular, parsing accepts
+type parameters on `let` annotations without implementing let-polymorphism.
 
 ## Type, definition, and annotation grammar
 
@@ -574,8 +613,9 @@ preserve non-identifier type starts, including tuple/function groups, records,
 literals, and `type`, so a missing `>` need not discard the following type.
 Identifiers remain ambiguous with additional parameter names and stay list-local.
 A leading `<` commits to an annotation; missing types produce diagnostics, not
-empty nodes. Annotation type recovery leaves `=`, commas, and angle closers for
-enclosing syntax. Ordinary type-definition parsing still consumes a visible `=`
+empty nodes. Recovery before the annotation's type starts leaves `=`, commas, and
+angle closers for enclosing syntax. Once a type starts, ordinary type-local
+recovery applies. Type-definition parsing still consumes a visible `=`
 as its body marker; grouping the definition itself, as in `<T> (type Alias)`,
 leaves a subsequent `=` outside the annotation.
 

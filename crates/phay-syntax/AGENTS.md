@@ -1,7 +1,7 @@
 # phay-syntax
 
-The phay language's tokenizer, delimiter grouper, type/definition/annotation parsers,
-and opaque expression stub. Grouping and parsing build lossless concrete syntax
+The phay language's tokenizer, delimiter grouper, type/annotation/declaration
+parsers, and opaque expression stub. Grouping and parsing build lossless concrete syntax
 trees (CSTs), including malformed input. Expression grammar, other type forms,
 and whole programs are not implemented.
 
@@ -9,8 +9,9 @@ and whole programs are not implemented.
 
 The token, source, diagnostic, and CST modules are public. `Cst` and `group` are
 re-exported at the crate root, alongside `lex`, `Lexed`, `parse_type`,
-`parse_type_definition`, `parse_type_annotation`, `parse_expression`, and
-`MAX_TYPE_NESTING` from the private lexer and parser modules.
+`parse_type_definition`, `parse_type_annotation`, `parse_definition`,
+`parse_let_binding`, `parse_expression`, and `MAX_TYPE_NESTING` from the private
+lexer and parser modules.
 
 | Module | Responsibility |
 | --- | --- |
@@ -26,7 +27,8 @@ re-exported at the crate root, alongside `lex`, `Lexed`, `parse_type`,
 | `src/parser/types.rs` | Union/intersection/reference/tuple/literal rules, permissive definition operands, and local recovery. |
 | `src/parser/functions.rs` | Tuple-prefixed function types, full return types, and local recovery. |
 | `src/parser/records.rs` | Record atoms, identifier properties with full type values, open markers, and local recovery. |
-| `src/parser/definitions.rs` | Definition headers, optional bodies, and declaration recovery. |
+| `src/parser/definitions.rs` | Type-definition headers, optional bodies, and declaration recovery. |
+| `src/parser/declarations.rs` | Shared `def`/`let` headers, optional annotations, opaque initializers, and header recovery. |
 | `src/parser/annotations.rs` | Optional parameter prefixes followed by full types, with annotation-local recovery. |
 | `src/parser/parameters.rs` | Shared possibly empty identifier-only parameter lists and caller-selected recovery boundaries. |
 | `src/parser/expressions.rs` | Opaque remainder-of-scope expression storage with a significant-input check, not expression grammar. |
@@ -79,7 +81,7 @@ re-exported at the crate root, alongside `lex`, `Lexed`, `parse_type`,
 - Parse every recognized parenthesis type group as a tuple, including singletons.
   Keep one original group child under each `Tuple` node, with full type elements
   inside the group. Empty tuples and trailing commas after elements are valid. Do not normalize
-  singleton tuples away in the lossless CST. The standalone definition entry
+  singleton tuples away in the lossless CST. The standalone type-definition entry
   accepts only singleton wrappers around one definition, not multi-element tuples.
 - Parse `Tuple "->" Type` as a function type only in type-atom positions.
   Retain the parameter `Tuple` under `FunctionType`; reference and definition-header
@@ -107,8 +109,14 @@ re-exported at the crate root, alongside `lex`, `Lexed`, `parse_type`,
   remaining raw children, including trailing trivia, without entering groups,
   interpreting grammar, or separating declarations. Empty/trivia-only input
   emits no node; preserve all lexical/grouping diagnostics in either case.
+- Share `def` and `let` header syntax, but emit distinct `Definition` and
+  `LetBinding` nodes. Keep the colon outside `TypeAnnotation` and the initializer
+  opaque. Missing `=` may retain the remainder as an initializer with a diagnostic.
+  Do not add these declarations to type atoms or enforce binding/recursion rules.
+  Preserve ordinary greedy type-definition bodies in annotations; grouping the
+  definition itself must leave a later `=` for the initializer.
 - Allow one trailing comma in every list, including singleton wrappers in the
-  standalone definition entry. Do not allow comma-only empty lists, repeated
+  standalone type-definition entry. Do not allow comma-only empty lists, repeated
   commas, or missing operands. A comma before a closer adds no element node.
 - Allow one optional tuple after an entire reference path and one after a
   definition's optional parameters, before its optional `=` body. Retain the tuple

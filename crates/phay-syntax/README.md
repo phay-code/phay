@@ -1,6 +1,6 @@
 # phay-syntax
 
-Lossless tokenization, delimiter grouping, and type parsing for phay.
+Lossless tokenization, delimiter grouping, and type/declaration parsing for phay.
 Use `lex` to obtain tokens, source locations, and lexical errors, then `group` to
 organize parentheses, brackets, and braces into a concrete syntax tree (CST).
 Tokens are the tree's leaves; groups contain those leaves and any nested groups.
@@ -10,7 +10,8 @@ whitespace, comments, and malformed input. Errors are reported separately,
 without discarding tokens. Use `parse_type`, `parse_type_definition`, or
 `parse_type_annotation` instead of `group` to recognize one complete type,
 type declaration, or annotation. Grouping alone does not validate grammar; these
-parsers do not handle complete programs.
+parsers do not handle complete programs. `parse_definition` and
+`parse_let_binding` recognize `def` and `let` headers with opaque initializers.
 `parse_expression` retains input under an opaque expression node, checking only
 that something other than trivia is present. It does not validate expression grammar.
 
@@ -49,7 +50,6 @@ The fixed vocabulary is:
 - Symbols: `::`, `:`, `..`, `->`, `/`, `!`, `&`, `|`, `,`, `(`, `)`, `{`, `}`,
   `[`, `]`, `=`, `<`, `>`.
 
-`def` and `let` are recognized by the lexer but have no parser rules yet.
 `->` is one atomic `Arrow` token.
 
 `::` is one token, preferred over `:` when the colons are adjacent. `..` is also
@@ -332,7 +332,8 @@ The same body rule applies inside intersections: `A & type B = C | D` means
 `A & (type B = (C | D))`, not `(A & (type B = C)) | D`.
 Enum variant scoping and rejection of declarations in inappropriate contexts
 belong to later compiler stages; this parser preserves their syntax for those
-checks. Function-expression grammar and value-declaration parsing are not implemented.
+checks. Function-expression grammar is not implemented. Value declarations use
+separate entry points and are not type atoms.
 
 ## Type annotations
 
@@ -417,6 +418,51 @@ These are the definition's generic type parameters (the intended "forall"
 parameters). The syntax parser does not bind references to them, reject
 duplicates, or perform other semantic checks. An explicit empty list is preserved
 rather than normalized to absence.
+
+## Value declarations
+
+`parse_definition(lexed)` and `parse_let_binding(lexed)` recognize identical
+headers except for their keywords:
+
+```text
+Definition = "def" Identifier [ ":" TypeAnnotation ] "=" Expression
+LetBinding = "let" Identifier [ ":" TypeAnnotation ] "=" Expression
+```
+
+They produce distinct `Definition` and `LetBinding` nodes. The keyword, name,
+optional `TypeAnnotation`, real punctuation, and `Expression` are direct children,
+with trivia retained in source order. Initializers use the opaque expression
+stub described below: they require significant input, but consume the entire
+remainder without validating expression grammar or separating later declarations.
+
+```rust
+use phay_syntax::{cst::CstKind, lex, parse_definition, parse_let_binding};
+
+let cst = parse_definition(lex("def map: <A, B> (List<A>, (A) -> B) -> List<B> = implementation"));
+assert!(cst.diagnostics().is_empty());
+let definition = cst.node(cst.root()).unwrap().children()[0];
+assert_eq!(cst.node(definition).unwrap().kind(), CstKind::Definition);
+assert!(parse_let_binding(lex("let value = make(x)")).diagnostics().is_empty());
+// Polymorphism restrictions belong to semantic analysis, not syntax parsing.
+assert!(parse_let_binding(lex("let f: <T> (T) -> T = identity")).diagnostics().is_empty());
+assert!(!parse_definition(lex("def value = /*missing*/")).diagnostics().is_empty());
+assert!(parse_definition(lex("def x: (type Alias = A) = value")).diagnostics().is_empty());
+assert!(!parse_definition(lex("def x: type Alias = value")).diagnostics().is_empty());
+```
+
+Annotations use full types. A type definition still consumes its own optional
+`= Type` body, so `def x: type Alias = value` has an annotation but lacks the
+declaration's `=` and initializer. Group the definition itself to make the
+boundary explicit: `def x: (type Alias) = value`, or
+`def x: (type Alias = A) = value`. The same rule applies to `let`.
+
+Missing names, annotations, punctuation, and initializers produce diagnostics,
+not synthetic tokens or empty nodes. Name recovery preserves `:` and `=`.
+If `=` is missing, a nonempty remainder is retained as the initializer.
+Tokens, original groups, spans, and lexical/grouping diagnostics remain available.
+Neither parser performs binding, static resolution, lexical-visibility checks,
+recursion checks, or polymorphism checks. Use `parse_type_definition`, not
+`parse_definition`, for `type` declarations.
 
 ## Opaque expressions
 
