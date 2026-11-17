@@ -14,8 +14,8 @@ general-purpose use.
 The workspace contains [phay-typing](crates/phay-typing/README.md), the generic
 type-system library, and [phay-syntax](crates/phay-syntax/README.md), the language's
 lossless syntax front end with tokenization, delimiter grouping, type and
-annotation parsing, and value-declaration headers with opaque initializers.
-Expression grammar and whole-program parsing are not implemented. See the
+annotation parsing, scalar-literal expressions, and value declarations.
+Other expression forms and whole-program parsing are not implemented. See the
 [implementation notes](IMPLEMENTATION.md) for planned work and open investigations.
 
 ## License

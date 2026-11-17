@@ -15,8 +15,8 @@
 //! definitions and annotations share identifier-only lists in `parameters`.
 //! Events and recovery support live in `grammar`;
 //! `build` appends grammar nodes only after immutable recognition cursors drop.
-//! `expressions` wraps the remaining scope as opaque input, checking only for
-//! significant content without entering groups or validating expression grammar.
+//! `expressions` recognizes string and numeric literal values without entering
+//! groups, decoding values, or using the recursive type budget.
 
 use crate::cst::{Cst, CstKind};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, ExpectedSyntax as Expected};
@@ -423,21 +423,29 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
     )
 }
 
-/// Retains the whole input as one opaque expression without validating its grammar.
+/// Parses one scalar-literal expression into a lossless CST.
 ///
-/// Groups lexical output and, if any non-trivia token or group is present, wraps
-/// all source children in a [`CstKind::Expression`] node, including leading and
-/// trailing trivia. Original tokens, group IDs, spans, and lexical/grouping
-/// diagnostics are preserved. Invalid tokens and incomplete groups still count
-/// as significant input; an empty group such as `()` also suffices.
+/// Consumes lexical output and groups fixed delimiters before recognizing:
 ///
-/// This is a storage stub, not an expression grammar parser. It does not
-/// interpret names, operators, calls, literals, or types, or stop at newlines or
-/// apparent declarations. Group interiors remain unchanged, without expression
-/// or type recognition. The stub does not use the [`MAX_TYPE_NESTING`] budget.
+/// ```text
+/// Expression = StringLiteral | NumericLiteral
+/// ```
 ///
-/// [`parse_definition`] and [`parse_let_binding`] use the same opaque rule for
-/// the remainder after their headers, rather than for the whole source.
+/// Strings, integers, decimals, and rationals use the spellings documented by
+/// [`crate::lex`], including adjacent leading `-` signs on numbers. References,
+/// operators, calls, parenthesized expressions, and other compound expressions
+/// are not supported. In particular, `1/2` is a rational literal, but `1 / 2`
+/// requires division syntax, which is not implemented.
+///
+/// [`CstKind::Expression`] wraps a [`CstKind::StringLiteralExpression`] or
+/// [`CstKind::NumericLiteralExpression`] containing the original token and consumed
+/// leading trivia. Trailing trivia stays under the root. Token variants, IDs,
+/// spans, and spelling remain unchanged; strings are not decoded and numbers
+/// are not converted, reduced, range-checked, or checked for zero denominators.
+/// Literal recognition does not use the [`MAX_TYPE_NESTING`] budget.
+///
+/// [`parse_definition`] and [`parse_let_binding`] use the same expression grammar
+/// for initializers. These entry points parse individual constructs, not programs.
 ///
 /// # Errors
 ///
@@ -446,24 +454,34 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// diagnostics remain available, including errors in trivia such as an
 /// unterminated block comment.
 ///
-/// Otherwise the stub adds no grammar diagnostics. Read lexical and grouping
-/// errors through [`Cst::diagnostics`]; an empty diagnostic list does not
-/// establish expression validity.
+/// Unsupported input produces an `expected expression` diagnostic. Recovery
+/// retains skipped source under [`CstKind::Error`] and can resume at a later
+/// literal; fixed groups stay intact, without parsing their interiors.
+/// Extra significant input after the expression produces an end-of-input error,
+/// not a second expression or declaration. Newlines are trivia, not separators.
+///
+/// [`Cst::diagnostics`] also retains lexical and grouping errors. Malformed
+/// strings keep their literal-expression shape and lexical diagnostics without
+/// repeating spelling checks or synthesizing missing quotes.
 ///
 /// # Examples
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_expression};
 ///
-/// let source = " /*lead*/ f(x, [y]) //tail\n";
+/// let source = " /*lead*/ -001/000 //tail\n";
 /// let cst = parse_expression(lex(source));
 /// assert!(cst.diagnostics().is_empty());
 /// let expression = cst.node(cst.root()).unwrap().children()[0];
 /// assert_eq!(cst.node(expression).unwrap().kind(), CstKind::Expression);
-/// assert_eq!(cst.source().slice(expression), Some(source));
-/// // Neither this punctuation nor multiple declarations are grammar-checked.
-/// assert!(parse_expression(lex("| = ->")).diagnostics().is_empty());
-/// assert!(parse_expression(lex("def a = x\nlet b = y")).diagnostics().is_empty());
+/// assert_eq!(cst.source().slice(expression), Some(" /*lead*/ -001/000"));
+/// let literal = cst.node(expression).unwrap().children()[0];
+/// assert_eq!(cst.node(literal).unwrap().kind(), CstKind::NumericLiteralExpression);
+/// for literal in [r#""hello""#, "42", "-1.5", "1/2"] {
+///     assert!(parse_expression(lex(literal)).diagnostics().is_empty());
+/// }
+/// assert!(!parse_expression(lex("1 / 2")).diagnostics().is_empty());
+/// assert!(!parse_expression(lex("42 43")).diagnostics().is_empty());
 /// ```
 ///
 /// Trivia is retained even when no expression node can be produced:
@@ -488,7 +506,7 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
     )
 }
 
-/// Parses one `let` binding with an opaque initializer into a lossless CST.
+/// Parses one `let` binding with an expression initializer into a lossless CST.
 ///
 /// Consumes lexical output and groups fixed delimiters before recognizing:
 ///
@@ -509,23 +527,23 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// annotation. Headers add no recursive type depth; annotations use the shared
 /// [`MAX_TYPE_NESTING`] budget.
 ///
-/// The initializer uses the opaque [`parse_expression`] rule: it requires
-/// significant input but consumes the whole remainder after the header,
-/// including leading/trailing trivia and apparent later declarations. It does
-/// not stop at newlines or validate expression grammar. This is not a program
-/// parser, and an empty diagnostic list does not establish initializer validity.
+/// The initializer uses [`parse_expression`]'s supported grammar, currently
+/// scalar literals only. It includes consumed leading trivia, but leaves trailing
+/// trivia outside the binding. Extra significant input is an error, including
+/// apparent later declarations. Newlines do not separate declarations; this is
+/// not a program parser.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_let_binding};
 ///
-/// let cst = parse_let_binding(lex("let value: Box<A> = make(a) //tail\nlet next = other"));
+/// let cst = parse_let_binding(lex("let value: Int = 42 //tail\n"));
 /// assert!(cst.diagnostics().is_empty());
 /// let binding = cst.node(cst.root()).unwrap().children()[0];
 /// assert_eq!(cst.node(binding).unwrap().kind(), CstKind::LetBinding);
 /// let initializer = cst.node(binding).unwrap().children().iter().find(|id|
 ///     cst.node(**id).is_some_and(|node| node.kind() == CstKind::Expression)).unwrap();
-/// // The apparent next binding is part of this initializer, not a second declaration.
-/// assert_eq!(cst.source().slice(*initializer), Some(" make(a) //tail\nlet next = other"));
+/// assert_eq!(cst.source().slice(*initializer), Some(" 42"));
+/// assert!(!parse_let_binding(lex("let x = 42\nlet y = 43")).diagnostics().is_empty());
 /// ```
 ///
 /// # Type-definition annotations
@@ -534,10 +552,10 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// annotations. In `let x: type Alias = value`, the annotation consumes
 /// `type Alias = value`, leaving no declaration `=` or initializer.
 /// Group the definition itself to make the boundary explicit:
-/// `let x: (type Alias) = value` or `let x: (type Alias = A) = value`.
+/// `let x: (type Alias) = 42` or `let x: (type Alias = A) = 42`.
 /// Grouping only the definition's body does not end the definition.
 /// An ungrouped definition can also precede a separate initializer marker:
-/// `let x: type Alias = A = value`. The same rules apply to `def`.
+/// `let x: type Alias = A = 42`. The same rules apply to `def`.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_let_binding};
@@ -552,8 +570,8 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// assert!(!children.iter().any(|id|
 ///     cst.node(*id).is_some_and(|node| node.kind() == CstKind::Expression)));
 ///
-/// assert!(parse_let_binding(lex("let x: (type Alias) = value")).diagnostics().is_empty());
-/// assert!(parse_let_binding(lex("let x: (type Alias = A) = value")).diagnostics().is_empty());
+/// assert!(parse_let_binding(lex("let x: (type Alias) = 42")).diagnostics().is_empty());
+/// assert!(parse_let_binding(lex("let x: (type Alias = A) = 42")).diagnostics().is_empty());
 /// ```
 ///
 /// # Errors and recovery
@@ -571,13 +589,14 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// Do not assume every malformed annotation leaves an initializer.
 ///
 /// A missing `=` is diagnosed without discarding a possible initializer. A
-/// remainder with significant input is still retained as an expression; an empty
-/// or trivia-only remainder produces no expression node.
+/// supported initializer can still be recognized. Unsupported input is skipped
+/// under [`CstKind::Error`], resuming at a later expression start if possible;
+/// an empty or trivia-only remainder produces no expression node.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_let_binding, token::Token};
 ///
-/// let cst = parse_let_binding(lex("let x value //tail\n"));
+/// let cst = parse_let_binding(lex("let x 42 //tail\n"));
 /// assert_eq!(cst.diagnostics().len(), 1);
 /// assert_eq!(cst.diagnostics()[0].to_string(), "expected `=`");
 /// let binding = cst.node(cst.root()).unwrap().children()[0];
@@ -585,21 +604,21 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// assert!(!children.iter().any(|id| cst.token(*id) == Some(&Token::Equals)));
 /// let initializer = children.iter().find(|id|
 ///     cst.node(**id).is_some_and(|node| node.kind() == CstKind::Expression)).unwrap();
-/// assert_eq!(cst.source().slice(*initializer), Some(" value //tail\n"));
+/// assert_eq!(cst.source().slice(*initializer), Some(" 42"));
 /// assert!(!parse_let_binding(lex("let x = /*missing*/")).diagnostics().is_empty());
 /// ```
 ///
 /// # Semantic limits
 ///
 /// Binding, name resolution, lexical visibility, recursion, and polymorphism
-/// restrictions belong to later stages. In particular, polymorphic `let`
-/// annotations and recursive-looking initializers are retained, not rejected:
+/// restrictions belong to later stages. Polymorphic `let` annotations remain
+/// accepted, and the initializer's type is not checked against its annotation:
 ///
 /// ```
 /// use phay_syntax::{lex, parse_let_binding};
 ///
-/// assert!(parse_let_binding(lex("let f: <T> (T) -> T = identity")).diagnostics().is_empty());
-/// assert!(parse_let_binding(lex("let x = x")).diagnostics().is_empty());
+/// assert!(parse_let_binding(lex("let f: <T> (T) -> T = 0")).diagnostics().is_empty());
+/// assert!(parse_let_binding(lex(r#"let x: Int = "hello""#)).diagnostics().is_empty());
 /// ```
 pub fn parse_let_binding(lexed: crate::Lexed) -> Cst {
     parse_complete(
@@ -611,18 +630,18 @@ pub fn parse_let_binding(lexed: crate::Lexed) -> Cst {
     )
 }
 
-/// Parses one `def` declaration with an opaque initializer into a lossless CST.
+/// Parses one `def` declaration with an expression initializer into a lossless CST.
 ///
 /// Syntax is `"def" Identifier [ ":" TypeAnnotation ] "=" Expression`.
 /// Returns a [`CstKind::Definition`] rather than a [`CstKind::LetBinding`];
-/// annotation grammar, recovery, losslessness, and opaque initializer behavior
-/// are otherwise identical to [`parse_let_binding`]. The initializer consumes
-/// the whole remainder, not just one expression or declaration. These entry
-/// points do not parse programs or validate initializer grammar.
+/// annotation grammar, recovery, losslessness, and initializer behavior are
+/// otherwise identical to [`parse_let_binding`]. Initializers use
+/// [`parse_expression`]'s supported grammar. These entry points do not parse
+/// programs.
 ///
 /// Static resolution, binding, recursion, and mutual recursion are not checked.
 /// For type definitions inside annotations, see [`parse_let_binding`]'s grouping
-/// rules: `def x: (type Alias = A) = value` leaves the final `=` for the initializer.
+/// rules: `def x: (type Alias = A) = 42` leaves the final `=` for the initializer.
 /// This entry point recognizes `def`, not `type`; use [`parse_type_definition`]
 /// for type declarations.
 ///
@@ -631,7 +650,7 @@ pub fn parse_let_binding(lexed: crate::Lexed) -> Cst {
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_definition};
 ///
-/// let cst = parse_definition(lex("def map: <A, B> (List<A>, (A) -> B) -> List<B> = implementation"));
+/// let cst = parse_definition(lex(r#"def greeting: String = "hello""#));
 /// assert!(cst.diagnostics().is_empty());
 /// let definition = cst.node(cst.root()).unwrap().children()[0];
 /// assert_eq!(cst.node(definition).unwrap().kind(), CstKind::Definition);
@@ -1105,20 +1124,18 @@ mod tests {
                     assert!(rest.next().is_none());
                 }
                 if node.kind() == CstKind::Expression {
-                    assert!(
-                        node.children()
-                            .iter()
-                            .any(|id| !matches!(cst.token(*id), Some(Token::Trivia(_))))
-                    );
-                    for child in node.children() {
-                        if let Some(node) = cst.node(*child) {
-                            assert!(matches!(node.kind(), CstKind::Group(_)));
-                        }
-                    }
+                    assert_eq!(node.children().len(), 1);
+                    assert!(matches!(
+                        cst.node(node.children()[0]).unwrap().kind(),
+                        CstKind::StringLiteralExpression | CstKind::NumericLiteralExpression
+                    ));
                 }
                 if matches!(
                     node.kind(),
-                    CstKind::StringLiteralType | CstKind::NumericLiteralType
+                    CstKind::StringLiteralType
+                        | CstKind::NumericLiteralType
+                        | CstKind::StringLiteralExpression
+                        | CstKind::NumericLiteralExpression
                 ) {
                     let significant: Vec<_> = node
                         .children()
@@ -1128,8 +1145,13 @@ mod tests {
                     assert_eq!(significant.len(), 1);
                     assert!(matches!(
                         (node.kind(), cst.token(*significant[0])),
-                        (CstKind::StringLiteralType, Some(Token::StringLiteral(_)))
-                            | (CstKind::NumericLiteralType, Some(Token::NumericLiteral(_)))
+                        (
+                            CstKind::StringLiteralType | CstKind::StringLiteralExpression,
+                            Some(Token::StringLiteral(_))
+                        ) | (
+                            CstKind::NumericLiteralType | CstKind::NumericLiteralExpression,
+                            Some(Token::NumericLiteral(_))
+                        )
                     ));
                 }
                 if matches!(

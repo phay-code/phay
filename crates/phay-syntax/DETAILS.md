@@ -30,11 +30,11 @@ both libraries. `parse_type`, `parse_type_definition`, and `parse_type_annotatio
 group lexical output and recognize one type, definition, or optionally parameterized
 annotation. Types include unions, intersections, tuples, collections, records,
 functions, and literal types for strings and numbers. These parsers add
-grammar nodes and recover locally. Other type forms, expression grammar, and whole
-programs are not implemented. `parse_expression` stores nonempty significant input
-under an opaque wrapper without validating expression grammar or separating declarations.
+grammar nodes and recover locally. `parse_expression` recognizes string and numeric
+literal values. Other type and expression forms and whole programs are not
+implemented.
 `parse_definition` and `parse_let_binding` recognize value declaration headers,
-using full type annotations and opaque initializers.
+using full type annotations and the same expression grammar for initializers.
 
 Tokenization, grouping, and grammar parsing are hand-written and specific to
 phay, rather than provided by a configurable parsing library.
@@ -183,7 +183,7 @@ shows the root ID and counts; node debug output shows kind and child IDs without
 expanding descendants or spans.
 
 `CstKind` distinguishes the root, delimiter groups, type and value declaration
-grammar nodes, error regions, and an opaque expression wrapper.
+grammar nodes, error regions, and expression and literal-value nodes.
 The root covers all source text, including trivia and empty input. A group's
 opening delimiter is its first child. A present closing delimiter is its last
 child and is also referenced by completion metadata, not duplicated as a second
@@ -292,27 +292,36 @@ The helpers return errors without rollback, recovery, or changes to the CST's
 lexical/grouping diagnostics. The grammar rules supply reporting and recovery
 policies around these strict helpers.
 
-## Opaque expressions
+## Expressions
 
-`parse_expression(lexed)` uses the same grouping and event-construction pipeline,
-but its rule in `parser/expressions.rs` only requires a non-trivia token or fixed
-group. It wraps every remaining child of the current scope in `Expression`,
-including leading and trailing trivia. Groups retain their IDs, child edges,
-spans, and completion metadata. The rule neither enters their interiors nor
-uses the recursive type budget. For the standalone entry point, the scope is the
-whole source. Brackets in expressions and initializers remain fixed groups, not
-collection-type nodes.
+`parse_expression(lexed)` uses the same grouping and event-construction pipeline
+as type parsing. Its rule in `parser/expressions.rs` recognizes one scalar literal:
 
-Empty or trivia-only input fails without consumption or events; the entry point
-reports `expected expression` at EOF without allocating a placeholder node.
-Otherwise the stub adds no grammar diagnostics, even for invalid tokens,
-incomplete groups, or declaration-looking text. Lexical and grouping errors
-remain intact.
+```text
+Expression = StringLiteral | NumericLiteral
+```
 
-The opaque rule provides initializer storage for value declaration parsers
-without committing to expression grammar. The stub consumes the whole remaining
-scope rather than guessing where another declaration begins. An `Expression`
-node therefore records retained input, not validated expression syntax.
+An `Expression` wraps a `StringLiteralExpression` or `NumericLiteralExpression`,
+distinct from singleton-type nodes using the same tokens. The literal node keeps
+one original token and any consumed leading trivia; trailing trivia remains with
+the enclosing scope. Numeric tokens already distinguish integers, decimals, and
+rationals, so expression nodes do not duplicate that classification. Recognition
+does not decode strings, convert numbers, reduce rationals, or validate values.
+Malformed string tokens keep their expression shape and lexical diagnostics.
+
+The rule consumes a prefix, leaving punctuation and later input to its caller.
+It fails without consumption or events unless a string or numeric token starts
+the expression. Empty or trivia-only input therefore produces no placeholder
+node. Shared scope recovery reports `expected expression`, retains skipped text
+under `Error`, and can resume at a later literal. Additional significant input
+after that expression produces an end-of-input error, not another expression
+or declaration. Newlines remain trivia; no program-level separation occurs.
+
+Literal recognition neither enters fixed groups nor uses the recursive type
+budget. Unsupported groups remain intact under error nodes, preserving their
+IDs, child edges, spans, and completion metadata. Brackets in expression input
+are not collection types. The same expression rule supplies value initializers;
+there is no fallback accepting arbitrary input as an expression.
 
 ## Value declaration headers
 
@@ -326,26 +335,28 @@ LetBinding = "let" Identifier [ ":" TypeAnnotation ] "=" Expression
 
 Both use `parser/declarations.rs`; only the leading keyword and resulting CST
 kind differ. A declaration retains its keyword, identifier name, optional
-`TypeAnnotation`, real colon and equals tokens, and opaque `Expression`, with
-trivia in source order. The annotation excludes the colon. The initializer
-includes trailing trivia and everything that follows, including text resembling
-another declaration. There is no program-level separation.
+`TypeAnnotation`, real colon and equals tokens, and an `Expression`, with trivia
+in source order. The annotation excludes the colon. The initializer includes
+consumed leading trivia but ends with its recognized expression. Trailing trivia
+stays outside the declaration, and additional significant input is rejected by
+the standalone entry point. There is no program-level separation.
 
 The header adds no recursive type depth. Its annotation delegates to the
 existing full-type rule, including type definitions with greedy bodies.
 Thus `def x: type Alias = value` consumes `= value` as the annotation definition's
 body and leaves no initializer. Group the definition itself:
-`def x: (type Alias) = value` or `def x: (type Alias = A) = value`.
+`def x: (type Alias) = 42` or `def x: (type Alias = A) = 42`.
 An ungrouped body also works when a separate initializer marker follows:
-`def x: type Alias = A = value`. These rules apply to `let` as well.
+`def x: type Alias = A = 42`. These rules apply to `let` as well.
 
 A leading keyword commits recognition, even with no remaining header. Name
 recovery synchronizes at an identifier, `:`, or `=`, preserving the two markers
 even inside skipped unbalanced angle text. A missing annotation resumes at an
 annotation start or `=`. Once an annotation starts, its existing type recovery
-rules apply. Missing `=` is diagnosed while leaving the remainder for the opaque
-initializer rather than discarding a possible expression. Repeated expectations
-at one boundary are suppressed; missing fields create no empty nodes.
+rules apply. Missing `=` is diagnosed without discarding a possible expression.
+Initializer recovery retains skipped input under `Error` and resumes at an
+expression start. Repeated expectations at one boundary are suppressed; missing
+fields create no empty nodes.
 
 Keeping these headers syntactically identical separates recognition from binding
 policy. Static resolution, lexical visibility, recursion, and polymorphism

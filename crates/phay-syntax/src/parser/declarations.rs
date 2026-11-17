@@ -1,7 +1,7 @@
-//! Shared `def`/`let` headers followed by opaque initializer input.
+//! Shared `def`/`let` headers followed by one expression initializer.
 //!
 //! Only the keyword and resulting CST kind differ. Type annotations use their
-//! existing full-type rule; expressions retain the whole remaining scope.
+//! existing full-type rule; initializers use the supported expression grammar.
 //! Binding, visibility, recursion, and polymorphism checks do not occur here.
 
 use super::grammar::{Event, GrammarKind, Recovery, parse_node, skip_to};
@@ -13,7 +13,8 @@ use crate::token::Token;
 /// no events; a recognized keyword commits even if the entire header is missing.
 /// Name recovery preserves `:` and `=` even inside skipped unbalanced angle text.
 /// Missing `=` is diagnosed without discarding a possible initializer; the
-/// expression stub then owns all remaining significant input and its trivia.
+/// initializer uses expression recognition, recovering at the next expression
+/// start if needed. Extra significant input remains for the enclosing scope.
 /// Missing fields never create synthetic tokens or empty placeholder nodes.
 pub(super) fn parse_declaration(
     cursor: &mut Cursor<'_>,
@@ -65,6 +66,10 @@ pub(super) fn parse_declaration(
         }
         if let Err(error) = expressions::parse_expression(cursor, events, recovery) {
             recovery.report_once(error);
+            skip_to(cursor, events, expressions::starts_expression, |_| false);
+            if expressions::starts_expression(cursor) {
+                expressions::parse_expression(cursor, events, recovery)?;
+            }
         }
         Ok(())
     })
@@ -151,7 +156,7 @@ mod tests {
                 ": (type Alias)",
                 ": (type Alias = A)",
             ] {
-                let source = format!("{keyword} name{annotation} = implementation");
+                let source = format!("{keyword} name{annotation} = 42");
                 let cst = checked(&source, keyword);
                 assert!(
                     cst.diagnostics().is_empty(),
@@ -164,7 +169,7 @@ mod tests {
                     !annotation.is_empty()
                 );
                 let expression = child(&cst, id, CstKind::Expression).unwrap();
-                assert_eq!(cst.source().slice(expression), Some(" implementation"));
+                assert_eq!(cst.source().slice(expression), Some(" 42"));
             }
         }
     }
@@ -173,22 +178,19 @@ mod tests {
     fn declaration_and_child_spans_retain_real_header_punctuation_and_trivia() {
         for keyword in ["def", "let"] {
             let source = format!(
-                " /*lead*/ {keyword} /*name*/ x /*colon*/ : /*type*/ <T,> (T) -> T /*equals*/ = /*body*/ f(x, [y]) //tail\n"
+                " /*lead*/ {keyword} /*name*/ x /*colon*/ : /*type*/ <T,> (T) -> T /*equals*/ = /*body*/ -1/2 //tail\n"
             );
             let cst = checked(&source, keyword);
             assert!(cst.diagnostics().is_empty());
             let id = declaration(&cst, keyword);
-            assert_eq!(cst.source().slice(id), Some(source.as_str()));
+            assert_eq!(cst.source().slice(id), source.strip_suffix(" //tail\n"));
             let annotation = child(&cst, id, CstKind::TypeAnnotation).unwrap();
             assert_eq!(
                 cst.source().slice(annotation),
                 Some(" /*type*/ <T,> (T) -> T")
             );
             let expression = child(&cst, id, CstKind::Expression).unwrap();
-            assert_eq!(
-                cst.source().slice(expression),
-                Some(" /*body*/ f(x, [y]) //tail\n")
-            );
+            assert_eq!(cst.source().slice(expression), Some(" /*body*/ -1/2"));
             let punctuation: Vec<_> = cst
                 .node(id)
                 .unwrap()
@@ -220,15 +222,7 @@ mod tests {
                         "LetBinding"
                     })
             );
-            // The initializer's groups are original opaque groups, not type nodes.
-            let grouped = group(lex(&source));
-            for id in cst.node(expression).unwrap().children() {
-                if let Some(node) = cst.node(*id) {
-                    let original = grouped.node(*id).unwrap();
-                    assert_eq!(node.kind(), original.kind());
-                    assert_eq!(node.children(), original.children());
-                }
-            }
+            child(&cst, expression, CstKind::NumericLiteralExpression).unwrap();
         }
     }
 
@@ -242,19 +236,19 @@ mod tests {
                 (" x = /*missing*/", Expected::Item("expression")),
                 (" x = //missing\n", Expected::Item("expression")),
                 (" x = /*unterminated", Expected::Item("expression")),
-                (" = value", Expected::Item("identifier")),
-                (" : A = value", Expected::Item("identifier")),
-                (" x : = value", Expected::Item("type annotation")),
-                (" x : <T> = value", Expected::Item("type")),
+                (" = 42", Expected::Item("identifier")),
+                (" : A = 42", Expected::Item("identifier")),
+                (" x : = 42", Expected::Item("type annotation")),
+                (" x : <T> = 42", Expected::Item("type")),
                 (
-                    " x : <T (T) -> T = value",
+                    " x : <T (T) -> T = 42",
                     Expected::Token(&Token::GreaterThan),
                 ),
-                (" x value", Expected::Token(&Token::Equals)),
-                (" x : A value", Expected::Token(&Token::Equals)),
-                (" x : @ = value", Expected::Item("type annotation")),
-                (" <Bad : A = value", Expected::Item("identifier")),
-                (" [bad] x = value", Expected::Item("identifier")),
+                (" x 42", Expected::Token(&Token::Equals)),
+                (" x : A 42", Expected::Token(&Token::Equals)),
+                (" x : @ = 42", Expected::Item("type annotation")),
+                (" <Bad : A = 42", Expected::Item("identifier")),
+                (" [bad] x = 42", Expected::Item("identifier")),
             ] {
                 let source = format!("{keyword}{suffix}");
                 let cst = checked(&source, keyword);
@@ -272,26 +266,27 @@ mod tests {
     fn header_recovery_retains_annotations_and_possible_initializers_without_synthesis() {
         for keyword in ["def", "let"] {
             for suffix in [
-                " = value",
-                " : A = value",
-                " <Bad : A = value",
-                " [bad] x: A = value",
-                " x : @ = value",
-                " x : <T> = value",
-                " x : <T (T) -> T = value",
+                " = 42",
+                " : A = 42",
+                " <Bad : A = 42",
+                " [bad] x: A = 42",
+                " x : @ = 42",
+                " x : <T> = 42",
+                " x : <T (T) -> T = 42",
+                " x = unsupported 42",
             ] {
                 let source = format!("{keyword}{suffix}");
                 let cst = checked(&source, keyword);
                 let id = declaration(&cst, keyword);
                 let expression = child(&cst, id, CstKind::Expression).unwrap();
-                assert_eq!(cst.source().slice(expression), Some(" value"), "{source:?}");
+                assert_eq!(cst.source().slice(expression), Some(" 42"), "{source:?}");
             }
-            let cst = checked(&format!("{keyword} x value //tail\n"), keyword);
+            let cst = checked(&format!("{keyword} x 42 //tail\n"), keyword);
             let id = declaration(&cst, keyword);
             assert_eq!(
                 cst.source()
                     .slice(child(&cst, id, CstKind::Expression).unwrap()),
-                Some(" value //tail\n")
+                Some(" 42")
             );
             assert!(
                 !cst.node(id)
@@ -300,7 +295,7 @@ mod tests {
                     .iter()
                     .any(|id| cst.token(*id) == Some(&Token::Equals))
             );
-            let cst = checked(&format!("{keyword} : = value"), keyword);
+            let cst = checked(&format!("{keyword} : = 42"), keyword);
             let id = declaration(&cst, keyword);
             assert!(child(&cst, id, CstKind::TypeAnnotation).is_none());
             assert_eq!(
@@ -322,7 +317,7 @@ mod tests {
                 "<T> (type Alias = Box<T>)",
                 "type Alias = A",
             ] {
-                let source = format!("{keyword} x: {annotation} = value");
+                let source = format!("{keyword} x: {annotation} = 42");
                 let cst = checked(&source, keyword);
                 assert!(cst.diagnostics().is_empty(), "{source:?}");
                 let id = declaration(&cst, keyword);
@@ -334,7 +329,7 @@ mod tests {
                 assert_eq!(
                     cst.source()
                         .slice(child(&cst, id, CstKind::Expression).unwrap()),
-                    Some(" value")
+                    Some(" 42")
                 );
             }
             let cst = checked(&format!("{keyword} x: type Alias = value"), keyword);
@@ -347,14 +342,14 @@ mod tests {
     }
 
     #[test]
-    fn collection_annotations_end_at_their_bracket_and_initializers_remain_opaque() {
+    fn collection_annotations_end_at_their_bracket_before_literal_initializers() {
         for keyword in ["def", "let"] {
             for (annotation, errors) in [
                 ("[type Alias = A | B, C]", 0),
                 ("<T> [type Alias = T, [T]]", 0),
                 ("<T [T]", 1),
             ] {
-                let source = format!("{keyword} x: {annotation} = [value] //tail\n");
+                let source = format!("{keyword} x: {annotation} = 42 //tail\n");
                 let cst = checked(&source, keyword);
                 assert_eq!(cst.diagnostics().len(), errors, "{source:?}");
                 if errors != 0 {
@@ -369,21 +364,15 @@ mod tests {
                 let ty = child(&cst, annotation_id, CstKind::Type).unwrap();
                 child(&cst, ty, CstKind::Collection).unwrap();
                 let initializer = child(&cst, declaration, CstKind::Expression).unwrap();
-                assert_eq!(cst.source().slice(initializer), Some(" [value] //tail\n"));
-                let brackets = child(
-                    &cst,
-                    initializer,
-                    CstKind::Group(crate::token::Delimiter::Bracket),
-                )
-                .unwrap();
-                assert_eq!(cst.source().slice(brackets), Some("[value]"));
+                assert_eq!(cst.source().slice(initializer), Some(" 42"));
+                child(&cst, initializer, CstKind::NumericLiteralExpression).unwrap();
                 assert!(child(&cst, initializer, CstKind::Collection).is_none());
             }
         }
     }
 
     #[test]
-    fn initializers_are_opaque_and_do_not_separate_or_semantically_validate_declarations() {
+    fn initializers_reject_unsupported_expression_grammar_and_extra_declarations() {
         for keyword in ["def", "let"] {
             for suffix in [
                 " x = x",
@@ -394,15 +383,21 @@ mod tests {
                 " f = (f) -> f",
             ] {
                 let cst = checked(&format!("{keyword}{suffix}"), keyword);
-                assert!(cst.diagnostics().is_empty());
+                assert!(!expectations(&cst).is_empty());
                 let id = declaration(&cst, keyword);
-                child(&cst, id, CstKind::Expression).unwrap();
+                assert!(child(&cst, id, CstKind::Expression).is_none());
             }
-            for suffix in [" x = @", " x = ([)]", " x = \"bad\\q\"", " x = ( /*missing"] {
+            for suffix in [" x = @", " x = ([)]", " x = ( /*missing"] {
                 let cst = checked(&format!("{keyword}{suffix}"), keyword);
                 assert!(!cst.diagnostics().is_empty());
-                assert!(expectations(&cst).is_empty());
+                assert_eq!(expectations(&cst), [Expected::Item("expression")]);
             }
+            let cst = checked(&format!("{keyword} x = \"bad\\q\""), keyword);
+            assert!(!cst.diagnostics().is_empty());
+            assert!(expectations(&cst).is_empty());
+            child(&cst, declaration(&cst, keyword), CstKind::Expression).unwrap();
+            let cst = checked(&format!("{keyword} x = 42\nlet next = 43"), keyword);
+            assert_eq!(expectations(&cst), [Expected::EndOfInput]);
         }
     }
 
@@ -432,7 +427,7 @@ mod tests {
                 })]
             );
             assert!(child(&cst, cst.root(), kind(keyword)).is_none());
-            let source = format!("unexpected {keyword} x = value");
+            let source = format!("unexpected {keyword} x = 42");
             let cst = checked(&source, keyword);
             assert_eq!(expectations(&cst).len(), 1);
             declaration(&cst, keyword);
@@ -446,7 +441,7 @@ mod tests {
     fn recognition_is_immutable_and_initial_failure_has_no_effects() {
         for keyword in [&Token::Def, &Token::Let] {
             let spelling = if keyword == &Token::Def { "def" } else { "let" };
-            let source = format!("{spelling} x: <T> (T) -> T = f(x) //tail\n");
+            let source = format!("{spelling} x: <T> (T) -> T = 42 //tail\n");
             let cst = group(lex(&source));
             let before = cst.tree(cst.root()).unwrap().to_string();
             let spans = cst.source().span_count();
@@ -454,7 +449,8 @@ mod tests {
             let mut events = Vec::new();
             let mut recovery = Recovery::default();
             parse_declaration(&mut cursor, &mut events, &mut recovery, keyword).unwrap();
-            assert!(cursor.remaining().is_empty());
+            assert!(cursor.peek().is_none());
+            assert!(!cursor.remaining().is_empty());
             assert!(recovery.diagnostics.is_empty());
             assert_eq!(recovery.depth, 0);
             assert_eq!(cst.source().span_count(), spans);
@@ -481,7 +477,7 @@ mod tests {
         for keyword in ["def", "let"] {
             for depth in [MAX_TYPE_NESTING, MAX_TYPE_NESTING + 1] {
                 let source = format!(
-                    "{keyword} x: <T> {}A{} = value",
+                    "{keyword} x: <T> {}A{} = 42",
                     "Box<".repeat(depth),
                     ">".repeat(depth)
                 );
@@ -529,7 +525,7 @@ mod tests {
 
     proptest! {
         #[test]
-        fn generated_valid_declarations_preserve_annotations_and_opaque_initializers(
+        fn generated_valid_declarations_preserve_annotations_and_literal_initializers(
             keyword in prop::sample::select(vec!["def", "let"]),
             name in prop::sample::select(vec!["x", "_name", "forall"]),
             annotation in prop::option::of(prop::sample::select(vec![
@@ -537,7 +533,7 @@ mod tests {
                 "{value: -1/0, ..}", "(type Alias = A)",
                 "[]", "[A, [B, C],]", "<T> [T]", "[type Alias = A | B]",
             ])),
-            expression in prop::sample::select(vec!["value", "[value]", "f(x, [y])", "| = ->", "def a = x\nlet b = y", "\"é\""]),
+            expression in prop::sample::select(vec!["42", "-001.0200", "-1/0", "\"é\""]),
         ) {
             let prefix = annotation.map(|annotation| format!(" /*colon*/ : /*type*/ {annotation}")).unwrap_or_default();
             let source = format!(" /*lead*/ {keyword} {name}{prefix} /*equals*/ = /*body*/ {expression} //tail\n");
@@ -546,7 +542,7 @@ mod tests {
             let id = declaration(&cst, keyword);
             prop_assert_eq!(child(&cst, id, CstKind::TypeAnnotation).is_some(), annotation.is_some());
             let initializer = child(&cst, id, CstKind::Expression).unwrap();
-            let expected = format!(" /*body*/ {expression} //tail\n");
+            let expected = format!(" /*body*/ {expression}");
             prop_assert_eq!(cst.source().slice(initializer), Some(expected.as_str()));
         }
 

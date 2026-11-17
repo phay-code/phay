@@ -29,8 +29,8 @@ pub use tree::RenderedTree;
 /// [`crate::group`] produces only roots and fixed delimiter groups.
 /// Grammar entry points add nodes for recognized constructs, parameter/argument
 /// lists, and skipped error regions. See [`Cst`] for available constructors.
-/// [`crate::parse_expression`] adds only an opaque expression wrapper; expression
-/// grammar is not represented.
+/// [`crate::parse_expression`] identifies scalar-literal value expressions,
+/// distinct from the same tokens used as singleton types.
 /// Kinds do not guarantee valid grammar: recovery can leave required items or
 /// punctuation missing. Inspect children and diagnostics rather than assuming
 /// every grammar node has a complete, valid shape.
@@ -41,18 +41,26 @@ pub enum CstKind {
     /// A delimiter group, possibly missing its closing token.
     Group(Delimiter),
     /// A `def` keyword, identifier name, optional `TypeAnnotation` after `:`,
-    /// `=`, and an opaque `Expression` initializer consuming the whole remainder.
+    /// `=`, and an `Expression` initializer. See [`crate::parse_definition`].
     /// Recovery may omit required fields; binding and recursion are not checked.
     Definition,
     /// A `let` binding with the same structure as `Definition` but its own keyword.
-    /// Polymorphic annotations and recursive-looking initializers are retained
-    /// without semantic checks; the initializer is opaque, not grammar-validated.
+    /// Polymorphic annotations are retained without semantic checks; initializers
+    /// use the supported grammar documented by [`crate::parse_expression`].
     LetBinding,
-    /// An opaque expression stub containing original tokens and fixed groups,
-    /// including leading/trailing trivia. Requires significant input, but does
-    /// not validate expression grammar or separate declarations. Its presence
-    /// does not imply valid syntax; lexical/grouping diagnostics are preserved.
+    /// A value expression wrapping one `StringLiteralExpression` or
+    /// `NumericLiteralExpression` child, including consumed leading trivia.
+    /// Trailing trivia stays with the enclosing scope. Unsupported input is
+    /// retained under `Error`, not represented as an expression.
     Expression,
+    /// One original `StringLiteral` token used as a value, with leading trivia.
+    /// Quotes and escapes are not decoded; malformed strings retain this shape
+    /// and their lexical diagnostics. See [`crate::parse_expression`].
+    StringLiteralExpression,
+    /// One original `NumericLiteral` token used as a value, with leading trivia.
+    /// Its integer, decimal, or rational variant and exact spelling (including
+    /// a leading `-`) remain unchanged, without conversion or value validation.
+    NumericLiteralExpression,
     /// A `type` keyword and identifier name, with optional direct `TypeParameters`,
     /// header `Tuple`, and body `Type` children. Real punctuation and trivia
     /// remain between them. See [`crate::parse_type_definition`] for syntax.

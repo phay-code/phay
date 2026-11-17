@@ -1,9 +1,9 @@
 # phay-syntax
 
 The phay language's tokenizer, delimiter grouper, type/annotation/declaration
-parsers, and opaque expression stub. Grouping and parsing build lossless concrete syntax
-trees (CSTs), including malformed input. Expression grammar, other type forms,
-and whole programs are not implemented.
+parsers, including scalar-literal expressions. Grouping and parsing build lossless
+concrete syntax trees (CSTs), including malformed input. Other expression and type
+forms and whole programs are not implemented.
 
 ## Module map
 
@@ -31,10 +31,10 @@ Do not expose implementation modules to create documentation namespaces.
 | `src/parser/functions.rs` | Tuple-prefixed function types, full return types, and local recovery. |
 | `src/parser/records.rs` | Record atoms, identifier properties with full type values, open markers, and local recovery. |
 | `src/parser/definitions.rs` | Type-definition headers, optional bodies, and declaration recovery. |
-| `src/parser/declarations.rs` | Shared `def`/`let` headers, optional annotations, opaque initializers, and header recovery. |
+| `src/parser/declarations.rs` | Shared `def`/`let` headers, optional annotations, expression initializers, and local recovery. |
 | `src/parser/annotations.rs` | Optional parameter prefixes followed by full types, with annotation-local recovery. |
 | `src/parser/parameters.rs` | Shared possibly empty identifier-only parameter lists and caller-selected recovery boundaries. |
-| `src/parser/expressions.rs` | Opaque remainder-of-scope expression storage with a significant-input check, not expression grammar. |
+| `src/parser/expressions.rs` | String and numeric literal expressions, retaining original tokens without decoding or evaluation. |
 | `src/parser/grammar.rs` | Shared grammar events, recovery state, and iterative synchronization helpers. |
 | `src/parser/build.rs` | Iterative grammar-node construction from balanced events. |
 
@@ -113,13 +113,16 @@ Do not expose implementation modules to create documentation namespaces.
   optional `TypeParameters` and one full `Type`, excluding any declaration colon.
   Share parameter recognition with definitions, but preserve non-identifier type
   starts when an annotation's `>` is missing. Prefixes add no recursive depth.
-- Keep the expression stub opaque. Require significant input, then wrap all
-  remaining raw children, including trailing trivia, without entering groups,
-  interpreting grammar, or separating declarations. Empty/trivia-only input
-  emits no node; preserve all lexical/grouping diagnostics in either case.
+- Parse string and numeric value literals under `Expression` and a distinct
+  `StringLiteralExpression` or `NumericLiteralExpression` child. Keep singleton
+  type nodes separate. Preserve original tokens, leading trivia, and lexical
+  diagnostics without decoding or evaluation. Leave trailing trivia and enclosing
+  punctuation unconsumed; do not enter fixed groups or consume the type budget.
+  Unsupported expression forms must produce diagnostics, not opaque expressions.
 - Share `def` and `let` header syntax, but emit distinct `Definition` and
-  `LetBinding` nodes. Keep the colon outside `TypeAnnotation` and the initializer
-  opaque. Missing `=` may retain the remainder as an initializer with a diagnostic.
+  `LetBinding` nodes. Keep the colon outside `TypeAnnotation` and use the same
+  expression rule as the standalone entry. Missing `=` may retain a supported
+  initializer with a diagnostic; initializer recovery resumes at expression starts.
   Do not add these declarations to type atoms or enforce binding/recursion rules.
   Preserve ordinary greedy type-definition bodies in annotations; grouping the
   definition itself must leave a later `=` for the initializer.
@@ -226,7 +229,7 @@ Use these authoritative homes when consolidating or extending documentation:
 | Supported type forms, precedence, and grouping | `parse_type` in `src/parser/mod.rs`. |
 | Type-definition syntax, shared identifier-only parameter lists, body association, and singleton wrappers | `parse_type_definition` in `src/parser/mod.rs`. |
 | Optional parameter prefixes and annotation boundaries | `parse_type_annotation` in `src/parser/mod.rs`; link to shared type and parameter-list rules. |
-| Expression syntax and validation limits (currently an opaque stub) | `parse_expression` in `src/parser/mod.rs`. |
+| Supported expression syntax, recovery, and validation limits | `parse_expression` in `src/parser/mod.rs`. |
 | `let` syntax and shared value-declaration header/recovery rules | `parse_let_binding` in `src/parser/mod.rs`. |
 | `def` syntax and its distinct result kind | `parse_definition` in `src/parser/mod.rs`; link to shared declaration rules. |
 | Shared recursive type-nesting limit | `MAX_TYPE_NESTING` in `src/parser/mod.rs`. |

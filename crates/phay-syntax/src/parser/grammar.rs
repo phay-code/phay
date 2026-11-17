@@ -16,8 +16,12 @@ pub(super) enum GrammarKind {
     Definition,
     /// One `let` binding, possibly incomplete after recovery.
     LetBinding,
-    /// All remaining children of a scope, requiring significant input but no expression grammar.
+    /// One expression wrapping its recognized form.
     Expression,
+    /// One original string token used as a value expression, with leading trivia.
+    StringLiteralExpression,
+    /// One original numeric token used as a value expression, with leading trivia.
+    NumericLiteralExpression,
     /// One `type` declaration, possibly incomplete after recovery.
     TypeDefinition,
     /// An optional parameter prefix followed by a full type, possibly incomplete.

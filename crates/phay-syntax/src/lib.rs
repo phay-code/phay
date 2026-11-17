@@ -13,9 +13,9 @@
 //!   annotations. Types include references, unions, intersections, tuples,
 //!   collections, records, functions, and types defined by individual string or
 //!   numeric literals.
-//! - **Recognize value headers:** [`parse_definition`] and [`parse_let_binding`]
-//!   recognize `def` and `let` declarations with optional type annotations and
-//!   opaque initializer storage.
+//! - **Parse values:** [`parse_expression`] recognizes string and numeric literals.
+//!   [`parse_definition`] and [`parse_let_binding`] recognize `def` and `let`
+//!   declarations with optional type annotations and literal initializers.
 //! - **Inspect source:** use [`Cst`] for structure, source locations, diagnostics,
 //!   leaf traversal, source reconstruction, and formatted tree views.
 //!
@@ -34,10 +34,10 @@
 //! # Limits
 //!
 //! Parsers handle individual constructs, not complete programs. Expression
-//! handling, including [`parse_expression`] and value initializers, only stores
-//! opaque input; it does not validate expression grammar or separate later
-//! declarations. Name resolution, type checking, and semantic validation are not
-//! provided. This crate is specific to phay syntax and independent of `phay-typing`.
+//! grammar, including value initializers, currently supports only strings,
+//! integers, decimals, and rationals. Other expression forms are not implemented.
+//! Name resolution, type checking, and semantic validation are not provided.
+//! This crate is specific to phay syntax and independent of `phay-typing`.
 //!
 //! Recursive type nesting is bounded by [`MAX_TYPE_NESTING`]. [`diagnostic`]
 //! provides structured errors and short messages, not source excerpts,

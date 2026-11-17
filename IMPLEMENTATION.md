@@ -14,14 +14,12 @@ but no source excerpts, line/column conversion, or terminal/editor rendering.
 Add the remaining type grammar beyond references, unions, intersections,
 definitions, tuples, collections, records, function types, and string and numeric
 singleton types and standalone annotations with optional type parameters.
-Expression parsing only stores opaque input and checks for significant content; implement
-expression grammar and a program-level parser. `def`/`let` parsers recognize
-headers but use the opaque expression stub for initializers.
+Expression parsing recognizes strings and integer, decimal, and rational literals,
+including in `def`/`let` initializers. Implement the remaining expression grammar
+and a program-level parser.
 Keep recovery local as more grammatical contexts become available; the standalone
-type, type-definition, and annotation entry points reject additional significant
-input rather than parsing another construct. The expression stub instead consumes the
-whole remaining input without separating declarations or validating grammar.
-Value declarations likewise retain the entire initializer remainder.
+type, type-definition, annotation, expression, and value-declaration entry points
+reject additional significant input rather than parsing another construct.
 Annotation recovery still uses type-local synchronization after a type starts.
 For example, `def x: A | = value` can absorb the initializer marker while
 recovering the missing union operand. Investigate context-aware synchronization
@@ -39,6 +37,7 @@ and retains polymorphic `let` annotations for later rejection.
 Record property uniqueness, openness-marker placement and multiplicity, and
 property/type binding also belong to semantic analysis.
 String literal decoding and singleton-type interpretation belong to later stages.
+Literal expressions likewise retain spelling without decoding or evaluation.
 Numeric conversion and rational zero-denominator validation also belong to later
 compiler stages.
 Collection syntax preserves element order and duplicates; collection-type
