@@ -3,9 +3,8 @@
 //! [`Token`] distinguishes fixed symbols and keywords from identifiers, literal
 //! spellings, trivia (whitespace and comments), and unrecognized input.
 //!
-//! [`OPERATORS`] and [`KEYWORDS`] expose the spellings of fixed tokens. Names
-//! such as `type_name` are complete identifiers, not keyword prefixes. Whitespace
-//! and comments are retained as [`Token::Trivia`] rather than discarded.
+//! [`OPERATORS`] and [`KEYWORDS`] expose the spellings of fixed tokens.
+//! [`crate::lex`] documents lexical recognition and recovery rules.
 //!
 //! Payloads retain exact source spellings, rather than decoded literal values.
 //! [`NumericLiteral`] distinguishes integer, decimal, and rational spellings inside
@@ -21,6 +20,8 @@
 /// String payloads preserve source text exactly. Constructing a token does not
 /// validate its spelling. Recognizable but malformed literals and comments can
 /// retain their category while separate diagnostics describe their errors.
+/// Obtain tokens with [`crate::lex`]; use [`crate::Lexed`] for their original
+/// source locations and lexical diagnostics.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Token {
     /// `::`.
@@ -84,6 +85,18 @@ pub enum Token {
 /// Each spelling may include one adjacent leading `-`; interpreting that sign
 /// as a negative value belongs to later stages.
 /// Constructing a value does not validate its spelling.
+///
+/// ```
+/// use phay_syntax::{lex, token::{NumericLiteral, Token}};
+///
+/// let lexed = lex("007 -001.0200 -123/456");
+/// assert_eq!(lexed.tokens()[0],
+///     Token::NumericLiteral(NumericLiteral::Integer("007".into())));
+/// assert_eq!(lexed.tokens()[2],
+///     Token::NumericLiteral(NumericLiteral::Decimal("-001.0200".into())));
+/// assert_eq!(lexed.tokens()[4],
+///     Token::NumericLiteral(NumericLiteral::Rational("-123/456".into())));
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NumericLiteral {
     /// ASCII digits on both sides of a dot, including the dot.

@@ -2,8 +2,8 @@
 
 `phay-syntax` separates token recognition, delimiter grouping, and grammar parsing
 while preserving the original source. This guide explains the representations
-and algorithm choices. Start with the [README](README.md) for usage and supported
-syntax; Rustdoc defines API contracts. The
+and algorithm choices. Start with the [README](README.md) for a usage overview;
+public entry-point Rustdoc describes supported syntax and API contracts. The
 [implementation notes](../../IMPLEMENTATION.md) describe unfinished work.
 
 ## Stages and boundaries

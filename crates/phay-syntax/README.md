@@ -6,8 +6,8 @@ organize parentheses, brackets, and braces into a concrete syntax tree (CST).
 Tokens are the tree's leaves; groups contain those leaves and any nested groups.
 
 The representation is lossless: it preserves every source byte, including
-whitespace, comments, and malformed input. Errors are reported separately,
-without discarding tokens. Use `parse_type`, `parse_type_definition`, or
+whitespace and comments (trivia) as well as malformed input. Errors are reported
+separately, without discarding tokens. Use `parse_type`, `parse_type_definition`, or
 `parse_type_annotation` instead of `group` to recognize one complete type,
 type declaration, or annotation. Grouping alone does not validate grammar; these
 parsers do not handle complete programs. `parse_definition` and
@@ -41,60 +41,6 @@ let reconstructed: String = tree.leaves(tree.root()).unwrap()
 assert_eq!(reconstructed, source); // Includes the comment and line ending.
 ```
 
-## Lexical rules
-
-The fixed vocabulary is:
-
-- Keywords: `def`, `let`, `type`. Longer names such as `define`, `let_value`,
-  and `type_name` remain identifiers. Keyword matching is case-sensitive.
-- Symbols: `::`, `:`, `..`, `->`, `/`, `!`, `&`, `|`, `,`, `(`, `)`, `{`, `}`,
-  `[`, `]`, `=`, `<`, `>`.
-
-`->` is one atomic `Arrow` token.
-
-`::` is one token, preferred over `:` when the colons are adjacent. `..` is also
-one token; a lone `.` remains unrecognized input. Recognizing these symbols does
-not validate path or record grammar.
-
-Identifiers use `[A-Za-z_][A-Za-z0-9_]*`. Integers contain ASCII digits;
-decimals require digits on both sides of the dot. Rationals use `[0-9]+/[0-9]+`,
-with no whitespace around the slash; `123 / 456` remains separate tokens.
-Each numeric form may have one adjacent leading `-`, as in `-42`, `-1.5`, or
-`-123/456`. The sign is retained without interpreting its value. A standalone
-`-` or one separated from the digits by whitespace or a comment remains invalid.
-Zero denominators are accepted without value validation. Plus signs, exponents,
-digit separators, suffixes, and base prefixes are not part of a numeric literal.
-For example, `12e3` becomes an integer and an identifier, not a lexical error.
-
-Numeric tokens use `Token::NumericLiteral` with a `NumericLiteral` payload that
-distinguishes integer, decimal, and rational spellings:
-
-```rust
-use phay_syntax::{lex, token::{NumericLiteral, Token}};
-
-let lexed = lex("007 -001.0200 -123/456");
-assert_eq!(lexed.tokens()[0],
-    Token::NumericLiteral(NumericLiteral::Integer("007".into())));
-assert_eq!(lexed.tokens()[2],
-    Token::NumericLiteral(NumericLiteral::Decimal("-001.0200".into())));
-assert_eq!(lexed.tokens()[4],
-    Token::NumericLiteral(NumericLiteral::Rational("-123/456".into())));
-```
-
-Strings and comments accept UTF-8 text, and block comments nest. Literal values
-are not decoded or converted to numbers. Strings retain their quotes and escape
-spellings. Supported escapes are `\"`, `\\`, `\n`, `\r`, `\t`, and `\0`; Unicode
-escape syntax is not supported. Strings stop before physical CR/LF line endings,
-including after a backslash; line-continuation syntax is unsupported.
-
-Whitespace and comments are retained as *trivia* tokens. Each comment is a
-separate token; whitespace forms runs of space, tab, CR, LF, vertical tab, and
-form feed. A `//` comment does not include its terminating line ending.
-
-The lexer leaves delimiters unmatched in the flat token stream. Delimiter text
-inside strings and comments stays inside those tokens. Grouping is a separate
-operation; `<` and `>` remain operators because their role depends on grammar.
-
 ## Source locations
 
 `Lexed` owns the original source and exposes tokens in source order. Each token
@@ -102,10 +48,6 @@ has a `CstId` for looking up its source text and span. A span is a half-open UTF
 byte range: it includes its start offset but excludes its end offset. Keep IDs
 with their owning result: IDs from different sources are not
 interchangeable, and reparsing does not preserve their meaning.
-
-Tokens and original source text are read-only. Empty input has no tokens, and
-no end-of-source (EOF) token is emitted. `Lexed::into_parts` transfers the source,
-tokens, and diagnostics to later processing without cloning them.
 
 `Cst` retains the source, tokens, and errors after grouping or grammar parsing.
 `Cst::node(id)` and `Cst::token(id)` distinguish nodes from token leaves. Use
@@ -538,14 +480,6 @@ then grouping errors, then grammar errors. Each stage retains its emission order
 missing-closer errors follow from innermost construct outward. No errors are
 removed when combining stages.
 
-Invalid characters do not stop scanning. Unsupported escapes remain inside
-their string token. An unterminated string stops before the line ending so the
-following line can still be tokenized. A dangling backslash produces only the
-unterminated-string error, rather than a second error for the same omission.
-Unterminated block comments consume through EOF and produce one error even
-when nested. All malformed text remains available in tokens and the original
-source.
-
 Displaying a diagnostic produces a short message. Source excerpts, line/column
 conversion, and terminal or editor rendering are not provided.
 
@@ -553,6 +487,8 @@ conversion, and terminal or editor rendering are not provided.
 
 - [DETAILS.md](DETAILS.md): component boundaries and design direction.
 - [Implementation notes](../../IMPLEMENTATION.md): unfinished work.
+- [`lex` Rustdoc](src/lexer.rs): lexical rules and recovery.
+- [`token`](src/token.rs): token representations and fixed vocabulary.
 - API documentation: run `cargo doc -p phay-syntax --open` from the workspace root.
 
 ## License

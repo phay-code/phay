@@ -11,26 +11,72 @@ use crate::token::{KEYWORDS, NumericLiteral, OPERATORS, Token};
 /// Tokenizes phay source without discarding whitespace, comments, or invalid text.
 ///
 /// Takes ownership of a supplied `String`, or copies an `&str`. Malformed input
-/// still returns tokens and diagnostics rather than failing the scan.
+/// still returns a [`Lexed`] result rather than failing the scan. Tokens retain
+/// their source spellings, not decoded literal values; locations and lexical
+/// errors are available through that result.
 ///
-/// Identifiers use `[A-Za-z_][A-Za-z0-9_]*`. Numbers contain ASCII digits, with
-/// digits on both sides of `.` for decimals or `/` for rationals. No whitespace
-/// is allowed inside a numeric token. One adjacent leading `-` is retained as
-/// part of any numeric spelling, and rational denominators may be zero.
-/// All forms use [`Token::NumericLiteral`], with [`NumericLiteral`] retaining
-/// their classification and exact spelling without numeric conversion.
-/// Strings and comments accept UTF-8 text. Quoted strings retain escapes without
-/// decoding them and end at a closing quote, a physical CR/LF line ending, or
-/// EOF. Block comments nest; line comments leave the line ending as whitespace.
-/// Whitespace includes space, tab, CR, LF, vertical tab, and form feed.
+/// # Lexical rules
 ///
-/// Unsupported characters become individual [`Token::Invalid`] tokens. Errors
-/// are available through [`Lexed::diagnostics`], including unsupported escapes
-/// and unterminated strings/comments. Supported escapes are `\"`, `\\`, `\n`,
-/// `\r`, `\t`, and `\0`; their spelling is preserved, not decoded. No grammar or
-/// delimiter matching is performed: unmatched or mismatched parentheses, braces,
-/// and brackets remain ordinary tokens without a lexical error. Delimiter text
-/// inside strings and comments stays inside those tokens.
+/// Identifiers use `[A-Za-z_][A-Za-z0-9_]*`. Keywords match complete identifiers
+/// case-sensitively: `type` is a keyword, but `type_name` and `Type` are identifiers.
+/// See [`KEYWORDS`] and [`OPERATORS`] for the fixed vocabulary.
+/// Symbols use the longest matching spelling: `::` is preferred over `:`,
+/// while `..` and `->` are each one token. A lone `.` is unrecognized input.
+///
+/// ## Numbers
+///
+/// Integers contain ASCII digits. Decimals require digit runs on both sides of
+/// `.`, and rationals require digit runs on both sides of `/`. Each form may
+/// include one leading `-` immediately followed by a digit, as in `-42`, `-1.5`,
+/// or `-123/456`. A standalone `-`, or one separated from the digits by whitespace
+/// or a comment, is unrecognized input.
+///
+/// No whitespace or comments are allowed inside a numeric token: `123/456` is
+/// one rational, while `123 / 456` is two integers separated by trivia and a slash.
+/// Comment openers remain intact: `1//text` is an integer followed by a line
+/// comment, not a rational. All numeric forms use [`Token::NumericLiteral`];
+/// [`NumericLiteral`] distinguishes their formats and retains exact spelling,
+/// including leading and trailing zeros. Values are not converted, reduced, or
+/// range-checked; zero denominators are accepted.
+///
+/// Plus signs, exponents, digit separators, suffixes, and base prefixes are not
+/// numeric-literal forms. Such text can produce several tokens rather than one
+/// lexical error: `12e3` is an integer followed by an identifier.
+///
+/// ## Strings and trivia
+///
+/// Strings and comments accept UTF-8 text. Double-quoted strings retain their
+/// quotes and escape spellings without decoding them. Supported escapes are
+/// `\"`, `\\`, `\n`, `\r`, `\t`, and `\0`; Unicode escapes are not supported.
+/// A string ends at its closing quote, a physical CR/LF line ending, or EOF.
+/// Physical line endings remain outside the string, even after a backslash;
+/// line-continuation syntax is not supported.
+///
+/// Whitespace and comments are retained as [`Token::Trivia`]. Whitespace forms
+/// runs of space, tab, CR, LF, vertical tab, and form feed. Each comment is a
+/// separate token. Block comments nest, and a `//` comment excludes its terminating
+/// CR/LF line ending, which remains whitespace.
+///
+/// # Recovery
+///
+/// Unrecognized characters become individual [`Token::Invalid`] tokens without
+/// stopping the scan. Unsupported escapes stay inside their string token and
+/// produce diagnostics without ending the string. An unterminated string stops
+/// before a physical line ending so scanning can resume on the next line.
+/// A dangling backslash at a line ending or EOF produces only an unterminated-string
+/// error, not a second escape error for that omission.
+///
+/// An unterminated block comment consumes through EOF and produces one error
+/// referring to its outermost opener, even when nested. All malformed text stays
+/// in the tokens and original source. Read errors through [`Lexed::diagnostics`].
+///
+/// No grammar parsing or delimiter matching is performed. Unmatched or mismatched
+/// parentheses, braces, and brackets remain ordinary tokens without lexical errors;
+/// use [`crate::group`] for matching. Delimiter text inside strings and comments
+/// stays inside those tokens. `<` and `>` remain operators because their roles
+/// depend on grammar.
+///
+/// # Examples
 ///
 /// ```
 /// use phay_syntax::{lex, token::Token};
@@ -38,8 +84,6 @@ use crate::token::{KEYWORDS, NumericLiteral, OPERATORS, Token};
 /// let lexed = lex("type Count = Int");
 /// assert_eq!(lexed.tokens()[0], Token::Type);
 /// assert_eq!(lexed.tokens()[2], Token::Identifier("Count".into()));
-/// let name = lexed.token_id(2).unwrap();
-/// assert_eq!(lexed.source().slice(name), Some("Count"));
 /// assert!(lexed.diagnostics().is_empty());
 ///
 /// let malformed = lex("\"unfinished\ntype Next = Int");
@@ -61,14 +105,33 @@ pub fn lex(text: impl Into<String>) -> Lexed {
 ///
 /// Tokens stay in source order, with nonempty spans covering the complete source
 /// without gaps. An empty source has no tokens; EOF is a position, not a token.
+/// Source text, tokens, and diagnostics are read-only through this container.
+/// Use [`Self::token_id`] to identify a token occurrence and [`Self::source`] to
+/// look up its text and UTF-8 byte span. Keep IDs with their owning source;
+/// [`CstId`] describes their source-local identity and reparse limits.
 ///
-/// Pass this result to [`crate::group`] to build a delimiter tree, or use
-/// [`Self::into_parts`] to consume the source, tokens, and errors separately.
-/// Token IDs and spans remain valid after grouping.
+/// Pass this result to [`crate::group`] or a grammar entry point such as
+/// [`crate::parse_type`] to build a CST. Token IDs and spans remain valid after
+/// grouping or parsing. Alternatively, [`Self::into_parts`] transfers the source,
+/// tokens, and diagnostics without cloning them.
 ///
 /// Construct this container with [`lex`]. Inspect [`Self::diagnostics`] before
 /// treating input as lexically valid. An empty diagnostic list does not establish
 /// grammatical or semantic validity.
+///
+/// ```
+/// use phay_syntax::{lex, token::Token};
+///
+/// let lexed = lex("type Count = Int");
+/// let name = lexed.token_id(2).unwrap();
+/// assert_eq!(lexed.source().slice(name), Some("Count"));
+/// assert_eq!(lexed.token(name), Some(&Token::Identifier("Count".into())));
+///
+/// let (source, tokens, diagnostics) = lexed.into_parts();
+/// assert_eq!(source.slice(name), Some("Count")); // The ID survives ownership transfer.
+/// assert_eq!(tokens[name.index()], Token::Identifier("Count".into()));
+/// assert!(diagnostics.is_empty());
+/// ```
 #[derive(Debug)]
 pub struct Lexed {
     /// Owns immutable source text and spans. Token index `i` has span-table ID `i`;
@@ -95,10 +158,10 @@ impl Lexed {
     /// Returns lexical errors in scan order (nondecreasing primary start byte),
     /// without discarding malformed tokens.
     ///
-    /// Multiple unsupported escapes can be reported within one string. A dangling
-    /// backslash at a line ending or EOF produces only an unterminated-string
-    /// error, not a second escape error. An unterminated nested block comment
-    /// produces one error referring to its outermost opener.
+    /// Only lexical errors appear here; delimiter and grammar errors belong to
+    /// later stages. See [`lex`]'s [recovery rules](lex#recovery) for malformed
+    /// strings, comments, and characters, and [`Diagnostic`] for error locations
+    /// and messages.
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
     }
