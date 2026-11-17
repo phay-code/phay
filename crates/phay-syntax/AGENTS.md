@@ -128,8 +128,9 @@ Do not expose implementation modules to create documentation namespaces.
   Elements are full expressions and share group-local list recovery with types.
 - Keep record values distinct from record types: `RecordExpression` wraps its
   original brace group, containing `RecordField` nodes with identifier name
-  tokens, real colons, and full expression values. Preserve duplicate fields
-  without semantic checks. Empty records and one trailing comma are valid;
+  tokens, real colons, and full expression values. A recovered field must retain
+  a real name or colon; list commas stay in the brace group. Preserve duplicate
+  fields without semantic checks. Empty records and one trailing comma are valid;
   shorthand, quoted/computed names, and `..` value markers are not supported.
   Recover at visible `name:` starts and bare colons without allowing a missing
   value or projection name to consume a later field. Keep these boundaries local

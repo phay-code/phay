@@ -37,7 +37,8 @@ initializers and no let-polymorphism. Syntax parsing enforces none of these rule
 and retains polymorphic `let` annotations for later rejection.
 Record property uniqueness, openness-marker placement and multiplicity, and
 property/type binding also belong to semantic analysis.
-Record-value field uniqueness and binding likewise belong to semantic analysis.
+Record-value duplicate-field rules and field binding likewise belong to semantic
+analysis.
 String literal decoding and singleton-type interpretation belong to later stages.
 Literal expressions likewise retain spelling without decoding or evaluation.
 Numeric conversion and rational zero-denominator validation also belong to later

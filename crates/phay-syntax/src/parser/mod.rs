@@ -468,11 +468,13 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///
 /// Records use identifier names and full expression values: `{}`, `{x: 1}`, and
 /// `{point: {x: 1, y: 2}, result: compute(x)[i].value,}`. One trailing comma is
-/// allowed. Duplicate fields remain in source order without uniqueness checks.
+/// allowed. Duplicate fields remain in source order; their validity and meaning
+/// belong to later stages.
 /// Shorthand, quoted/computed names, spreading, and the record-type openness
 /// marker `..` are not supported. Braces form records, not blocks.
 /// A [`CstKind::RecordExpression`] retains its original brace group, containing
-/// [`CstKind::RecordField`] nodes with name tokens, colons, and value expressions.
+/// [`CstKind::RecordField`] nodes with identifier tokens, colons, and value
+/// expressions. Commas belong to the brace group, not to individual fields.
 ///
 /// # Postfix operations
 ///
@@ -578,6 +580,42 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///     assert_eq!(cst.node(form).unwrap().kind(), expected);
 /// }
 /// assert!(!parse_expression(lex("{value}")).diagnostics().is_empty());
+/// ```
+///
+/// Inspect fields inside the original brace group. Duplicate names remain
+/// distinct, and recovery can leave a field without a value:
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, lex, parse_expression};
+/// use phay_syntax::token::{Delimiter, Token};
+///
+/// let cst = parse_expression(lex("{x: 1, x: f()[i], missing: next: 2}"));
+/// assert_eq!(cst.diagnostics().len(), 1); // `missing` needs a value.
+/// let expression = cst.node(cst.root()).unwrap().children()[0];
+/// let record = cst.node(cst.node(expression).unwrap().children()[0]).unwrap();
+/// assert_eq!(record.kind(), CstKind::RecordExpression);
+/// assert_eq!(record.opening_delimiter(), None);
+/// let group = cst.node(record.children()[0]).unwrap();
+/// assert_eq!(group.kind(), CstKind::Group(Delimiter::Brace));
+/// assert!(group.closing_delimiter().is_some());
+/// let fields: Vec<_> = group.children().iter()
+///     .filter_map(|id| cst.node(*id))
+///     .filter(|node| node.kind() == CstKind::RecordField)
+///     .map(|field| {
+///         let name = field.children().iter().find_map(|id| match cst.token(*id) {
+///             Some(Token::Identifier(name)) => Some(name.as_str()),
+///             _ => None,
+///         });
+///         let value = field.children().iter().find_map(|id| {
+///             cst.node(*id).filter(|node| node.kind() == CstKind::Expression)
+///                 .map(|_| cst.source().slice(*id).unwrap().trim())
+///         });
+///         (name, value)
+///     }).collect();
+/// assert_eq!(fields, [
+///     (Some("x"), Some("1")), (Some("x"), Some("f()[i]")),
+///     (Some("missing"), None), (Some("next"), Some("2")),
+/// ]);
 /// ```
 ///
 /// Inspect the flat operation order of a postfix chain:

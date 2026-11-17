@@ -97,13 +97,17 @@ pub enum CstKind {
     /// field names remain unchecked. Distinct from the record type [`Self::Record`].
     /// The wrapper span matches the group, excluding preceding trivia; delimiter
     /// accessors belong to the child group, not this wrapper.
+    /// See [`crate::parse_expression`] for field inspection and recovery examples.
     RecordExpression,
     /// An identifier field name, real `:`, and full `Expression` value in a record.
-    /// The name is a token, not an `IdentifierExpression`; leading trivia is
-    /// included. Recovery may omit the name, colon, or value and retain skipped
-    /// source under `Error`; a real name or colon always remains. Distinct from
-    /// the type property [`Self::RecordProperty`]. No binding or value checks
-    /// occur here.
+    /// The name and colon are direct token children; the name is not an
+    /// `IdentifierExpression`. The field includes consumed leading trivia, and
+    /// its value expression includes trivia consumed after the colon. Separating
+    /// commas stay in the brace group.
+    /// Recovery may omit the name, colon, or value and retain skipped source under
+    /// `Error`; a real name or colon always remains. Distinct from the type
+    /// property [`Self::RecordProperty`]. No binding or duplicate-field rules are
+    /// applied here.
     RecordField,
     /// A flat, source-ordered primary followed by projection/call/index suffixes
     /// and intervening trivia. Each suffix operates on the accumulated value to
@@ -249,8 +253,8 @@ impl CstNode {
     }
 
     /// Returns the real opener for a fixed group, generic argument list, or type
-    /// parameter list. Other node kinds return `None`; for call/index suffixes,
-    /// inspect their child group instead.
+    /// parameter list. Other node kinds return `None`; for record values and
+    /// call/index suffixes, inspect their child group instead.
     pub fn opening_delimiter(&self) -> Option<CstId> {
         match self.kind {
             CstKind::Group(_) | CstKind::GenericArguments | CstKind::TypeParameters => {
@@ -261,7 +265,8 @@ impl CstNode {
     }
 
     /// Returns a fixed group's, generic argument list's, or type parameter list's
-    /// real closer. Call/index suffixes expose their delimiters on the child group.
+    /// real closer. Record values and call/index suffixes expose their delimiters
+    /// on the child group.
     /// Incomplete groups/lists and other node kinds return `None`.
     /// Inspect [`Self::kind`] to distinguish those cases.
     ///

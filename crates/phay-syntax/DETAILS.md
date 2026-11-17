@@ -312,10 +312,12 @@ Malformed string tokens keep their expression shape and lexical diagnostics.
 Record values use `record_expressions.rs`, separately from record types in
 `records.rs`. A `RecordExpression` retains its original brace group; that group
 contains source-ordered `RecordField` nodes, punctuation, trivia, and any errors.
-Each field retains an identifier name token, a real colon, and a full `Expression`
-value. Keeping names as tokens distinguishes field labels from evaluated
-identifier expressions. Duplicate names remain unchecked. Record-type openness
-markers do not apply to values.
+Complete fields retain an identifier name token, a real colon, and a full
+`Expression` value; commas belong to the brace group. Keeping names as tokens
+distinguishes field labels from evaluated identifier expressions. Duplicate names
+remain in source order without assigning them meaning. Types and values share
+group/list infrastructure, but their field grammars and nesting budgets stay
+separate. Record-type openness markers do not construct or spread record values.
 
 Field recognition commits on a real name or colon, so recovery can retain
 incomplete and nameless fields without synthetic tokens. Two significant direct
@@ -347,11 +349,13 @@ indices remain distinct from one tuple/collection-valued index, just as call
 arguments remain distinct from tuple arguments. Receiver support and index arity
 are semantic questions, not syntax restrictions.
 
-Grouping, tuples, and collections retain their original fixed group as the sole
-child of `ParenthesizedExpression`, `TupleExpression`, or `CollectionExpression`.
+Grouping, tuples, collections, and records retain their original fixed group as
+the sole child of `ParenthesizedExpression`, `TupleExpression`,
+`CollectionExpression`, or `RecordExpression`.
 The wrapper and group have matching spans, with preceding trivia outside them.
-Full expression elements, punctuation, trivia, and recovery errors stay inside
-the group. Call and index wrappers follow the same group-preserving convention.
+Expression elements or record fields, punctuation, trivia, and recovery errors
+stay inside the group. Call and index wrappers follow the same group-preserving
+convention.
 Unconsumed trailing trivia stays with the enclosing scope; recovery through EOF
 can instead include it in an `Error` node.
 
@@ -378,12 +382,12 @@ imply an error-free parse.
 Grouping uses single-expression scope recovery; tuples, collections, records,
 calls, and indices share the group-local comma-list recovery used by type groups.
 The helper enters recognized value groups under `MAX_EXPRESSION_NESTING`,
-independently of the type budget. At 64 active expression groups, it retains the next group intact
-under `Error`, highlighting its opener without entering or classifying its
-interior. Returning from an interior restores its budget for following elements
-and suffixes. Flat chains themselves consume none. Groups skipped during recovery
-likewise remain intact. This preserves group IDs, spans, delimiters, and completion
-metadata; parsed groups replace only interior edges.
+independently of the type budget. At 64 active expression groups, it retains the
+next group intact under `Error`, highlighting its opener without entering or
+classifying its interior. Returning from an interior restores its budget for
+following elements and suffixes. Flat chains themselves consume none. Groups
+skipped during recovery likewise remain intact. This preserves group IDs, spans,
+delimiters, and completion metadata; parsed groups replace only interior edges.
 The same expression rule supplies value initializers. There is no fallback
 accepting arbitrary input as an expression.
 
