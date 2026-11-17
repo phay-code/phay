@@ -43,96 +43,211 @@ mod types;
 /// not consume it.
 pub const MAX_TYPE_NESTING: usize = 64;
 
-/// Parses one complete type, including references, unions, intersections, definitions,
-/// tuples, records, function types, and singleton types for strings and numbers.
+/// Parses one complete type into a lossless CST, recovering from malformed input.
 ///
-/// Consumes lexical output, groups fixed delimiters, and always returns a lossless
-/// CST. Original tokens, IDs, text, and lexical diagnostics are retained.
+/// Consumes lexical output and groups fixed delimiters before recognizing type
+/// syntax. [`Cst`] describes source preservation and [`CstKind`] describes node
+/// shapes. The supported forms are references, unions, intersections, tuples,
+/// functions, records, string and numeric singleton types, and type definitions.
+/// Brackets are not a type form. Value declarations use separate entry points;
+/// function-expression grammar is not implemented.
 ///
-/// Both `|` unions and `&` intersections retain flat operand lists. As in
-/// TypeScript, `&` binds tighter: `A | B & C` means `A | (B & C)`. A singleton
-/// tuple changes grouping: `(A | B) & C`.
+/// # References and type arguments
 ///
-/// Tuples are possibly empty parenthesized lists of full types:
-/// `()`, `(Foo, type Bar<A>, Baz | Qux)`. Generic argument lists must be nonempty;
-/// all comma-separated lists allow one trailing comma after an element.
-/// One-element tuples `(Foo)` and `(Foo,)` denote the same type as `Foo`, while retaining their
-/// own [`CstKind::Tuple`] node in the CST. Definitions, including bodyless
-/// `type Name`, are accepted in every type position; context restrictions,
-/// enum scoping, name resolution, and other semantic validation belong to later
-/// compiler stages.
+/// A reference is a `::`-separated path of identifiers. Each segment can supply
+/// generic arguments, which are full types separated by commas inside `<` and `>`.
+/// Argument lists must be nonempty: `Box<A,>` is valid, but `Box<>` is not.
 ///
-/// A reference may end in one tuple suffix, as in `module::Foo<A>(B, type C)`.
-/// The suffix belongs to the whole path, not an individual segment, and may be
-/// separated from it by trivia. Its meaning and arity are not checked here.
-///
-/// Function types use a parameter tuple and a complete return type: `() -> R`,
-/// `(A, B) -> C`. Arrows associate to the right, and returns include following
-/// unions/intersections: `(A) -> (B) -> C | D` means `(A) -> ((B) -> (C | D))`.
-/// Group the entire function to put it in a larger union: `((A) -> B) | C`.
-/// Parameter names and function expressions are not parsed here. Use
-/// [`parse_type_annotation`] for a type-parameter prefix such as `<T> (T) -> T`.
-/// A reference suffix such as `Foo(A)` is not a function parameter list.
-///
-/// Records contain comma-separated identifier properties and `..` markers:
-/// `{ foo: SomeType, bar: type OtherType, .. }`. Property values are full types.
-/// Records may be empty and permit a trailing comma. Marker placement and
-/// multiplicity, duplicate names, and other semantic restrictions are not checked.
-///
-/// String literals are singleton types: `"open" | "closed"`. Their original
-/// tokens are retained under [`CstKind::StringLiteralType`], without decoding
-/// escapes or computing type meaning. Malformed strings keep their lexical
-/// diagnostics. Numeric literals such as `42`, `-1.5`, and `-1/2` are retained
-/// under [`CstKind::NumericLiteralType`], preserving their token variants and
-/// spelling without value conversion or validation, including denominator checks.
-///
-/// Errors are available through [`Cst::diagnostics`]. Recovery retains skipped
-/// input in [`CstKind::Error`] nodes and resumes at local path/list/infix boundaries.
-/// Missing syntax adds no synthetic tokens or empty placeholder nodes. Additional
-/// significant input after the type is an error, not a second parsed type.
-/// Leading trivia is attached to the construct consuming it; trailing trivia is
-/// retained under its root or enclosing parsed group unless consumed during recovery.
-/// An argument list begins at its `<`, leaving preceding trivia with the segment.
-///
-/// Recursive descent is bounded by [`MAX_TYPE_NESTING`]. Beyond that limit, an
-/// iterative skip retains rejected source. CST construction, traversal, and
-/// destruction do not recurse through node ownership.
+/// The entire path may end in one tuple suffix, as in `module::Foo<A>(B, type C)`.
+/// The suffix belongs to the whole reference, not an individual segment; no
+/// further `::` or type arguments may follow it. Trivia does not prevent
+/// attachment: `Foo (Bar)` also has a suffix. Names, generic argument counts, and
+/// the meaning and arity of tuple suffixes are not checked.
 ///
 /// ```
-/// use phay_syntax::{parse_type, lex, cst::CstKind};
+/// use phay_syntax::{cst::CstKind, lex, parse_type};
 ///
-/// let cst = parse_type(lex("module::Outer<A, B<C>>::Inner<D>"));
+/// let source = "module::Outer<A, B<C>>::Inner<D>(E, type F)";
+/// let cst = parse_type(lex(source));
 /// assert!(cst.diagnostics().is_empty());
 /// let ty = cst.node(cst.root()).unwrap().children()[0];
 /// assert_eq!(cst.node(ty).unwrap().kind(), CstKind::Type);
-/// assert_eq!(cst.leaves(cst.root()).unwrap().count(), cst.tokens().len());
+/// assert_eq!(cst.source().slice(ty), Some(source));
+/// ```
 ///
-/// assert!(parse_type(lex("Outer<A,>")).diagnostics().is_empty());
-/// let broken = parse_type(lex("Outer<A,,>"));
-/// assert_eq!(broken.diagnostics().len(), 1);
-/// assert_eq!(broken.source().text(), "Outer<A,,>");
+/// # Tuples, unions, and intersections
+///
+/// Tuples are parenthesized lists of full types: `()`,
+/// `(Foo, type Bar<A>, Baz | Qux)`. One-element tuples `(Foo)` and `(Foo,)` denote
+/// the same type as `Foo`, but retain their [`CstKind::Tuple`] nodes.
+/// Every comma-separated list allows one trailing comma after an element.
+/// Comma-only lists such as `(,)` and `Box<,>`, repeated commas, and missing
+/// infix operands are errors.
+///
+/// Union `|` and intersection `&` operators combine types. As in TypeScript,
+/// `&` binds tighter: `A | B & C` means `A | (B & C)`. A singleton tuple changes
+/// grouping: `(A | B) & C`. Each operator chain retains a flat operand list,
+/// rather than a binary operator tree.
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, lex, parse_type};
+///
+/// let cst = parse_type(lex("A | B & C"));
+/// assert!(cst.diagnostics().is_empty());
+/// let ty = cst.node(cst.root()).unwrap().children()[0];
+/// let union = cst.node(cst.node(ty).unwrap().children()[0]).unwrap();
+/// assert_eq!(union.kind(), CstKind::Union);
+/// // The intersection is one operand of the outer union.
+/// assert!(union.children().iter().any(|id|
+///     cst.node(*id).is_some_and(|node| node.kind() == CstKind::Intersection)));
+/// ```
+///
+/// # Function types
+///
+/// Function types use a parameter tuple and a complete return type: `() -> R`,
+/// `(A) -> B`, or `(A, B,) -> C`. Arrows associate to the right, and returns
+/// include following unions/intersections: `(A) -> (B) -> C | D` means
+/// `(A) -> ((B) -> (C | D))`. Group the entire function to put it in a larger
+/// union: `((A) -> B) | C`.
+///
+/// Parameters must be parenthesized; `A -> B` is invalid. Reference and
+/// definition-header suffixes remain ordinary tuples, so `Foo(A) -> B` and
+/// `type Foo(A) -> B` are also invalid. Parameter elements use full types, not
+/// named parameters. Use [`parse_type_annotation`] for an optional generic
+/// parameter prefix; it is not part of the general type grammar.
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, lex, parse_type};
+///
+/// let cst = parse_type(lex("(A, B) -> C | D"));
+/// assert!(cst.diagnostics().is_empty());
+/// let ty = cst.node(cst.root()).unwrap().children()[0];
+/// let function = cst.node(cst.node(ty).unwrap().children()[0]).unwrap();
+/// assert_eq!(function.kind(), CstKind::FunctionType);
+/// let result = function.children().iter().find_map(|id|
+///     cst.node(*id).filter(|node| node.kind() == CstKind::Type)).unwrap();
+/// assert!(result.children().iter().any(|id|
+///     cst.node(*id).is_some_and(|node| node.kind() == CstKind::Union)));
+/// assert!(!parse_type(lex("A -> B")).diagnostics().is_empty());
+/// ```
+///
+/// # Records and singleton types
+///
+/// Records contain comma-separated `name: Type` properties and `..` markers.
+/// Property names are identifiers; values use full types, including nested
+/// records and definitions. `{}` is an empty closed record; `{ .. }` requests
+/// openness. A trailing comma may follow any item, including `..`. The parser
+/// does not check marker placement, marker multiplicity, or property uniqueness.
+///
+/// A string or numeric literal denotes exactly one value, a *singleton type*.
+/// For example, `"open" | "closed"` describes either of two strings, while
+/// `42 | -1.5 | -1/2` describes any of three numbers. Literals are accepted
+/// wherever a type is expected, without path, generic-argument, or tuple suffixes.
+/// See [`crate::lex`] for literal spellings. The parser preserves token variants
+/// and spelling without decoding escapes, converting or normalizing values, or
+/// checking singleton-type semantics. Malformed strings keep their literal-type
+/// shape and lexical diagnostics. Even `1/0` is valid syntax; denominator checks
+/// belong to later stages.
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, lex, parse_type};
+///
+/// let record = parse_type(lex(r#"{ kind: "circle", scale: -1/2, tag: type Tag, .., }"#));
+/// assert!(record.diagnostics().is_empty());
+/// // Marker placement, multiplicity, and property uniqueness are semantic checks.
+/// assert!(parse_type(lex("{ x: A, .., x: B, .. }")).diagnostics().is_empty());
+///
+/// let cst = parse_type(lex("-001/000"));
+/// assert!(cst.diagnostics().is_empty()); // No numeric conversion or denominator check.
+/// let ty = cst.node(cst.root()).unwrap().children()[0];
+/// let literal = cst.node(ty).unwrap().children()[0];
+/// assert_eq!(cst.node(literal).unwrap().kind(), CstKind::NumericLiteralType);
+/// assert_eq!(cst.source().slice(literal), Some("-001/000"));
+/// ```
+///
+/// # Type definitions
+///
+/// Definitions, including bodyless `type Name`, are accepted in every type
+/// position, for example `Box<type Tag>`. [`parse_type_definition`] documents
+/// their headers, shared parameter-list rules, and greedy explicit bodies.
+/// Context restrictions, enum variant scoping, binding, and other semantic
+/// validation belong to later compiler stages.
+///
+/// # Errors and recovery
+///
+/// Read lexical, grouping, and grammar errors through [`Cst::diagnostics`].
+/// Recovery retains skipped input in [`CstKind::Error`] nodes and resumes at
+/// local path/list/infix boundaries, preserving later arguments where possible.
+/// Missing syntax adds no synthetic tokens or empty placeholder nodes.
+/// Additional significant input after the type is an error, not a second type.
+///
+/// Leading trivia attaches to the construct consuming it. An argument list
+/// begins at its `<`, leaving preceding trivia with the segment. Trailing trivia
+/// stays under the root or enclosing parsed group unless consumed during recovery.
+/// Recursive recognition is bounded by [`MAX_TYPE_NESTING`]; rejected source
+/// remains in the tree without further recursive recognition.
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, lex, parse_type};
+///
+/// let source = "Outer<A,, B>";
+/// let cst = parse_type(lex(source));
+/// assert_eq!(cst.diagnostics().len(), 1);
+/// let ty = cst.node(cst.root()).unwrap().children()[0];
+/// let reference = cst.node(cst.node(ty).unwrap().children()[0]).unwrap();
+/// let segment = cst.node(reference.children()[0]).unwrap();
+/// let arguments = segment.children().iter().find_map(|id|
+///     cst.node(*id).filter(|node| node.kind() == CstKind::GenericArguments)).unwrap();
+/// let parsed: Vec<_> = arguments.children().iter().filter_map(|id|
+///     cst.node(*id).filter(|node| node.kind() == CstKind::Type)
+///         .map(|_| cst.source().slice(*id).unwrap().trim())).collect();
+/// assert_eq!(parsed, ["A", "B"]); // Recovery still recognizes the later argument.
+/// assert_eq!(cst.source().text(), source);
 /// ```
 pub fn parse_type(lexed: crate::Lexed) -> Cst {
     parse_complete(lexed, types::parse_type, types::starts_type)
 }
 
-/// Parses one complete type annotation: `[ TypeParameters ] Type`.
+/// Parses one complete type annotation with an optional generic parameter prefix.
 ///
-/// Consumes lexical output, groups fixed delimiters, and returns a lossless CST
-/// with a [`CstKind::TypeAnnotation`] node. No leading `:` is included. An
-/// optional identifier-only parameter list precedes any full type, including
-/// functions, unions, records, literals, and type definitions. Lists may be empty
-/// or have a trailing comma after a name; constraints are not supported.
+/// Consumes lexical output, groups fixed delimiters, and returns a lossless CST.
+/// A [`CstKind::TypeAnnotation`] wraps an optional parameter list and a full type;
+/// it excludes a declaration's preceding `:`. The syntax is:
 ///
+/// ```text
+/// TypeAnnotation = [ TypeParameters ] Type
+/// ```
+///
+/// Brackets above mean optional syntax, not literal bracket tokens. See
+/// [`parse_type_definition`] for shared identifier-only parameter-list rules,
+/// and [`parse_type`] for all supported type forms, precedence, and recovery.
 /// Parameter binding, duplicate-name checks, and restrictions on polymorphic
-/// annotations belong to later stages. The parameter prefix adds no recursive
-/// nesting cost; the type uses the same [`MAX_TYPE_NESTING`] budget as [`parse_type`].
-/// A missing type produces a diagnostic, not an empty placeholder node.
-/// Extra significant input is an error. Lexical and grouping diagnostics and
-/// all original tokens, groups, spans, and trivia remain available in the CST.
+/// annotations belong to later stages. The prefix adds no recursive nesting cost;
+/// the type uses the shared [`MAX_TYPE_NESTING`] budget.
 ///
-/// The parameter prefix belongs to this annotation, not the general `Type`
-/// grammar: use this entry point rather than [`parse_type`] for `<T> (T) -> T`.
+/// # Prefixes and boundaries
+///
+/// The parameter prefix belongs only to annotations, not the general type
+/// grammar. Use this entry point rather than [`parse_type`] for `<T> (T) -> T`;
+/// prefixes cannot appear wherever an ordinary nested type is expected.
+///
+/// Type definitions retain their greedy body rule inside annotations. When
+/// used in a value declaration, group the definition itself to leave a later `=`
+/// for the initializer, for example `<T> (type Alias)`. See
+/// [`parse_definition`] and [`parse_let_binding`] for complete declarations.
+/// This standalone entry point rejects extra significant input, including `=`
+/// and any initializer; it does not parse a declaration header.
+///
+/// # Errors and recovery
+///
+/// All original tokens, groups, spans, and trivia remain available in the CST,
+/// with lexical, grouping, and grammar errors in [`Cst::diagnostics`].
+/// A missing type produces a diagnostic, not an empty placeholder node. When a
+/// parameter list lacks `>`, recovery preserves non-identifier type starts such
+/// as tuples, records, literals, and `type` for the following type. Identifiers
+/// remain ambiguous with additional parameter names and are recovered list-locally.
+///
+/// # Examples
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_type_annotation};
@@ -143,7 +258,13 @@ pub fn parse_type(lexed: crate::Lexed) -> Cst {
 /// assert_eq!(cst.node(annotation).unwrap().kind(), CstKind::TypeAnnotation);
 /// assert!(parse_type_annotation(lex("Int")).diagnostics().is_empty());
 /// assert!(parse_type_annotation(lex("<> () -> -1/2")).diagnostics().is_empty());
-/// assert!(!parse_type_annotation(lex("<T>")).diagnostics().is_empty());
+/// assert!(parse_type_annotation(lex("<T,> (T) -> T")).diagnostics().is_empty());
+///
+/// let incomplete = parse_type_annotation(lex("<T>"));
+/// assert_eq!(incomplete.diagnostics().len(), 1);
+/// let annotation = incomplete.node(incomplete.root()).unwrap().children()[0];
+/// assert!(!incomplete.node(annotation).unwrap().children().iter().any(|id|
+///     incomplete.node(*id).is_some_and(|node| node.kind() == CstKind::Type)));
 /// ```
 pub fn parse_type_annotation(lexed: crate::Lexed) -> Cst {
     parse_complete(
@@ -153,35 +274,76 @@ pub fn parse_type_annotation(lexed: crate::Lexed) -> Cst {
     )
 }
 
-/// Parses one definition, optionally inside singleton tuples, into a lossless CST.
+/// Parses one type definition, optionally inside singleton tuple wrappers.
 ///
-/// Syntax is `type Name [<Parameters>] [Tuple] [= Type]`. The parameter list may be
-/// absent, empty, or contain comma-separated identifier names. Parameters are declarations,
-/// not type expressions; qualified names and nested argument lists are errors.
-/// A trailing comma after a name is allowed. Their binding and
-/// "forall" interpretation, duplicate-name checks, and name resolution belong to
-/// later semantic analysis, not this parser.
+/// Consumes lexical output, groups fixed delimiters, and returns a lossless CST.
+/// A definition has an identifier name, optional generic parameters, an optional
+/// header tuple, and an optional body:
 ///
-/// An optional header tuple follows those parameters and contains full types,
-/// including declarations: `type Foo<A, B>(Bar, type Baz)`. It may be empty and
-/// remains separate from the optional `=` body in the CST.
+/// ```text
+/// TypeDefinition = "type" Identifier [ TypeParameters ] [ Tuple ] [ "=" Type ]
+/// ```
 ///
-/// The body is optional even for a standalone definition. If `=` is present,
-/// its body is a complete type, including the whole following union. For example,
-/// `A | type B = C | D` means `A | (type B = (C | D))` when passed to [`parse_type`].
+/// Brackets above mean optional syntax. See [`CstKind::TypeDefinition`] for the
+/// child shape, and [`parse_type`] for the tuple and body grammar. Header tuples,
+/// bodies, and singleton wrappers share the [`MAX_TYPE_NESTING`] budget.
+///
+/// # Type parameters
+///
+/// These identifier-only lists are shared with [`parse_type_annotation`]:
+///
+/// ```text
+/// TypeParameters = "<" [ Identifier { "," Identifier } [ "," ] ] ">"
+/// ```
+///
+/// Braces above mean repetition. Lists may be absent, explicitly empty (`<>`),
+/// or contain comma-separated names with one optional trailing comma after a name.
+/// An explicitly empty list remains distinct from absence in the CST. Parameters
+/// declare names, not types: `T` is valid, but `module::T`, `Box<T>`, and constraints
+/// such as `T: A` are not. Comma-only and repeated-comma lists are errors.
+///
+/// Parameter binding, their intended generic ("forall") interpretation,
+/// duplicate-name checks, and resolution of references belong to later semantic
+/// analysis. Parameter lists do not consume the recursive type-nesting budget.
+///
+/// # Header tuples and bodies
+///
+/// The optional header tuple follows the parameters and precedes `=`. Its
+/// elements are full types, not identifier-only declarations:
+/// `type Foo<A, B>(Bar, type Baz)`. It may be empty and is independent of the
+/// optional body, as in `type Baz(Qux) = Corge`. The parser does not assign meaning
+/// or check arity for this suffix.
+///
+/// The body is optional in every type position, even for a standalone definition.
+/// If `=` occurs, a body is required. Definitions can occur throughout the type
+/// grammar, permitting enum-like syntax such as `type boolean = type true | type false`.
+/// Context restrictions and enum variant scoping are not enforced here.
+///
+/// An explicit body consumes a complete following type, including unions and
+/// intersections. In [`parse_type`], `A | type B = C | D` means
+/// `A | (type B = (C | D))`, and `A & type B = C | D` means
+/// `A & (type B = (C | D))`.
+///
 /// Parenthesize the definition itself to end its body: `A | (type B = C) | D`.
+/// Parentheses around only the body do not end the surrounding definition.
+/// An enclosing list separator also ends a body: `(type B = C | D, E)` contains
+/// two elements, a definition with body `C | D`, followed by `E`.
 ///
-/// The right-hand side uses the same grammar and [`MAX_TYPE_NESTING`] limit as
-/// [`parse_type`]. Consumes lexical output, groups fixed delimiters, and always
-/// returns a CST retaining all tokens, trivia, and malformed input. Missing syntax
-/// is diagnosed without synthetic tokens or empty placeholder nodes. Skipped
-/// source is retained under [`CstKind::Error`]; recovery stops parameter lists at
-/// a tuple or `=` so a missing `>` does not discard the suffix or body. Additional
-/// significant input, including a second definition, is an error. A union or intersection of
-/// definitions is a type expression, not one definition; use [`parse_type`] for
-/// that input or for multi-element tuples. Singleton wrappers use [`CstKind::Tuple`]
-/// just as in [`parse_type`], but their interiors must contain one definition,
-/// optionally followed by a comma: `(type Foo,)`.
+/// # Standalone input and recovery
+///
+/// This entry point accepts one definition, optionally inside nested singleton
+/// tuple wrappers with an optional trailing comma: `(type Foo,)`.
+/// Wrappers retain the same [`CstKind::Tuple`] shape as other tuples.
+/// Use [`parse_type`] for a union or intersection of definitions or a multi-element
+/// tuple. Additional significant input, including a second definition, is an error.
+///
+/// [`Cst::diagnostics`] includes lexical, grouping, and grammar errors.
+/// Malformed input stays in the tree, with skipped source under [`CstKind::Error`].
+/// Missing syntax adds no synthetic tokens or empty placeholder nodes.
+/// Header recovery preserves a tuple suffix or `=` so a missing `>` does not
+/// discard the suffix or body.
+///
+/// # Examples
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_type_definition};
@@ -193,7 +355,25 @@ pub fn parse_type_annotation(lexed: crate::Lexed) -> Cst {
 /// assert_eq!(cst.source().slice(definition), Some("type Pair<A, B> = Tuple<A, B>"));
 /// assert!(parse_type_definition(lex("type Unit<> = Core::Unit")).diagnostics().is_empty());
 /// assert!(parse_type_definition(lex("(type Box<T,> = T,)")).diagnostics().is_empty());
+/// assert!(parse_type_definition(lex("type Foo<A, B,>(Bar, type Baz,)")).diagnostics().is_empty());
+/// assert!(parse_type_definition(lex("type boolean = type true | type false")).diagnostics().is_empty());
 /// assert!(!parse_type_definition(lex("type Box<T,,> = T")).diagnostics().is_empty());
+/// ```
+///
+/// Inspect a definition operand's body to see its association with a union:
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, lex, parse_type};
+///
+/// let cst = parse_type(lex("A | type B = C | D"));
+/// assert!(cst.diagnostics().is_empty());
+/// let ty = cst.node(cst.root()).unwrap().children()[0];
+/// let union = cst.node(cst.node(ty).unwrap().children()[0]).unwrap();
+/// let definition = union.children().iter().find_map(|id|
+///     cst.node(*id).filter(|node| node.kind() == CstKind::TypeDefinition)).unwrap();
+/// let body = definition.children().iter().find(|id|
+///     cst.node(**id).is_some_and(|node| node.kind() == CstKind::Type)).unwrap();
+/// assert_eq!(cst.source().slice(*body), Some(" C | D")); // Both operands belong to B.
 /// ```
 pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
     parse_complete(
