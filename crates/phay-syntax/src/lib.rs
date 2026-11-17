@@ -1,41 +1,50 @@
-//! Lossless tokenization, delimiter grouping, and type/declaration parsing for phay.
+//! Lossless syntax processing for phay compilers and language tools.
 //!
-//! [`lex`] recognizes symbols, keywords, identifiers, strings, numbers, whitespace,
-//! and comments while preserving every source byte. [`group`] organizes them
-//! into a concrete syntax tree ([`Cst`]) of nested delimiter groups. Unbalanced
-//! input still produces a tree. Tokens remain its leaves, including whitespace,
-//! comments, and malformed text. Literals retain spellings rather than decoded values.
-//! [`parse_type`] also groups its input, then recognizes one type: references,
-//! unions, intersections, definitions, tuples (including singleton grouping),
-//! records with identifier properties and `..` markers, function types such as
-//! `(A, B) -> C`, and singleton types for strings and numbers.
-//! Grammar errors recover locally while preserving all original tokens.
-//! References may end in a tuple, as in `Foo<A>(B)`, and tuples may be empty.
-//! [`parse_type_definition`] recognizes `type Name [<Parameters>] [Tuple] [= Type]`,
-//! optionally inside singleton tuples, with identifier-only parameter declarations.
-//! [`parse_type_annotation`] recognizes an optional parameter list followed by a
-//! full type, as in `<T> (T) -> T`, without a preceding declaration colon.
-//! All comma-separated lists allow an optional trailing comma after an element.
+//! This crate turns UTF-8 source into tokens and concrete syntax trees ([`Cst`]s).
+//! Trees preserve every source byte, including whitespace, comments, and malformed
+//! input. Errors are reported separately so callers can inspect incomplete input.
 //!
-//! [`parse_expression`] stores nonempty significant input as an opaque expression
-//! stub, retaining the whole source without validating expression grammar or
-//! separating declarations. Empty or trivia-only input is diagnosed.
-//! [`parse_definition`] and [`parse_let_binding`] recognize `def` and `let`
-//! headers with optional type annotations and opaque expression initializers.
+//! # Capabilities
 //!
-//! Inspect [`Lexed::tokens`] for the flat stream, or pass the result to [`group`]
-//! and use [`Cst::node`] and [`Cst::leaves`] to inspect groups and their tokens.
-//! Format [`Cst::tree`] with `{}` for an indented view with escaped token text.
-//! [`source`] provides source text and UTF-8 byte spans for token and node IDs.
-//! Keep IDs with their owning result; IDs from different sources are not
-//! interchangeable.
+//! - **Tokenize and group:** [`lex`] produces a flat token stream; [`group`]
+//!   organizes parentheses, brackets, and braces into a tree.
+//! - **Parse types:** [`parse_type`], [`parse_type_definition`], and
+//!   [`parse_type_annotation`] recognize individual types, definitions, and
+//!   annotations. Types include references, unions, intersections, tuples, records,
+//!   functions, and types defined by individual string or numeric literals.
+//! - **Recognize value headers:** [`parse_definition`] and [`parse_let_binding`]
+//!   recognize `def` and `let` declarations with optional type annotations and
+//!   opaque initializer storage.
+//! - **Inspect source:** use [`Cst`] for structure, source locations, diagnostics,
+//!   leaf traversal, source reconstruction, and formatted tree views.
 //!
-//! [`diagnostic`] provides structured errors and short messages without terminal
-//! or editor rendering. Tokenization and grouping alone do not establish grammar
-//! validity. Grammar parsing supports individual types, declarations, and annotations,
-//! not expression grammar or complete programs. Name resolution, type checking,
-//! and semantic validation are not provided. Recursive type nesting is bounded
-//! by [`MAX_TYPE_NESTING`].
+//! # Example
+//!
+//! Parse a type and print its tree for inspection:
+//!
+//! ```
+//! use phay_syntax::{lex, parse_type};
+//!
+//! let tree = parse_type(lex("Int | (String, Bool)"));
+//! assert!(tree.diagnostics().is_empty());
+//! println!("{}", tree.tree(tree.root()).unwrap());
+//! ```
+//!
+//! # Limits
+//!
+//! Parsers handle individual constructs, not complete programs. Expression
+//! handling, including [`parse_expression`] and value initializers, only stores
+//! opaque input; it does not validate expression grammar or separate later
+//! declarations. Name resolution, type checking, and semantic validation are not
+//! provided. This crate is specific to phay syntax and independent of `phay-typing`.
+//!
+//! Recursive type nesting is bounded by [`MAX_TYPE_NESTING`]. [`diagnostic`]
+//! provides structured errors and short messages, not source excerpts,
+//! line/column conversion, or terminal/editor rendering.
+//!
+//! The linked entry points document supported syntax and recovery; [`Cst`],
+//! [`source`], and [`token`] document tree access, source identity, and token
+//! representations.
 
 pub mod cst;
 pub mod diagnostic;

@@ -1,39 +1,32 @@
 # phay-syntax
 
-Lossless tokenization, delimiter grouping, and type/declaration parsing for phay.
-Use `lex` to obtain tokens, source locations, and lexical errors, then `group` to
-organize parentheses, brackets, and braces into a concrete syntax tree (CST).
-Tokens are the tree's leaves; groups contain those leaves and any nested groups.
+Lossless syntax processing for phay compilers and language tools.
 
-The representation is lossless: it preserves every source byte, including
-whitespace and comments (trivia) as well as malformed input. Errors are reported
-separately, without discarding tokens. Use `parse_type`, `parse_type_definition`, or
-`parse_type_annotation` instead of `group` to recognize one complete type,
-type declaration, or annotation. Grouping alone does not validate grammar; these
-parsers do not handle complete programs. `parse_definition` and
-`parse_let_binding` recognize `def` and `let` headers with opaque initializers.
-`parse_expression` retains input under an opaque expression node, checking only
-that something other than trivia is present. It does not validate expression grammar.
+This crate turns UTF-8 source into tokens and concrete syntax trees (CSTs).
+Trees preserve every source byte, including whitespace, comments, and malformed
+input. Errors are reported separately so callers can inspect incomplete input.
 
-This crate does not resolve names, check types, or perform semantic validation.
-It is independent of `phay-typing` and uses no lexer/parser library.
+## Capabilities
+
+- **Tokenize and group:** use `lex` for a flat token stream, or pass its result
+  to `group` to organize parentheses, brackets, and braces into a tree.
+- **Parse types:** recognize individual types, type definitions, and annotations.
+  Types include references, unions, intersections, tuples, records, functions,
+  and types defined by individual string or numeric literals.
+- **Recognize value headers:** parse `def` and `let` declarations with optional
+  type annotations and opaque initializer storage.
+- **Inspect source:** read tree structure, source locations, and structured
+  diagnostics; reconstruct source from token leaves or format a tree view.
 
 ## Example
 
-Tokenize and group a type definition, inspect its name token without resolving
-it, and reconstruct the source from the tree's leaves:
+Parse a type definition and reconstruct its source, including the comment:
 
 ```rust
-use phay_syntax::{group, lex, token::Token};
+use phay_syntax::{lex, parse_type_definition};
 
 let source = "type Count = Int // values\n";
-let lexed = lex(source);
-assert_eq!(lexed.tokens()[0], Token::Type);
-let name = lexed.token_id(2).unwrap();
-assert_eq!(lexed.source().slice(name), Some("Count"));
-
-let tree = group(lexed);
-assert_eq!(tree.source().slice(name), Some("Count")); // Token IDs survive grouping.
+let tree = parse_type_definition(lex(source));
 assert!(tree.diagnostics().is_empty());
 let reconstructed: String = tree.leaves(tree.root()).unwrap()
     .map(|id| tree.source().slice(id).unwrap())
@@ -41,20 +34,27 @@ let reconstructed: String = tree.leaves(tree.root()).unwrap()
 assert_eq!(reconstructed, source); // Includes the comment and line ending.
 ```
 
+## Limits
+
+- Parsers handle individual constructs, not complete programs. Expression handling,
+  including `parse_expression` and value initializers, only stores opaque input;
+  it does not validate expression grammar or separate later declarations.
+- Name resolution, type checking, and semantic validation are not provided.
+  This crate is specific to phay syntax and independent of `phay-typing`.
+- Recursive type nesting is bounded by `MAX_TYPE_NESTING`; see its Rustdoc
+  for the shared limit and recovery behavior.
+- Diagnostics provide source spans and short messages, not source excerpts,
+  line/column conversion, or terminal/editor rendering.
+
 ## Further reading
 
-- [DETAILS.md](DETAILS.md): component boundaries and design direction.
-- [Implementation notes](../../IMPLEMENTATION.md): unfinished work.
-- [`lex` Rustdoc](src/lexer.rs): lexical rules and recovery.
-- [`token`](src/token.rs): token representations and fixed vocabulary.
-- [`group` Rustdoc](src/cst/group.rs): delimiter grouping and recovery.
-- [`parse_type`, `parse_type_definition`, and `parse_type_annotation` Rustdoc](src/parser/mod.rs):
-  supported type forms, definition bodies and parameters, and annotation boundaries.
-- [`parse_expression`, `parse_definition`, and `parse_let_binding` Rustdoc](src/parser/mod.rs):
-  opaque expression storage, value-declaration headers, initializer boundaries, and recovery.
-- [`Cst` Rustdoc](src/cst/mod.rs): tree structure, traversal, reconstruction, and rendering.
-- [`source`](src/source.rs) and [`diagnostic`](src/diagnostic.rs): locations, identities, and errors.
-- API documentation: run `cargo doc -p phay-syntax --open` from the workspace root.
+- API reference: [`lex`](src/lexer.rs), [`group`](src/cst/group.rs),
+  [parsing entry points](src/parser/mod.rs), and [`Cst`](src/cst/mod.rs)
+  document supported syntax, recovery, and tree access. Run
+  `cargo doc -p phay-syntax --open` from the workspace root for rendered Rustdoc.
+- [DETAILS.md](DETAILS.md): architecture, representations, and algorithm choices.
+- [Implementation notes](../../IMPLEMENTATION.md): unfinished work, limitations,
+  and investigations.
 
 ## License
 
