@@ -18,6 +18,10 @@ pub(super) enum GrammarKind {
     LetBinding,
     /// One expression wrapping its recognized form.
     Expression,
+    /// A real minus and its operand, possibly incomplete.
+    UnaryExpression,
+    /// Two operands and a real infix operator, possibly incomplete.
+    BinaryExpression,
     /// One original string token used as a value expression, with leading trivia.
     StringLiteralExpression,
     /// One original numeric token used as a value expression, with leading trivia.
@@ -53,7 +57,7 @@ pub(super) enum GrammarKind {
     Type,
     /// One original string literal token used as a singleton type, with leading trivia.
     StringLiteralType,
-    /// One original numeric literal token used as a singleton type, with leading trivia.
+    /// A signed integer/decimal or rational singleton, retaining original tokens.
     NumericLiteralType,
     /// A tuple around one original parenthesis group, including empty/singleton tuples.
     Tuple,
@@ -114,9 +118,10 @@ impl Recovery {
 }
 
 /// A grammar boundary at a raw cursor position, never a token index or source ID.
-/// Balanced, nested, position-ordered events cover half-open ranges of original
-/// children, retaining punctuation and trivia between nested rule boundaries.
-/// Positions are ordered within each scope; GroupStart/GroupEnd explicitly
+/// Balanced start/finish boundaries and completed-operand wraps cover half-open
+/// ranges of original children, retaining punctuation and trivia.
+/// Consumed positions are ordered within each scope; wrap starts refer backward.
+/// GroupStart/GroupEnd explicitly
 /// switch scopes, so equal positions in different scopes mean different children.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Event {
@@ -126,6 +131,14 @@ pub(super) enum Event {
     Start { kind: GrammarKind, position: usize },
     /// Ends the most recently started node after its last consumed child.
     Finish { position: usize },
+    /// Wraps the completed suffix starting at `start`, including original gaps.
+    /// Unlike Start, this is emitted after its children. The sink moves only direct
+    /// children into the new node; no prior events or descendants are shifted.
+    Wrap {
+        kind: GrammarKind,
+        start: usize,
+        position: usize,
+    },
     /// Enters a real fixed group's interior at this outer raw position.
     GroupStart { position: usize },
     /// Finishes the current group scope, retaining its remaining trivia and closer.

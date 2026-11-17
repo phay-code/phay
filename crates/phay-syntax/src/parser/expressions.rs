@@ -1,9 +1,11 @@
-//! Primary and postfix expression recognition within one cursor scope.
+//! Operator, primary, and postfix recognition within one cursor scope.
 //!
 //! Literals and identifiers retain original tokens. Grouping, tuples,
 //! collections, records, calls, and indices enter groups under one expression-only
 //! depth budget. Postfix suffixes form a flat, left-to-right chain without recursive
 //! descent per suffix or shifting already-emitted events.
+//! Prefix/infix operations use an explicit stack and completed-operand wrap events;
+//! operator count adds neither recursive recognition nor recursive ownership.
 
 use super::grammar::{
     Event, GrammarKind, Recovery, at_group, at_parentheses, parse_group, parse_group_items,
@@ -26,7 +28,7 @@ pub(super) fn parse_expression(
 }
 
 /// Recognizes an expression without consuming a caller-owned boundary.
-/// The boundary applies to this scope's primary/suffix starts and projection
+/// The boundary applies to this scope's operands, operators, suffix starts, and projection
 /// names, including during recovery. Nested groups use their own expression rules.
 /// Initial failure leaves the cursor, events, and recovery unchanged.
 pub(super) fn parse_expression_until(
@@ -39,44 +41,132 @@ pub(super) fn parse_expression_until(
         return Err(cursor.error(Expected::Item("expression")));
     }
     parse_node(GrammarKind::Expression, cursor, events, |cursor, events| {
-        let marker = events.len();
-        let position = cursor.position();
-        events.push(Event::Placeholder);
-        parse_primary(cursor, events, recovery)?;
-        let mut postfix = false;
-        while !boundary(cursor) && starts_suffix(cursor) {
-            if !postfix {
-                events[marker] = Event::Start {
-                    kind: GrammarKind::PostfixExpression,
-                    position,
-                };
-                postfix = true;
+        let mut operators: Vec<Operator> = Vec::new();
+        loop {
+            while !boundary(cursor) && cursor.at(&Token::Minus) {
+                operators.push(Operator {
+                    kind: GrammarKind::UnaryExpression,
+                    precedence: 8,
+                    start: cursor.position(),
+                });
+                cursor.bump();
             }
-            if cursor.at(&Token::Dot) {
-                parse_projection(cursor, events, recovery, &boundary)?;
-            } else {
-                let kind = if at_parentheses(cursor) {
-                    GrammarKind::CallSuffix
-                } else {
-                    GrammarKind::IndexSuffix
-                };
-                parse_group(
-                    kind,
-                    cursor,
-                    events,
-                    recovery,
-                    parse_elements,
-                    starts_expression,
-                )?;
+            let mut start = cursor.position();
+            if boundary(cursor) || !starts_primary(cursor) {
+                recovery.report_once(cursor.error(Expected::Item("expression")));
+                break;
             }
-        }
-        if postfix {
-            events.push(Event::Finish {
-                position: cursor.position(),
+            parse_postfix(cursor, events, recovery, &boundary)?;
+            if boundary(cursor) {
+                break;
+            }
+            let Some((precedence, right)) = binary_precedence(cursor.peek_token()) else {
+                break;
+            };
+            while operators.last().is_some_and(|op| {
+                op.precedence > precedence || (op.precedence == precedence && !right)
+            }) {
+                let op = operators.pop().unwrap();
+                start = op.start;
+                op.finish(cursor, events);
+            }
+            operators.push(Operator {
+                kind: GrammarKind::BinaryExpression,
+                precedence,
+                start,
             });
+            cursor.bump();
+        }
+        while let Some(op) = operators.pop() {
+            op.finish(cursor, events);
         }
         Ok(())
     })
+}
+
+/// A pending prefix/infix operation; explicit stacks keep chains nonrecursive.
+struct Operator {
+    kind: GrammarKind,
+    precedence: u8,
+    start: usize,
+}
+
+impl Operator {
+    /// Reduces one real operator over the completed source suffix in this scope.
+    fn finish(self, cursor: &Cursor<'_>, events: &mut Vec<Event>) {
+        events.push(Event::Wrap {
+            kind: self.kind,
+            start: self.start,
+            position: cursor.position(),
+        });
+    }
+}
+
+/// Returns precedence and right-associativity; higher numbers bind tighter.
+/// Unary minus sits between power and multiplication.
+fn binary_precedence(token: Option<&Token>) -> Option<(u8, bool)> {
+    Some((
+        match token? {
+            Token::PipePipe => 1,
+            Token::AmpersandAmpersand => 2,
+            Token::EqualsEquals | Token::BangEquals => 3,
+            Token::LessThan
+            | Token::LessThanEquals
+            | Token::GreaterThan
+            | Token::GreaterThanEquals => 4,
+            Token::Plus | Token::Minus => 5,
+            Token::Star | Token::Slash | Token::Percent => 6,
+            Token::Caret => return Some((9, true)),
+            _ => return None,
+        },
+        false,
+    ))
+}
+
+/// One primary followed by a flat postfix chain, before any operators.
+fn parse_postfix(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+    boundary: &impl Fn(&Cursor<'_>) -> bool,
+) -> Result<(), ParseError> {
+    let marker = events.len();
+    let position = cursor.position();
+    events.push(Event::Placeholder);
+    parse_primary(cursor, events, recovery)?;
+    let mut postfix = false;
+    while !boundary(cursor) && starts_suffix(cursor) {
+        if !postfix {
+            events[marker] = Event::Start {
+                kind: GrammarKind::PostfixExpression,
+                position,
+            };
+            postfix = true;
+        }
+        if cursor.at(&Token::Dot) {
+            parse_projection(cursor, events, recovery, boundary)?;
+        } else {
+            let kind = if at_parentheses(cursor) {
+                GrammarKind::CallSuffix
+            } else {
+                GrammarKind::IndexSuffix
+            };
+            parse_group(
+                kind,
+                cursor,
+                events,
+                recovery,
+                parse_elements,
+                starts_expression,
+            )?;
+        }
+    }
+    if postfix {
+        events.push(Event::Finish {
+            position: cursor.position(),
+        });
+    }
+    Ok(())
 }
 
 /// Recognizes one already-selected primary, preserving original group structure.
@@ -159,8 +249,12 @@ fn parse_projection(
     )
 }
 
-/// Literals, identifiers, and fixed delimiter groups start primary expressions.
+/// A unary minus or primary form can start an expression.
 pub(super) fn starts_expression(cursor: &Cursor<'_>) -> bool {
+    cursor.at(&Token::Minus) || starts_primary(cursor)
+}
+
+fn starts_primary(cursor: &Cursor<'_>) -> bool {
     matches!(
         cursor.peek_token(),
         Some(Token::StringLiteral(_) | Token::NumericLiteral(_) | Token::Identifier(_))
@@ -246,6 +340,130 @@ mod tests {
     use crate::{group, lex};
     use proptest::prelude::*;
 
+    /// A compact structural view for baseline precedence tests, not evaluation.
+    fn operator_shape(cst: &Cst, id: CstId) -> String {
+        let node = cst.node(id).unwrap();
+        let forms: Vec<_> = node
+            .children()
+            .iter()
+            .copied()
+            .filter(|id| cst.node(*id).is_some())
+            .collect();
+        match node.kind() {
+            CstKind::Expression => operator_shape(cst, forms[0]),
+            CstKind::UnaryExpression => format!("(-{})", operator_shape(cst, forms[0])),
+            CstKind::BinaryExpression => {
+                let operator = node
+                    .children()
+                    .iter()
+                    .find(|id| {
+                        cst.token(**id)
+                            .is_some_and(|token| !matches!(token, Token::Trivia(_)))
+                    })
+                    .unwrap();
+                format!(
+                    "({}{}{})",
+                    operator_shape(cst, forms[0]),
+                    cst.source().slice(*operator).unwrap(),
+                    operator_shape(cst, forms[1])
+                )
+            }
+            CstKind::ParenthesizedExpression => {
+                let expression = child(cst, forms[0], CstKind::Expression).unwrap();
+                format!("group({})", operator_shape(cst, expression))
+            }
+            CstKind::NumericLiteralExpression | CstKind::IdentifierExpression => {
+                let token = node
+                    .children()
+                    .iter()
+                    .find(|id| !matches!(cst.token(**id), Some(Token::Trivia(_))))
+                    .unwrap();
+                cst.source().slice(*token).unwrap().into()
+            }
+            _ => cst.source().slice(id).unwrap().trim().into(),
+        }
+    }
+
+    #[test]
+    fn operators_follow_precedence_associativity_and_negation_binding() {
+        for (source, expected) in [
+            ("a+b*c", "(a+(b*c))"),
+            (" a /*é*/ + /*🦀*/ b * c //tail\n", "(a+(b*c))"),
+            ("a*b+c", "((a*b)+c)"),
+            ("a-b-c", "((a-b)-c)"),
+            ("a/b%c*d", "(((a/b)%c)*d)"),
+            ("a^b^c", "(a^(b^c))"),
+            ("-2^2", "(-(2^2))"),
+            ("(-2)^2", "(group((-2))^2)"),
+            ("2^-3", "(2^(-3))"),
+            ("2^-3^4", "(2^(-(3^4)))"),
+            ("--x^y*z", "((-(-(x^y)))*z)"),
+            ("a+-b", "(a+(-b))"),
+            ("a--b", "(a-(-b))"),
+            ("a+b<c*d==e!=f&&g||h", "((((((a+b)<(c*d))==e)!=f)&&g)||h)"),
+            ("a<b<=c>d>=e", "((((a<b)<=c)>d)>=e)"),
+            ("a==b!=c", "((a==b)!=c)"),
+            ("a||b||c", "((a||b)||c)"),
+            ("a&&b&&c", "((a&&b)&&c)"),
+            ("a||b&&c", "(a||(b&&c))"),
+            ("-f(x)[i].value^g().x", "(-(f(x)[i].value^g().x))"),
+            ("(-f)(x)+[a,b][i]", "((-f)(x)+[a,b][i])"),
+        ] {
+            let cst = checked(source);
+            assert!(cst.diagnostics().is_empty(), "{source:?}");
+            let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+            assert_eq!(operator_shape(&cst, expression), expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn numeric_types_and_values_share_tokens_but_not_operator_structure() {
+        for source in [
+            "-2",
+            "- 2",
+            "-/*é*/001.0200",
+            "1/2",
+            "1 / 2",
+            "-1/0",
+            "- /*é*/ 001 / /*🦀*/ 000",
+        ] {
+            let lexed = lex(source);
+            let tokens = lexed.tokens().to_vec();
+            let ty = assert_parse_with(source, crate::parse_type);
+            let value = checked(source);
+            assert!(ty.diagnostics().is_empty(), "{source:?}");
+            assert!(value.diagnostics().is_empty(), "{source:?}");
+            let type_wrapper = child(&ty, ty.root(), CstKind::Type).unwrap();
+            child(&ty, type_wrapper, CstKind::NumericLiteralType).unwrap();
+            let expression = child(&value, value.root(), CstKind::Expression).unwrap();
+            let kind = if tokens.contains(&Token::Slash) {
+                CstKind::BinaryExpression
+            } else {
+                CstKind::UnaryExpression
+            };
+            child(&value, expression, kind).unwrap();
+            for cst in [&ty, &value] {
+                assert_eq!(cst.tokens(), tokens);
+                for index in 0..tokens.len() {
+                    let id = cst.token_id(index).unwrap();
+                    assert_eq!(id, lexed.token_id(index).unwrap());
+                    assert_eq!(cst.source().span(id), lexed.source().span(id));
+                }
+            }
+        }
+        for source in ["1 / 2.0", "1/-2", "--2"] {
+            assert!(checked(source).diagnostics().is_empty());
+            assert!(
+                !assert_parse_with(source, crate::parse_type)
+                    .diagnostics()
+                    .is_empty()
+            );
+        }
+        for source in ["+1", "!x", "a&b", "a|b"] {
+            assert!(!checked(source).diagnostics().is_empty());
+        }
+    }
+
     /// Checks losslessness, independent expression recognition, and group metadata.
     fn checked(source: &str) -> Cst {
         let cst = assert_parse_with(source, crate::parse_expression);
@@ -278,6 +496,39 @@ mod tests {
     /// braces require `name:` before each value. CST-shape tests separately
     /// distinguish grouping and tuples.
     fn reference_expression(tokens: &[&Token], position: &mut usize, depth: usize) -> bool {
+        loop {
+            while matches!(tokens.get(*position), Some(Token::Minus)) {
+                *position += 1;
+            }
+            if !reference_postfix(tokens, position, depth) {
+                return false;
+            }
+            if !matches!(
+                tokens.get(*position),
+                Some(
+                    Token::Plus
+                        | Token::Minus
+                        | Token::Star
+                        | Token::Slash
+                        | Token::Percent
+                        | Token::Caret
+                        | Token::AmpersandAmpersand
+                        | Token::PipePipe
+                        | Token::EqualsEquals
+                        | Token::BangEquals
+                        | Token::LessThan
+                        | Token::GreaterThan
+                        | Token::LessThanEquals
+                        | Token::GreaterThanEquals
+                )
+            ) {
+                return true;
+            }
+            *position += 1;
+        }
+    }
+
+    fn reference_postfix(tokens: &[&Token], position: &mut usize, depth: usize) -> bool {
         match tokens.get(*position) {
             Some(Token::StringLiteral(_) | Token::NumericLiteral(_) | Token::Identifier(_)) => {
                 *position += 1;
@@ -363,11 +614,19 @@ mod tests {
     fn literal_ids(cst: &Cst) -> (CstId, CstId, CstId) {
         let expression = child(cst, cst.root(), CstKind::Expression).unwrap();
         let form = cst.node(expression).unwrap().children()[0];
-        let literal = if cst.node(form).unwrap().kind() == CstKind::PostfixExpression {
-            cst.node(form).unwrap().children()[0]
-        } else {
-            form
-        };
+        let mut literal = form;
+        while !matches!(
+            cst.node(literal).unwrap().kind(),
+            CstKind::StringLiteralExpression | CstKind::NumericLiteralExpression
+        ) {
+            literal = *cst
+                .node(literal)
+                .unwrap()
+                .children()
+                .iter()
+                .find(|id| cst.node(**id).is_some())
+                .unwrap();
+        }
         let token = *cst.node(literal).unwrap().children().last().unwrap();
         (expression, literal, token)
     }
@@ -377,9 +636,7 @@ mod tests {
         match token {
             Token::StringLiteral(text)
             | Token::NumericLiteral(
-                NumericLiteral::Integer(text)
-                | NumericLiteral::Decimal(text)
-                | NumericLiteral::Rational(text),
+                NumericLiteral::Integer(text) | NumericLiteral::Decimal(text),
             ) => text,
             _ => unreachable!("literal recipes only"),
         }
@@ -1057,7 +1314,7 @@ mod tests {
             "([a,b],).field()",
             "42()[].field",
         ] {
-            for boundary in [", next", "> next", "| next", "& next", "-> next", "= next"] {
+            for boundary in [", next", "| next", "& next", "-> next", "= next"] {
                 let source = format!("name = /*lead*/ {text} /*gap*/ {boundary}");
                 let cst = group(lex(&source));
                 let before = cst.tree(cst.root()).unwrap().to_string();
@@ -1424,29 +1681,17 @@ mod tests {
     fn numeric_expression_variants_preserve_zeros_signs_and_unbounded_spellings() {
         for (texts, make) in [
             (
-                &["0", "-0", "000", "-0042", "123456789012345678901234567890"][..],
+                &["0", "000", "0042", "123456789012345678901234567890"][..],
                 NumericLiteral::Integer as fn(String) -> NumericLiteral,
             ),
             (
                 &[
                     "0.0",
-                    "-0.0",
                     "001.0200",
-                    "-000.000",
+                    "000.000",
                     "12345678901234567890.0000000001",
                 ],
                 NumericLiteral::Decimal,
-            ),
-            (
-                &[
-                    "0/0",
-                    "1/0",
-                    "-0/00",
-                    "002/004",
-                    "-123/456",
-                    "99999999999999999999/000",
-                ],
-                NumericLiteral::Rational,
             ),
         ] {
             for text in texts {
@@ -1460,12 +1705,72 @@ mod tests {
         let digits = "9".repeat(4096);
         for expected in [
             Token::NumericLiteral(NumericLiteral::Integer(digits.clone())),
-            Token::NumericLiteral(NumericLiteral::Decimal(format!("-{digits}.{digits}"))),
-            Token::NumericLiteral(NumericLiteral::Rational(format!("{digits}/0"))),
+            Token::NumericLiteral(NumericLiteral::Decimal(format!("{digits}.{digits}"))),
         ] {
             let cst = checked(spelling(&expected));
             assert!(cst.diagnostics().is_empty());
             assert_literal(&cst, &expected, "", "");
+        }
+        for text in [
+            "-0".into(),
+            "-0042".into(),
+            "-0.0".into(),
+            "-000.000".into(),
+            "0/0".into(),
+            "1/0".into(),
+            "-0/00".into(),
+            "002/004".into(),
+            "-123/456".into(),
+            "99999999999999999999/000".into(),
+            format!("-{digits}.{digits}"),
+            format!("{digits}/0"),
+        ] {
+            let mut expected = Vec::new();
+            let unsigned = if let Some(unsigned) = text.strip_prefix('-') {
+                expected.push(Token::Minus);
+                unsigned
+            } else {
+                text.as_str()
+            };
+            if let Some((numerator, denominator)) = unsigned.split_once('/') {
+                expected.extend([
+                    Token::NumericLiteral(NumericLiteral::Integer(numerator.into())),
+                    Token::Slash,
+                    Token::NumericLiteral(NumericLiteral::Integer(denominator.into())),
+                ]);
+            } else {
+                expected.push(Token::NumericLiteral(if unsigned.contains('.') {
+                    NumericLiteral::Decimal(unsigned.into())
+                } else {
+                    NumericLiteral::Integer(unsigned.into())
+                }));
+            }
+            let source = format!(" /*é🦀*/ {text} //tail\r\n");
+            let cst = checked(&source);
+            assert!(cst.diagnostics().is_empty(), "{source:?}");
+            let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+            child(
+                &cst,
+                expression,
+                if unsigned.contains('/') {
+                    CstKind::BinaryExpression
+                } else {
+                    CstKind::UnaryExpression
+                },
+            )
+            .unwrap();
+            let actual: Vec<_> = cst
+                .leaves(expression)
+                .unwrap()
+                .filter_map(|id| cst.token(id))
+                .filter(|token| !matches!(token, Token::Trivia(_)))
+                .cloned()
+                .collect();
+            assert_eq!(actual, expected);
+            assert_eq!(
+                cst.source().slice(expression),
+                Some(format!(" /*é🦀*/ {text}").as_str())
+            );
         }
     }
 
@@ -1497,14 +1802,7 @@ mod tests {
             ("0x10", Expected::EndOfInput, "x10", "0"),
             ("1_000", Expected::EndOfInput, "_000", "1"),
             ("1.", Expected::Item("identifier"), "", "1"),
-            ("1/", Expected::EndOfInput, "/", "1"),
-            ("1 / 2", Expected::EndOfInput, "/", "1"),
-            ("1/-2", Expected::EndOfInput, "/", "1"),
-            ("1.0/2", Expected::EndOfInput, "/", "1.0"),
-            ("1/2.0", Expected::Item("identifier"), "0", "1/2"),
-            ("- 1", Expected::Item("expression"), "-", "1"),
-            ("-/*gap*/1", Expected::Item("expression"), "-", "1"),
-            ("--1", Expected::Item("expression"), "-", "-1"),
+            ("1/", Expected::Item("expression"), "", "1"),
             ("+1", Expected::Item("expression"), "+", "1"),
             (".5", Expected::Item("expression"), ".", "5"),
         ] {
@@ -1564,7 +1862,7 @@ mod tests {
                 "<{name: (1, 2), value: [3]}>",
                 Some("5"),
             ),
-            ("<1, <2>> -3.0", "<1, <2>>", Some("-3.0")),
+            ("<1, <2>> -3.0", "<1, <2>>", Some("3.0")),
             ("<{x: <1}> \"ok\"", "<{x: <1}>", Some("\"ok\"")),
             ("def = \"value\"", "def =", Some("\"value\"")),
             ("<{x: (1, 2)}>", "<{x: (1, 2)}>", None),
@@ -1692,7 +1990,7 @@ mod tests {
     #[test]
     fn literal_recognition_leaves_punctuation_and_existing_recovery_state_untouched() {
         for text in ["\"é\"", "-42", "001.0200", "-1/0", "\"bad\\q\""] {
-            for suffix in [", next", "> next", "| next", "& next", "-> next", "= next"] {
+            for suffix in [", next", "| next", "& next", "-> next", "= next"] {
                 let source = format!(" /*lead*/ {text} /*gap*/ {suffix}");
                 let cst = group(lex(&source));
                 let before = cst.tree(cst.root()).unwrap().to_string();
@@ -1709,7 +2007,9 @@ mod tests {
                 assert!(starts_expression(&cursor));
                 parse_expression(&mut cursor, &mut events, &mut recovery).unwrap();
                 assert_eq!(events[0], Event::Placeholder);
-                assert_eq!(events.len(), 6);
+                let expected_events =
+                    6 + usize::from(text.starts_with('-')) + if text.contains('/') { 4 } else { 0 };
+                assert_eq!(events.len(), expected_events);
                 assert_eq!(recovery.depth, crate::MAX_TYPE_NESTING);
                 assert_eq!(recovery.diagnostics, diagnostics);
                 let consumed: String = cursor
@@ -1735,8 +2035,8 @@ mod tests {
         for (literal, kind) in [
             ("\"ok\"", CstKind::StringLiteralExpression),
             ("42", CstKind::NumericLiteralExpression),
-            ("-001.0200", CstKind::NumericLiteralExpression),
-            ("-123/000", CstKind::NumericLiteralExpression),
+            ("-001.0200", CstKind::UnaryExpression),
+            ("-123/000", CstKind::BinaryExpression),
         ] {
             let source = format!(" /*lead*/ {literal} //tail\n");
             let cst = checked(&source);
@@ -1819,7 +2119,6 @@ mod tests {
             "@",
             "([)]",
             "42 43",
-            "1 / 2",
             "def first = x\nlet second = y",
             "x\n\ntype Alias = A",
             "let =\ndef :\nlet third =",
@@ -1953,15 +2252,10 @@ mod tests {
     /// Generates expected tokens directly from spelling recipes, not the lexer.
     fn scalar_literals() -> impl Strategy<Value = Token> {
         prop_oneof![
-            "-?[0-9]{1,40}".prop_map(|text| Token::NumericLiteral(NumericLiteral::Integer(text))),
-            ("-?[0-9]{1,40}", "[0-9]{1,40}").prop_map(|(whole, fraction)| Token::NumericLiteral(
+            "[0-9]{1,40}".prop_map(|text| Token::NumericLiteral(NumericLiteral::Integer(text))),
+            ("[0-9]{1,40}", "[0-9]{1,40}").prop_map(|(whole, fraction)| Token::NumericLiteral(
                 NumericLiteral::Decimal(format!("{whole}.{fraction}"))
             )),
-            ("-?[0-9]{1,40}", "[0-9]{1,40}").prop_map(|(numerator, denominator)| {
-                Token::NumericLiteral(NumericLiteral::Rational(format!(
-                    "{numerator}/{denominator}"
-                )))
-            }),
             prop::collection::vec(
                 prop::sample::select(vec![
                     "a",

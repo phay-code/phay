@@ -16,6 +16,8 @@
 //! - **Parse values:** [`parse_expression`] recognizes literals, identifiers,
 //!   parenthesized grouping, tuples, collections, records, and left-to-right
 //!   projection, call, and index chains.
+//!   Unary negation and binary operators use conventional arithmetic and boolean
+//!   precedence.
 //!   [`parse_definition`] and [`parse_let_binding`] recognize `def` and `let`
 //!   declarations with optional type annotations and expression initializers.
 //! - **Inspect source:** use [`Cst`] for structure, source locations, diagnostics,
@@ -36,8 +38,8 @@
 //! # Limits
 //!
 //! Parsers handle individual constructs, not complete programs. Expression
-//! grammar, including value initializers, does not support infix operators or
-//! function expressions.
+//! grammar, including value initializers, does not support function expressions,
+//! unary `+`, logical `!`, or bitwise operators.
 //! Name resolution, type checking, and semantic validation are not provided.
 //! This crate is specific to phay syntax and independent of `phay-typing`.
 //!

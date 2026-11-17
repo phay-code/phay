@@ -16,6 +16,7 @@ definitions, tuples, collections, records, function types, and string and numeri
 singleton types and standalone annotations with optional type parameters.
 Expression parsing recognizes scalar literals, identifiers, grouping, tuples,
 collections, and records with left-to-right projection, call, and index chains,
+unary negation, and arithmetic/comparison/equality/boolean binary operators,
 including in `def`/`let` initializers. Other expression forms and a program-level
 parser remain.
 Keep recovery local as more grammatical contexts become available; the standalone
@@ -43,6 +44,11 @@ String literal decoding and singleton-type interpretation belong to later stages
 Literal expressions likewise retain spelling without decoding or evaluation.
 Numeric conversion and rational zero-denominator validation also belong to later
 compiler stages.
+Operator operand types, exact-division semantics, negative remainder behavior,
+short-circuit evaluation, and comparison/equality-chain diagnostics likewise
+belong to later stages. Unary `+`, logical `!`, and bitwise operators remain
+unimplemented. Harden operator operand recovery and extend recursive shape and
+stress tests for operator combinations.
 Receiver support for projection, calling, and indexing, and argument/index arity
 checks likewise belong to later stages; syntax accepts empty index lists.
 Collection syntax preserves element order and duplicates; collection-type
@@ -55,7 +61,7 @@ limit or replacing recursive recognition; rejected text is retained and skipped
 iteratively.
 Expression grouping, tuple/collection/record interiors, call arguments, and indices
 share a separate 64-level limit; rejected groups remain intact under error nodes.
-Flat postfix chains do not consume recursive depth.
+Postfix and operator chains do not consume recursive depth.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 
 ## Planned typing work

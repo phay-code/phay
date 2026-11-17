@@ -48,8 +48,8 @@ pub const MAX_TYPE_NESTING: usize = 64;
 ///
 /// Grouping, tuple, collection, record, call-argument, and index interiors share
 /// this budget, independently of [`MAX_TYPE_NESTING`]. Literals, identifiers, and
-/// successive postfix operations do not themselves consume it. A rejected
-/// group stays intact under an error node without entering its interior, and the
+/// successive postfix operations and operator chains do not themselves consume it.
+/// A rejected group stays intact under an error node without entering its interior, and the
 /// budget is restored for following elements and suffixes. This applies to
 /// standalone expressions and `def`/`let` initializers.
 pub const MAX_EXPRESSION_NESTING: usize = 64;
@@ -198,6 +198,12 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 /// checking singleton-type semantics. Malformed strings keep their literal-type
 /// shape and lexical diagnostics. Even `1/0` is valid syntax; denominator checks
 /// belong to later stages.
+///
+/// Numeric singletons use `["-"] (Decimal | Integer ["/" Integer])`, with
+/// whitespace/comments allowed between tokens: `- 2` and `1 / 2` are valid.
+/// The minus and slash remain direct token children of
+/// [`CstKind::NumericLiteralType`], not value-operator nodes. Decimal numerators,
+/// signed denominators, and repeated signs are not supported in rational types.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_type};
@@ -439,7 +445,15 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// Consumes lexical output and groups fixed delimiters before recognizing:
 ///
 /// ```text
-/// Expression     = Postfix
+/// Expression     = Or
+/// Or             = And { "||" And }
+/// And            = Equality { "&&" Equality }
+/// Equality       = Comparison { ("==" | "!=") Comparison }
+/// Comparison     = Addition { ("<" | "<=" | ">" | ">=") Addition }
+/// Addition       = Multiplication { ("+" | "-") Multiplication }
+/// Multiplication = Negation { ("*" | "/" | "%") Negation }
+/// Negation       = "-" Negation | Power
+/// Power          = Postfix [ "^" Negation ]
 /// Postfix        = Primary { Projection | Call | Index }
 /// Primary        = StringLiteral | NumericLiteral | Identifier
 ///                | Grouping | Tuple | Collection | Record
@@ -456,6 +470,23 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///
 /// Brackets above mean optional syntax, braces mean repetition, and quoted
 /// punctuation is literal.
+///
+/// # Operators
+///
+/// From highest to lowest, precedence is postfix operations, `^`, unary `-`,
+/// `* / %`, `+ -`, `< <= > >=`, `== !=`, `&&`, then `||`. Exponentiation
+/// associates right; all other binary operators associate left for CST construction.
+/// Thus `-2^2` means `-(2^2)`, `2^-3` is valid, and `a-b-c` means `(a-b)-c`.
+/// Comparison/equality chains such as `a < b < c` are accepted with left nesting;
+/// their validity belongs to later stages. Explicit grouping remains distinguishable.
+///
+/// Unary and binary forms retain real operator tokens under
+/// [`CstKind::UnaryExpression`] and [`CstKind::BinaryExpression`]. Their operand
+/// children are forms, not additional `Expression` wrappers. Numeric operands are
+/// unsigned integer/decimal tokens: `1/2` and `1 / 2` both parse as division.
+/// Whitespace and comments may separate any operator from its operands.
+/// Operand types, numeric conversion, exact-division semantics, remainder signs,
+/// zero checks, and short-circuit evaluation are not implemented here.
 ///
 /// # Primary forms
 ///
@@ -498,11 +529,12 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// [`CstKind::ProjectionSuffix`], [`CstKind::CallSuffix`], or [`CstKind::IndexSuffix`]
 /// nodes in source order, with trivia. Each suffix operates on the accumulated
 /// value to its left, rather than containing a receiver child. With no suffix,
-/// the primary appears directly under [`CstKind::Expression`], without a chain node.
+/// the primary appears without a chain node, possibly as an operator operand.
 ///
 /// [`CstKind::Expression`] wraps one recognized form and consumed leading trivia.
 /// Group-based forms retain their original delimiter group; its span excludes
-/// preceding trivia, which stays with the enclosing expression or postfix chain.
+/// preceding trivia, which stays with the enclosing expression, operator, or
+/// postfix chain.
 /// For calls and indices, inspect the suffix's sole group child for arguments,
 /// commas, trivia, and real delimiters. Delimiter accessors on the suffix itself
 /// return `None`. Trailing trivia stays under the root unless recovery includes it
@@ -510,21 +542,19 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// strings are not decoded and numbers are not converted, reduced, range-checked,
 /// or checked for zero denominators.
 /// Group interiors share [`MAX_EXPRESSION_NESTING`], independently of
-/// [`MAX_TYPE_NESTING`]. Flat postfix chains do not add recursive depth.
+/// [`MAX_TYPE_NESTING`]. Postfix and operator chains do not add recursive depth.
 ///
 /// These nodes describe values, distinct from the type nodes produced by
 /// [`parse_type`], including [`CstKind::StringLiteralType`] and
 /// [`CstKind::NumericLiteralType`] for the same spellings in type positions.
-/// Integer, decimal, and rational classification remains on the original
-/// [`crate::token::NumericLiteral`] token payload.
+/// Integer/decimal classification remains on the original
+/// [`crate::token::NumericLiteral`] token payload; signed/rational types combine tokens.
 ///
 /// # Limits
 ///
-/// Strings, integers, decimals, and rationals use the spellings documented by
-/// [`crate::lex`], including adjacent leading `-` signs on numbers. Names qualified
-/// with `::`, infix operators, and function expressions are not supported.
-/// In particular, `1/2` is a rational literal, but `1 / 2` requires
-/// division syntax, which is not implemented.
+/// Strings, integers, and decimals use the spellings documented by [`crate::lex`].
+/// Unary `+`, logical `!`, bitwise operators, names qualified with `::`, and
+/// function expressions are not supported.
 ///
 /// [`parse_definition`] and [`parse_let_binding`] use the same expression grammar
 /// for initializers. These entry points parse individual constructs, not programs.
@@ -546,6 +576,8 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// retain tuple shape even during recovery; other primary parentheses retain
 /// grouping shape. Call parentheses are not classified as grouping or tuple values.
 /// Unsupported or depth-rejected groups stay intact under error nodes.
+/// After an operator commits within an expression, a missing operand produces an
+/// expression expectation and an incomplete operator node, without synthetic tokens.
 /// Extra significant input after the expression produces an end-of-input error,
 /// not a second expression or declaration. Newlines are trivia, not separators.
 ///
@@ -651,7 +683,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// ```
 ///
 /// ```
-/// use phay_syntax::{cst::CstKind, lex, parse_expression, token::{NumericLiteral, Token}};
+/// use phay_syntax::{cst::CstKind, lex, parse_expression, token::Token};
 ///
 /// let source = " /*lead*/ -001/000 //tail\n";
 /// let cst = parse_expression(lex(source));
@@ -659,16 +691,16 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// let expression = cst.node(cst.root()).unwrap().children()[0];
 /// assert_eq!(cst.node(expression).unwrap().kind(), CstKind::Expression);
 /// assert_eq!(cst.source().slice(expression), Some(" /*lead*/ -001/000"));
-/// let literal = cst.node(expression).unwrap().children()[0];
-/// assert_eq!(cst.node(literal).unwrap().kind(), CstKind::NumericLiteralExpression);
-/// let token = *cst.node(literal).unwrap().children().last().unwrap();
-/// // The rational keeps its sign and zeros, without a denominator check.
-/// assert_eq!(cst.token(token),
-///     Some(&Token::NumericLiteral(NumericLiteral::Rational("-001/000".into()))));
+/// let division = cst.node(cst.node(expression).unwrap().children()[0]).unwrap();
+/// assert_eq!(division.kind(), CstKind::BinaryExpression);
+/// assert!(division.children().iter().any(|id| cst.token(*id) == Some(&Token::Slash)));
+/// assert!(division.children().iter().any(|id|
+///     cst.node(*id).is_some_and(|node| node.kind() == CstKind::UnaryExpression)));
+/// // Division retains its tokens and zeros without evaluating or checking zero.
 /// for literal in [r#""hello""#, "42", "-1.5", "1/2"] {
 ///     assert!(parse_expression(lex(literal)).diagnostics().is_empty());
 /// }
-/// assert!(!parse_expression(lex("1 / 2")).diagnostics().is_empty());
+/// assert!(parse_expression(lex("1 / 2")).diagnostics().is_empty());
 /// assert!(!parse_expression(lex("42 43")).diagnostics().is_empty());
 /// ```
 ///
@@ -1388,13 +1420,14 @@ mod tests {
                             | CstKind::CollectionExpression
                             | CstKind::RecordExpression
                             | CstKind::PostfixExpression
+                            | CstKind::UnaryExpression
+                            | CstKind::BinaryExpression
                             | CstKind::Error
                     ));
                 }
                 if matches!(
                     node.kind(),
                     CstKind::StringLiteralType
-                        | CstKind::NumericLiteralType
                         | CstKind::StringLiteralExpression
                         | CstKind::NumericLiteralExpression
                         | CstKind::IdentifierExpression
@@ -1411,9 +1444,39 @@ mod tests {
                             CstKind::StringLiteralType | CstKind::StringLiteralExpression,
                             Some(Token::StringLiteral(_))
                         ) | (
-                            CstKind::NumericLiteralType | CstKind::NumericLiteralExpression,
+                            CstKind::NumericLiteralExpression,
                             Some(Token::NumericLiteral(_))
                         ) | (CstKind::IdentifierExpression, Some(Token::Identifier(_)))
+                    ));
+                }
+                if node.kind() == CstKind::NumericLiteralType {
+                    let tokens: Vec<_> = node
+                        .children()
+                        .iter()
+                        .map(|id| {
+                            cst.token(*id)
+                                .expect("numeric singleton children are tokens")
+                        })
+                        .filter(|token| !matches!(token, Token::Trivia(_)))
+                        .collect();
+                    let unsigned = if tokens.first() == Some(&&Token::Minus) {
+                        &tokens[1..]
+                    } else {
+                        assert!(!tokens.is_empty());
+                        &tokens[..]
+                    };
+                    assert!(matches!(
+                        unsigned,
+                        [] | [Token::NumericLiteral(_)]
+                            | [
+                                Token::NumericLiteral(crate::token::NumericLiteral::Integer(_)),
+                                Token::Slash
+                            ]
+                            | [
+                                Token::NumericLiteral(crate::token::NumericLiteral::Integer(_)),
+                                Token::Slash,
+                                Token::NumericLiteral(crate::token::NumericLiteral::Integer(_))
+                            ]
                     ));
                 }
                 if node.kind() == CstKind::PostfixExpression {

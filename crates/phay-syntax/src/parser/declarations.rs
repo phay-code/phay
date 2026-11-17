@@ -172,12 +172,19 @@ mod tests {
                         cst.node(value).unwrap().kind(),
                         if string {
                             CstKind::StringLiteralExpression
+                        } else if text.contains('/') {
+                            CstKind::BinaryExpression
+                        } else if text.starts_with('-') {
+                            CstKind::UnaryExpression
                         } else {
                             CstKind::NumericLiteralExpression
                         }
                     );
                     assert_eq!(
-                        *cst.node(value).unwrap().children().last().unwrap(),
+                        cst.leaves(value)
+                            .unwrap()
+                            .find(|id| !matches!(cst.token(*id), Some(Token::Trivia(_))))
+                            .unwrap(),
                         original
                     );
                     assert_eq!(cst.token(original), Some(&lexed.tokens()[index]));
@@ -185,7 +192,7 @@ mod tests {
                         cst.source().span(original),
                         Some(Span {
                             start: prefix.len(),
-                            end: prefix.len() + text.len(),
+                            end: prefix.len() + lexed.source().slice(original).unwrap().len(),
                         })
                     );
                     assert_eq!(
@@ -209,9 +216,29 @@ mod tests {
                             },
                         )
                         .unwrap();
-                        let token = *cst.node(literal).unwrap().children().last().unwrap();
+                        let token = cst
+                            .leaves(literal)
+                            .unwrap()
+                            .find(|id| !matches!(cst.token(*id), Some(Token::Trivia(_))))
+                            .unwrap();
                         assert_ne!(token, original);
                         assert_eq!(cst.token(token), cst.token(original));
+                        assert_eq!(
+                            cst.leaves(literal)
+                                .unwrap()
+                                .filter_map(|id| {
+                                    cst.token(id)
+                                        .filter(|token| !matches!(token, Token::Trivia(_)))
+                                })
+                                .collect::<Vec<_>>(),
+                            cst.leaves(value)
+                                .unwrap()
+                                .filter_map(|id| {
+                                    cst.token(id)
+                                        .filter(|token| !matches!(token, Token::Trivia(_)))
+                                })
+                                .collect::<Vec<_>>()
+                        );
                     }
                 }
             }
@@ -475,7 +502,7 @@ mod tests {
                         "LetBinding"
                     })
             );
-            child(&cst, expression, CstKind::NumericLiteralExpression).unwrap();
+            child(&cst, expression, CstKind::BinaryExpression).unwrap();
         }
     }
 

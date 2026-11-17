@@ -55,7 +55,7 @@ impl Scope {
     }
 }
 
-/// Materializes balanced events, with raw positions ordered within each scope.
+/// Materializes boundaries and wraps, with consumed positions ordered within each scope.
 /// Every grammar node consumes children, and group scopes cannot finish with an
 /// open grammar frame. Construction starts only after recognition cursors drop.
 pub(super) fn apply(cst: &mut Cst, events: &[Event], diagnostics: Vec<Diagnostic>) {
@@ -77,6 +77,8 @@ pub(super) fn apply(cst: &mut Cst, events: &[Event], diagnostics: Vec<Diagnostic
                     GrammarKind::Definition => CstKind::Definition,
                     GrammarKind::LetBinding => CstKind::LetBinding,
                     GrammarKind::Expression => CstKind::Expression,
+                    GrammarKind::UnaryExpression => CstKind::UnaryExpression,
+                    GrammarKind::BinaryExpression => CstKind::BinaryExpression,
                     GrammarKind::StringLiteralExpression => CstKind::StringLiteralExpression,
                     GrammarKind::NumericLiteralExpression => CstKind::NumericLiteralExpression,
                     GrammarKind::IdentifierExpression => CstKind::IdentifierExpression,
@@ -119,6 +121,41 @@ pub(super) fn apply(cst: &mut Cst, events: &[Event], diagnostics: Vec<Diagnostic
                     .pop()
                     .expect("finish must match a grammar start in this scope");
                 let id = cst.append_grammar_node(frame.kind, frame.children);
+                scope.attach(id);
+            }
+            Event::Wrap {
+                kind,
+                start,
+                position,
+            } => {
+                debug_assert!(start < position);
+                scope.advance(position);
+                let start = cst.source().span(scope.input[start]).unwrap().start;
+                let children = scope
+                    .frames
+                    .last_mut()
+                    .map(|frame| &mut frame.children)
+                    .unwrap_or(&mut scope.children);
+                let mut wrapped = Vec::new();
+                while children
+                    .last()
+                    .is_some_and(|id| cst.source().span(*id).unwrap().start >= start)
+                {
+                    wrapped.push(children.pop().unwrap());
+                }
+                debug_assert!(!wrapped.is_empty());
+                debug_assert!(
+                    children
+                        .last()
+                        .is_none_or(|id| cst.source().span(*id).unwrap().end <= start)
+                );
+                wrapped.reverse();
+                let kind = match kind {
+                    GrammarKind::UnaryExpression => CstKind::UnaryExpression,
+                    GrammarKind::BinaryExpression => CstKind::BinaryExpression,
+                    _ => unreachable!("only operator forms wrap completed operands"),
+                };
+                let id = cst.append_grammar_node(kind, wrapped);
                 scope.attach(id);
             }
             Event::GroupStart { position } => {

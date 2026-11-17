@@ -18,7 +18,7 @@ use super::grammar::{
     parse_group_items, parse_node, record_error, skip_to, skip_unexpected,
 };
 use super::{Cursor, Expected, ParseError, definitions, functions, records};
-use crate::token::{Delimiter, Token};
+use crate::token::{Delimiter, NumericLiteral, Token};
 
 /// Parses one `Type`. Unrecognized significant input fails
 /// with one "type" expectation without consumption. Valid recognition leaves
@@ -46,7 +46,11 @@ pub(super) fn starts_type(cursor: &Cursor<'_>) -> bool {
     matches!(
         cursor.peek_token(),
         Some(
-            Token::Identifier(_) | Token::Type | Token::StringLiteral(_) | Token::NumericLiteral(_)
+            Token::Identifier(_)
+                | Token::Type
+                | Token::StringLiteral(_)
+                | Token::NumericLiteral(_)
+                | Token::Minus
         )
     ) || at_parentheses(cursor)
         || at_group(cursor, Delimiter::Bracket)
@@ -159,8 +163,11 @@ fn parse_atom(
         parse_type_ref(cursor, events, recovery)
     } else if matches!(cursor.peek_token(), Some(Token::StringLiteral(_))) {
         parse_string_literal_type(cursor, events)
-    } else if matches!(cursor.peek_token(), Some(Token::NumericLiteral(_))) {
-        parse_numeric_literal_type(cursor, events)
+    } else if matches!(
+        cursor.peek_token(),
+        Some(Token::NumericLiteral(_) | Token::Minus)
+    ) {
+        parse_numeric_literal_type(cursor, events, recovery)
     } else {
         Err(cursor.error(Expected::Item("type")))
     }
@@ -187,22 +194,39 @@ fn parse_string_literal_type(
     )
 }
 
-/// Parses one numeric token as a singleton type, preserving its variant and
-/// spelling. No conversion, value validation, suffix, or recursive depth cost
-/// belongs here; the lexer already recognized the entire literal.
+/// Parses `["-"] (Decimal | Integer ["/" Integer])`, including inter-token trivia.
+/// A real minus or slash commits to an incomplete singleton on missing numbers.
+/// No conversion, denominator validation, or recursive depth cost belongs here.
 fn parse_numeric_literal_type(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
+    recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
-    if !matches!(cursor.peek_token(), Some(Token::NumericLiteral(_))) {
-        return Err(cursor.error(Expected::Item("type")));
-    }
     parse_node(
         GrammarKind::NumericLiteralType,
         cursor,
         events,
         |cursor, _| {
+            cursor.eat(&Token::Minus);
+            let integer = matches!(
+                cursor.peek_token(),
+                Some(Token::NumericLiteral(NumericLiteral::Integer(_)))
+            );
+            if !matches!(cursor.peek_token(), Some(Token::NumericLiteral(_))) {
+                recovery.report_once(cursor.error(Expected::Item("number")));
+                return Ok(());
+            }
             cursor.bump();
+            if integer && cursor.eat(&Token::Slash).is_some() {
+                if matches!(
+                    cursor.peek_token(),
+                    Some(Token::NumericLiteral(NumericLiteral::Integer(_)))
+                ) {
+                    cursor.bump();
+                } else {
+                    recovery.report_once(cursor.error(Expected::Item("integer")));
+                }
+            }
             Ok(())
         },
     )
@@ -1247,9 +1271,7 @@ mod tests {
             "1_000",
             "1u8",
             "1.2.3",
-            "1 / 2",
             "1/-2",
-            "- 42",
             "--42",
             "{ 42: A }",
             "type 42 = A",
@@ -1271,10 +1293,14 @@ mod tests {
 
     #[test]
     fn numeric_literal_nodes_preserve_the_original_variants_spelling_and_trivia() {
-        for (spelling, expected) in [
-            ("-007", NumericLiteral::Integer("-007".into())),
-            ("-001.0200", NumericLiteral::Decimal("-001.0200".into())),
-            ("-001/000", NumericLiteral::Rational("-001/000".into())),
+        for (spelling, number, expected) in [
+            ("-007", "007", NumericLiteral::Integer("007".into())),
+            (
+                "-001.0200",
+                "001.0200",
+                NumericLiteral::Decimal("001.0200".into()),
+            ),
+            ("-001/000", "001", NumericLiteral::Integer("001".into())),
         ] {
             let cst = checked(&format!(" /*é*/ {spelling} /*tail*/"));
             assert!(cst.diagnostics().is_empty());
@@ -1292,12 +1318,12 @@ mod tests {
                 cst.source().slice(literal),
                 Some(format!(" /*é*/ {spelling}").as_str())
             );
-            assert_eq!(cst.source().slice(token), Some(spelling));
+            assert_eq!(cst.source().slice(token), Some(number));
             assert_eq!(
                 cst.token(token),
                 Some(&Token::NumericLiteral(expected.clone()))
             );
-            assert_eq!(lowered(&cst, ty), Shape::NumericLiteral(expected));
+            assert_eq!(lowered(&cst, ty), Shape::NumericLiteral(spelling.into()));
         }
         let cst = checked(" /*é*/ -001/000 /*tail*/");
         assert_eq!(
@@ -1309,7 +1335,10 @@ mod tests {
                 "      Trivia \" \"\n",
                 "      Trivia \"/*é*/\"\n",
                 "      Trivia \" \"\n",
-                "      Rational \"-001/000\"\n",
+                "      Minus \"-\"\n",
+                "      Integer \"001\"\n",
+                "      Slash \"/\"\n",
+                "      Integer \"000\"\n",
                 "  Trivia \" \"\n",
                 "  Trivia \"/*tail*/\"",
             )
@@ -1332,31 +1361,29 @@ mod tests {
 
     #[test]
     fn numeric_literal_operands_follow_precedence_and_definition_body_association() {
-        let integer = |text: &str| Shape::NumericLiteral(NumericLiteral::Integer(text.into()));
-        let decimal = |text: &str| Shape::NumericLiteral(NumericLiteral::Decimal(text.into()));
-        let rational = |text: &str| Shape::NumericLiteral(NumericLiteral::Rational(text.into()));
+        let numeric = |text: &str| Shape::NumericLiteral(text.into());
         for (source, expected) in [
             (
                 "0 | -1.5 & A",
                 Shape::Union(vec![
-                    integer("0"),
-                    Shape::Intersection(vec![decimal("-1.5"), Shape::Ref(vec![])]),
+                    numeric("0"),
+                    Shape::Intersection(vec![numeric("-1.5"), Shape::Ref(vec![])]),
                 ]),
             ),
             (
                 r#"(0 | -1/2) & "s""#,
                 Shape::Intersection(vec![
-                    Shape::Union(vec![integer("0"), rational("-1/2")]),
+                    Shape::Union(vec![numeric("0"), numeric("-1/2")]),
                     Shape::StringLiteral(r#""s""#.into()),
                 ]),
             ),
             (
                 "-1 & type Tag = -1.5 | -1/0",
                 Shape::Intersection(vec![
-                    integer("-1"),
+                    numeric("-1"),
                     Shape::Declaration(Some(Box::new(Shape::Union(vec![
-                        decimal("-1.5"),
-                        rational("-1/0"),
+                        numeric("-1.5"),
+                        numeric("-1/0"),
                     ])))),
                 ]),
             ),
@@ -1836,7 +1863,7 @@ mod tests {
     fn missing_intersection_operands_preserve_unions_and_enclosing_list_boundaries() {
         for (source, expected) in [
             ("A &", Expected::Item("type")),
-            ("A && B", Expected::Item("type")),
+            ("A && B", Expected::EndOfInput),
             ("Box<A &, B>", Expected::Item("type")),
             ("(A &, B)", Expected::Item("type")),
             ("(A &)", Expected::Item("type")),
@@ -2504,8 +2531,8 @@ mod tests {
     enum Shape {
         /// Exact literal spelling, not its decoded string value.
         StringLiteral(String),
-        /// Original numeric variant and spelling, without value interpretation.
-        NumericLiteral(NumericLiteral),
+        /// Composite numeric singleton spelling, excluding trivia and interpretation.
+        NumericLiteral(String),
         Ref(Vec<Shape>),
         RefWithTuple(Vec<Shape>, Vec<Shape>),
         Union(Vec<Shape>),
@@ -2540,11 +2567,7 @@ mod tests {
             };
             match self {
                 Self::StringLiteral(spelling) => spelling.clone(),
-                Self::NumericLiteral(
-                    NumericLiteral::Integer(spelling)
-                    | NumericLiteral::Decimal(spelling)
-                    | NumericLiteral::Rational(spelling),
-                ) => spelling.clone(),
+                Self::NumericLiteral(spelling) => spelling.clone(),
                 Self::Ref(arguments) if arguments.is_empty() => "A".into(),
                 Self::Ref(arguments) => format!("A<{}>", list(arguments)),
                 Self::RefWithTuple(arguments, elements) => format!(
@@ -2677,11 +2700,13 @@ mod tests {
             CstKind::NumericLiteralType => Shape::NumericLiteral(
                 node.children()
                     .iter()
-                    .find_map(|id| match cst.token(*id) {
-                        Some(Token::NumericLiteral(literal)) => Some(literal.clone()),
+                    .filter_map(|id| match cst.token(*id) {
+                        Some(Token::NumericLiteral(_) | Token::Minus | Token::Slash) => {
+                            cst.source().slice(*id)
+                        }
                         _ => None,
                     })
-                    .unwrap(),
+                    .collect(),
             ),
             CstKind::StringLiteralType => Shape::StringLiteral(
                 node.children()
@@ -2817,13 +2842,11 @@ mod tests {
             ])
             .prop_map(|spelling| Shape::StringLiteral(spelling.to_owned())),
             prop_oneof![
-                "-?[0-9]{1,40}".prop_map(NumericLiteral::Integer),
-                ("-?[0-9]{1,40}", "[0-9]{1,40}").prop_map(|(whole, fraction)| {
-                    NumericLiteral::Decimal(format!("{whole}.{fraction}"))
-                }),
-                ("-?[0-9]{1,40}", "[0-9]{1,40}").prop_map(|(numerator, denominator)| {
-                    NumericLiteral::Rational(format!("{numerator}/{denominator}"))
-                }),
+                "-?[0-9]{1,40}",
+                ("-?[0-9]{1,40}", "[0-9]{1,40}")
+                    .prop_map(|(whole, fraction)| { format!("{whole}.{fraction}") }),
+                ("-?[0-9]{1,40}", "[0-9]{1,40}")
+                    .prop_map(|(numerator, denominator)| { format!("{numerator}/{denominator}") }),
             ]
             .prop_map(Shape::NumericLiteral),
         ]
@@ -2943,7 +2966,7 @@ mod tests {
         for event in events {
             let position = match *event {
                 Event::Placeholder => continue,
-                Event::GroupStart { .. } | Event::GroupEnd => {
+                Event::GroupStart { .. } | Event::GroupEnd | Event::Wrap { .. } => {
                     panic!("fixture uses one cursor scope")
                 }
                 Event::Start { kind, position } => {
@@ -3137,7 +3160,7 @@ mod tests {
 
     #[test]
     fn invalid_type_starts_fail_without_consuming_or_recording_a_node() {
-        for source in ["", " /*é*/ ", "/", "-", "::A", "<A>", "let", "@", "é"] {
+        for source in ["", " /*é*/ ", "/", "::A", "<A>", "let", "@", "é"] {
             let tree = group(lex(source));
             let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
             let expected = cursor.error(Expected::Item("type"));

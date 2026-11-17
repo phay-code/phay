@@ -17,8 +17,9 @@ Language features must remain useful outside mathematics, geometry, and CAD.
   standalone type annotations with optional identifier-only parameters, `def`/`let`
   declarations with expression initializers, primary expression parsing (literals,
   identifiers, grouping, tuples, collections, and records) with projection/call/index
-  chains, source-location storage, and syntax diagnostics. Other expression and
-  type forms and whole programs are not implemented.
+  chains, unary negation, binary operators, source-location storage, and syntax
+  diagnostics. Other expression and type forms and whole programs are not
+  implemented.
 - `crates/phay-typing`: generic representations and algorithms for
   set-theoretic types. It does not define phay's language-level types.
 - `crates/phay-typing/DETAILS.md`: architecture, design rationale, and

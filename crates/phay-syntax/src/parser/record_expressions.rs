@@ -251,7 +251,7 @@ mod tests {
         for (value, kind) in [
             ("name", CstKind::IdentifierExpression),
             ("\"text\"", CstKind::StringLiteralExpression),
-            ("-1/0", CstKind::NumericLiteralExpression),
+            ("-1/0", CstKind::BinaryExpression),
             ("()", CstKind::TupleExpression),
             ("(x)", CstKind::ParenthesizedExpression),
             ("(x, y,)", CstKind::TupleExpression),

@@ -31,7 +31,8 @@ group lexical output and recognize one type, definition, or optionally parameter
 annotation. Types include unions, intersections, tuples, collections, records,
 functions, and literal types for strings and numbers. These parsers add
 grammar nodes and recover locally. `parse_expression` recognizes literals,
-identifiers, grouping, tuples, collections, records, and postfix chains. Other
+identifiers, grouping, tuples, collections, records, postfix chains, unary negation,
+and binary operators. Other
 type and expression forms and whole programs are not implemented.
 `parse_definition` and `parse_let_binding` recognize value declaration headers,
 using full type annotations and the same expression grammar for initializers.
@@ -48,7 +49,7 @@ spelling: a recognizable malformed literal or comment keeps its category.
 Diagnostics report errors separately without discarding that text.
 
 Numeric tokens use `Token::NumericLiteral(NumericLiteral)`. The inner enum
-distinguishes `Integer(String)`, `Decimal(String)`, and `Rational(String)` while
+distinguishes unsigned `Integer(String)` and `Decimal(String)` spellings while
 retaining their exact spelling. This groups numeric tokens without losing their
 lexical classification or selecting machine numeric types. Tree rendering uses
 the inner variant's name as the numeric token label.
@@ -61,8 +62,8 @@ Keyword lookup follows scanning of a complete identifier and is case-sensitive.
 The keywords are `def`, `let`, and `type`; longer names such as `define` and
 `let_value` remain identifiers. All three have standalone declaration entry points.
 
-`->` is one `Arrow` token, not a negative sign followed by `>`. Negative numeric
-spellings remain unchanged: `-1->-2` is an integer, an arrow, and an integer.
+`->` is one `Arrow` token, not a minus followed by `>`. Two-character boolean,
+equality, and comparison operators likewise take priority over their prefixes.
 
 Path qualification uses a single `::` token, so whitespace or comments cannot
 split the separator into a path operator. The operator table prefers `::` to the
@@ -84,24 +85,16 @@ CR or LF, leaving line endings to whitespace scanning. Block comments track
 nesting with a depth counter, so nested comments do not consume call-stack space.
 Whitespace runs and individual comments remain separate trivia tokens.
 
-All numeric forms may begin with one adjacent `-` followed by an ASCII digit.
-The sign remains in the token spelling without computing a negative value.
-A standalone `-` is invalid, and whitespace or comments cannot join it to a
-later number. Repeated signs recover token by token: `--1` produces an invalid
-`-` followed by integer `-1`. Without an intervening operator, `1-2` is integer
-`1` followed by integer `-2`; the lexer does not infer subtraction.
+Numeric scanning starts at an ASCII digit and optionally consumes a dot followed
+by another digit run. Minus signs and slashes are separate operator tokens,
+regardless of surrounding trivia. Thus `1-2` is integer, minus, integer, and
+`1/2.3` is integer, slash, decimal. Comment openers remain intact: `1//2` starts
+a line comment after integer `1`, and `1/*2*/` retains a block comment.
 
-After the initial digit run, the scanner accepts either a dot and
-another digit run (decimal), or a slash and another digit run (rational).
-A rational follows `-?[0-9]+/[0-9]+`; its single token includes the slash, with no
-whitespace or comments inside it. This keeps fractional spelling lexical rather
-than constructing a division expression. Values are not converted or reduced,
-and zero denominators are not checked. `1/2/3` becomes a rational, a slash, and an
-integer. The denominator ends at its last digit, so `1/2.3` becomes rational `1/2`,
-`Dot`, and integer `3`. Comment openers remain intact: `1//2` starts a line
-comment after integer `1`, and `1/*2*/` retains a block comment.
-The optional sign belongs to the whole rational, not its denominator: `1/-2`
-is integer `1`, slash, and integer `-2`.
+This context-independent vocabulary lets type parsing combine tokens into signed
+and rational singleton types while value parsing assigns subtraction, negation,
+and division structure. It avoids making whitespace select a different numeric
+construct. Neither scanning nor parsing converts values or checks denominators.
 
 Token recognition is not validation of a larger construct. For example, `12e3`
 becomes an integer and an identifier rather than an invalid number. Grammar
@@ -296,18 +289,33 @@ policies around these strict helpers.
 ## Expressions
 
 `parse_expression(lexed)` uses the same grouping and event-construction pipeline
-as type parsing. Its rule in `parser/expressions.rs` recognizes one primary
-followed by any projection, call, or index operations. The public
+as type parsing. Its rule in `parser/expressions.rs` combines primary/postfix
+operands with unary negation and binary operators. The public
 [`parse_expression` Rustdoc](src/parser/mod.rs) documents the supported grammar,
 caller-visible tree shapes, and recovery behavior.
 
 An `Expression` wraps one recognized form and any attached trivia. Literal and
 identifier nodes keep one original token and consumed leading trivia; names are
 not resolved. Value nodes remain distinct from type nodes using the same tokens.
-Numeric tokens already distinguish integers, decimals, and rationals, so
+Numeric tokens already distinguish unsigned integers and decimals, so
 expression nodes do not duplicate that classification. Recognition does not
 decode strings, convert numbers, reduce rationals, or validate values.
 Malformed string tokens keep their expression shape and lexical diagnostics.
+
+Operator recognition uses an explicit pending-operator stack. Precedence controls
+reduction; equal precedence reduces left except for right-associative power.
+Prefix minus stays pending below power and above multiplication, so `-2^2`
+wraps the power while `2^-3` keeps negation on the exponent. Unary and binary
+nodes keep real operators and operand forms without extra `Expression` wrappers.
+Comparison/equality chains nest left without deciding their validity; explicit
+parenthesis nodes let later stages distinguish intentional grouping.
+
+Each reduction emits a `Wrap` event after its operands, recording their raw start
+and consumed end. The sink moves the completed direct-child suffix into a new
+operator node. It never shifts prior events or walks operand descendants. Each
+child edge moves once into its parent, keeping construction linear even for deep
+left/right operator trees. Recognition and construction use no recursion per
+operator; only entering groups consumes the expression nesting budget.
 
 Record values use `record_expressions.rs`, separately from record types in
 `records.rs`. A `RecordExpression` retains its original brace group; that group
@@ -369,7 +377,7 @@ invent a tuple by retaining extra elements without a comma. Collections keep
 order and duplicates without choosing list or set semantics.
 
 The rule consumes a prefix, leaving punctuation and later input to its caller.
-It fails without consumption or events unless a primary expression starts at
+It fails without consumption or events unless a primary or unary minus starts at
 the cursor. Empty or trivia-only input therefore produces no placeholder
 node. Shared scope recovery reports `expected expression`, retains skipped text
 under `Error`, and can resume at a later expression start. Additional significant
@@ -441,7 +449,8 @@ Type             = Union
 Union            = Intersection { "|" Intersection }
 Intersection     = TypeAtom { "&" TypeAtom }
 TypeAtom         = TypeRef | TypeDefinition | Tuple | Collection | FunctionType | Record
-                 | StringLiteral | NumericLiteral
+                 | StringLiteral | NumericSingleton
+NumericSingleton = [ "-" ] ( Decimal | Integer [ "/" Integer ] )
 Tuple            = "(" [ Type { "," Type } [ "," ] ] ")"
 Collection       = "[" [ Type { "," Type } [ "," ] ] "]"
 FunctionType     = Tuple "->" Type
@@ -595,14 +604,17 @@ and retains it in an error node. Seeing `::` or `<` commits to completing that
 construct, rather than accepting the prefix before it when the remaining
 construct is malformed.
 
-Literal rules wrap one original token in `StringLiteralType` or
-`NumericLiteralType`, with any consumed leading trivia. An explicit grammar node
-distinguishes its use as a type without changing token identity or storing a
-decoded value. Numeric tokens retain their `Integer`, `Decimal`, or `Rational`
-variant, including any leading sign and original zeros; spellings such as `1`,
-`01`, `1.0`, and `1/1` remain distinct syntax. Even `1/0` is accepted without a
-denominator check. Lexically malformed strings retain their literal-type shape
-and existing diagnostics; recognition does not validate spelling again.
+String rules wrap one original token in `StringLiteralType`; numeric singleton
+rules retain an optional minus, an unsigned number, and an optional slash/integer
+denominator under `NumericLiteralType`. Leading and inter-token trivia stay
+inside the node. Explicit grammar nodes distinguish type use without changing
+token identities or storing decoded values. Numeric tokens retain their `Integer`
+or `Decimal` variant and original zeros; `1`, `01`, `1.0`, and `1/1` remain distinct
+syntax. Trivia may separate every singleton component. A real minus or slash
+commits the singleton even when its required number is missing. Even `1/0` is
+accepted without a denominator check. Lexically malformed strings retain their
+literal-type shape and existing diagnostics; recognition does not validate spelling
+again.
 Literal decoding, numeric conversion, and singleton-type interpretation belong
 to later stages.
 
@@ -655,7 +667,8 @@ follows. Otherwise the sink ignores the marker.
 This avoids moving previously emitted events or allocating redundant singleton
 union or intersection nodes.
 
-Events and scope switches remain balanced during recovery. Leading trivia
+Start/finish events and scope switches remain balanced during recovery; operator
+wrap events consume completed suffixes within the same scope. Leading trivia
 enters the range of the construct that consumes it, and trailing trivia stays
 with the cursor unless subsequent punctuation or recovery consumes it. Argument-
 and parameter-list events begin at `<`, so the real opener is their first child.

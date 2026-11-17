@@ -7,7 +7,7 @@
 //! [`crate::lex`] documents lexical recognition and recovery rules.
 //!
 //! Payloads retain exact source spellings, rather than decoded literal values.
-//! [`NumericLiteral`] distinguishes integer, decimal, and rational spellings inside
+//! [`NumericLiteral`] distinguishes unsigned integer and decimal spellings inside
 //! [`Token::NumericLiteral`].
 //! Token locations belong in the source-span side table, not in this enum.
 //!
@@ -34,6 +34,28 @@ pub enum Token {
     Dot,
     /// `->`.
     Arrow,
+    /// `+`.
+    Plus,
+    /// `-`.
+    Minus,
+    /// `*`.
+    Star,
+    /// `%`.
+    Percent,
+    /// `^`.
+    Caret,
+    /// `&&`.
+    AmpersandAmpersand,
+    /// `||`.
+    PipePipe,
+    /// `==`.
+    EqualsEquals,
+    /// `!=`.
+    BangEquals,
+    /// `<=`.
+    LessThanEquals,
+    /// `>=`.
+    GreaterThanEquals,
     /// `/`.
     Slash,
     /// `!`.
@@ -84,20 +106,18 @@ pub enum Token {
 ///
 /// [`crate::lex`] retains leading and trailing zeros without numeric conversion
 /// or range checks. These variants classify spelling, not machine numeric types.
-/// Each spelling may include one adjacent leading `-`; interpreting that sign
-/// as a negative value belongs to later stages.
+/// Signs and fraction slashes are separate tokens. Parsers distinguish signed
+/// and rational singleton types from value operators.
 /// Constructing a value does not validate its spelling.
 ///
 /// ```
 /// use phay_syntax::{lex, token::{NumericLiteral, Token}};
 ///
-/// let lexed = lex("007 -001.0200 -123/456");
+/// let lexed = lex("007 001.0200");
 /// assert_eq!(lexed.tokens()[0],
 ///     Token::NumericLiteral(NumericLiteral::Integer("007".into())));
 /// assert_eq!(lexed.tokens()[2],
-///     Token::NumericLiteral(NumericLiteral::Decimal("-001.0200".into())));
-/// assert_eq!(lexed.tokens()[4],
-///     Token::NumericLiteral(NumericLiteral::Rational("-123/456".into())));
+///     Token::NumericLiteral(NumericLiteral::Decimal("001.0200".into())));
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NumericLiteral {
@@ -105,9 +125,6 @@ pub enum NumericLiteral {
     Decimal(String),
     /// One or more ASCII digits, without a fractional part.
     Integer(String),
-    /// Two runs of ASCII digits separated by one adjacent `/`, including the
-    /// slash. The denominator may be zero; no value validation is performed.
-    Rational(String),
 }
 
 /// Operators and delimiters in descending spelling byte length.
@@ -119,9 +136,20 @@ pub const OPERATORS: &[(&str, Token)] = &[
     ("::", Token::ColonColon),
     ("..", Token::DotDot),
     ("->", Token::Arrow),
+    ("&&", Token::AmpersandAmpersand),
+    ("||", Token::PipePipe),
+    ("==", Token::EqualsEquals),
+    ("!=", Token::BangEquals),
+    ("<=", Token::LessThanEquals),
+    (">=", Token::GreaterThanEquals),
     (":", Token::Colon),
     (".", Token::Dot),
     ("/", Token::Slash),
+    ("+", Token::Plus),
+    ("-", Token::Minus),
+    ("*", Token::Star),
+    ("%", Token::Percent),
+    ("^", Token::Caret),
     ("!", Token::Bang),
     ("&", Token::Ampersand),
     ("|", Token::Pipe),
@@ -316,7 +344,6 @@ mod tests {
             Token::StringLiteral("\"()\"".into()),
             Token::NumericLiteral(NumericLiteral::Integer("123".into())),
             Token::NumericLiteral(NumericLiteral::Decimal("1.2".into())),
-            Token::NumericLiteral(NumericLiteral::Rational("1/2".into())),
             Token::Trivia("/* [] */".into()),
             Token::Invalid("}".into()),
         ] {
@@ -376,6 +403,17 @@ mod tests {
                 | Token::DotDot
                 | Token::Dot
                 | Token::Arrow
+                | Token::Plus
+                | Token::Minus
+                | Token::Star
+                | Token::Percent
+                | Token::Caret
+                | Token::AmpersandAmpersand
+                | Token::PipePipe
+                | Token::EqualsEquals
+                | Token::BangEquals
+                | Token::LessThanEquals
+                | Token::GreaterThanEquals
                 | Token::Slash
                 | Token::Bang
                 | Token::Ampersand
@@ -418,6 +456,17 @@ mod tests {
             ("..", Token::DotDot),
             (".", Token::Dot),
             ("->", Token::Arrow),
+            ("+", Token::Plus),
+            ("-", Token::Minus),
+            ("*", Token::Star),
+            ("%", Token::Percent),
+            ("^", Token::Caret),
+            ("&&", Token::AmpersandAmpersand),
+            ("||", Token::PipePipe),
+            ("==", Token::EqualsEquals),
+            ("!=", Token::BangEquals),
+            ("<=", Token::LessThanEquals),
+            (">=", Token::GreaterThanEquals),
             ("/", Token::Slash),
             ("!", Token::Bang),
             ("&", Token::Ampersand),

@@ -48,22 +48,31 @@ pub enum CstKind {
     /// Polymorphic annotations are retained without semantic checks; initializers
     /// use the supported grammar documented by [`crate::parse_expression`].
     LetBinding,
-    /// A value expression containing one primary form or postfix chain, plus
-    /// any attached trivia. A depth-rejected primary group stays under `Error`
+    /// A value expression containing one primary, postfix, unary, or binary form,
+    /// plus any attached trivia. A depth-rejected primary group stays under `Error`
     /// instead. Trailing trivia stays with the enclosing scope unless recovery
     /// includes it in skipped source.
     /// Presence does not imply error-free input: recovery can retain an expression
     /// after skipped input, and malformed strings keep their expression nodes.
     /// See [`crate::parse_expression`] for syntax, diagnostics, and examples.
     Expression,
+    /// A real unary `-` token and its operand form, retaining internal trivia.
+    /// Exponentiation binds tighter than negation. Recovery may omit the operand.
+    UnaryExpression,
+    /// Left operand form, real binary operator token, and right operand form.
+    /// Operands are forms, not additional `Expression` wrappers. Precedence and
+    /// associativity determine nesting; explicit parentheses remain group nodes.
+    /// Recovery may omit operands, but never synthesizes an operator.
+    BinaryExpression,
     /// One original `StringLiteral` token used as a value, with leading trivia.
     /// Quotes and escapes are not decoded; malformed strings retain this shape
     /// and their lexical diagnostics. Distinct from [`Self::StringLiteralType`].
     /// See [`crate::parse_expression`] for an inspection example.
     StringLiteralExpression,
     /// One original `NumericLiteral` token used as a value, with leading trivia.
-    /// Its integer, decimal, or rational variant and exact spelling (including
-    /// a leading `-`) remain unchanged, without conversion or value validation.
+    /// Its unsigned integer or decimal variant and exact spelling remain unchanged,
+    /// without conversion or value validation. Signs and slashes are operators,
+    /// represented by [`Self::UnaryExpression`] or [`Self::BinaryExpression`].
     /// Inspect [`Token::NumericLiteral`]'s payload for that classification.
     /// Distinct from [`Self::NumericLiteralType`]; see [`crate::parse_expression`]
     /// for an inspection example.
@@ -152,9 +161,11 @@ pub enum CstKind {
     /// any leading trivia. Quotes and escapes are not decoded. Lexically malformed
     /// strings keep this kind and their diagnostics; no value is computed here.
     StringLiteralType,
-    /// A numeric singleton type, retaining one original `NumericLiteral` token
-    /// and any leading trivia. Integer, decimal, and rational spellings (including
-    /// a leading `-`) are preserved without conversion or value validation.
+    /// A numeric singleton type: optional `-`, then a decimal or an integer
+    /// optionally followed by `/` and an integer denominator. All original tokens,
+    /// leading trivia, and inter-token trivia remain direct children.
+    /// Recovery may omit required numbers after a real minus or slash. No numeric
+    /// conversion or denominator validation occurs. See [`crate::parse_type`].
     NumericLiteralType,
     /// A tuple whose sole child is its original parenthesis group. Parsed
     /// elements are children of that group, interleaved with commas and trivia.

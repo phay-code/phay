@@ -14,8 +14,9 @@ input. Errors are reported separately so callers can inspect incomplete input.
   Types include references, unions, intersections, tuples, collections, records,
   functions, and types defined by individual string or numeric literals.
 - **Parse values:** recognize literals, identifiers, grouping, tuples, collections,
-  records, and projection, call, and index chains. Parse `def`/`let` declarations
-  with optional type annotations and expression initializers.
+  records, projection/call/index chains, unary negation, and binary operators.
+  Parse `def`/`let` declarations with optional type annotations and expression
+  initializers.
 - **Inspect source:** read tree structure, source locations, and structured
   diagnostics; reconstruct source from token leaves or format a tree view.
 
@@ -38,8 +39,8 @@ assert_eq!(reconstructed, source); // Includes the comment and line ending.
 ## Limits
 
 - Parsers handle individual constructs, not complete programs. Expressions,
-  including value initializers, do not support infix operators or function
-  expressions.
+  including value initializers, do not support function expressions, unary `+`,
+  logical `!`, or bitwise operators.
 - Name resolution, type checking, and semantic validation are not provided.
   This crate is specific to phay syntax and independent of `phay-typing`.
 - Recursive types and expressions have separate limits, `MAX_TYPE_NESTING`

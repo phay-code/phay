@@ -1,9 +1,10 @@
 # phay-syntax
 
 The phay language's tokenizer, delimiter grouper, type/annotation/declaration
-parsers, including primary expressions and postfix operations. Grouping and parsing
-build lossless concrete syntax trees (CSTs), including malformed input. Other
-expression and type forms and whole programs are not implemented.
+parsers, including primary/postfix expressions, unary negation, and binary operators.
+Grouping and parsing build lossless concrete syntax trees (CSTs), including
+malformed input. Other expression and type forms and whole programs are not
+implemented.
 
 ## Module map
 
@@ -35,9 +36,9 @@ Do not expose implementation modules to create documentation namespaces.
 | `src/parser/declarations.rs` | Shared `def`/`let` headers, optional annotations, expression initializers, and local recovery. |
 | `src/parser/annotations.rs` | Optional parameter prefixes followed by full types, with annotation-local recovery. |
 | `src/parser/parameters.rs` | Shared possibly empty identifier-only parameter lists and caller-selected recovery boundaries. |
-| `src/parser/expressions.rs` | Primary expressions, iterative postfix chains, and local recovery under the expression nesting budget. |
+| `src/parser/expressions.rs` | Primary/postfix expressions, iterative operator recognition, and local recovery under the expression nesting budget. |
 | `src/parser/grammar.rs` | Shared grammar events, recovery state, and iterative synchronization helpers. |
-| `src/parser/build.rs` | Iterative grammar-node construction from balanced events. |
+| `src/parser/build.rs` | Iterative grammar-node construction from balanced boundaries and completed-operand wrap events. |
 
 ## Maintenance boundaries
 
@@ -45,12 +46,11 @@ Do not expose implementation modules to create documentation namespaces.
   checking, semantic validation, or a dependency on `phay-typing`.
 - Keep vocabulary tables outside the scanning implementation.
 - Represent numbers as `Token::NumericLiteral`, with `NumericLiteral` retaining
-  integer/decimal/rational classification and exact spelling. Do not convert
-  numeric values or validate rational denominators.
-  Rationals require adjacent digit runs around `/`; preserve comment openers.
-- Retain one leading `-` inside a numeric token only when an ASCII digit
-  immediately follows it. Standalone or whitespace-separated `-` remains invalid.
-  Interpret the sign only in later stages; rational denominators remain digit runs.
+  unsigned integer/decimal classification and exact spelling. Keep `-` and `/`
+  separate regardless of trivia and preserve comment openers.
+  Types combine `["-"] (Decimal | Integer ["/" Integer])` under one numeric
+  singleton node; values use operator nodes. Do not convert numbers or validate
+  rational denominators.
 - Add fixed token variants and spelling entries in `src/token.rs`. Keep
   operators longest-first and keywords alphabetical; preserve table invariant
   tests and update the exhaustive test category match for new variants.
@@ -106,7 +106,9 @@ Do not expose implementation modules to create documentation namespaces.
   `StringLiteralType` and `NumericLiteralType` nodes. Preserve original token
   variants, spelling, and lexical diagnostics without decoding escapes, converting
   numbers, or interpreting singleton types. Literals have no suffix or recursive
-  nesting cost. Record property names remain identifiers, not strings or numbers.
+  nesting cost. Numeric singleton nodes also retain separate minus/slash tokens
+  and inter-token trivia; missing numbers retain committed signs/slashes.
+  Record property names remain identifiers, not strings or numbers.
 - Keep parameter declarations distinct from type arguments. Parameters accept
   single identifiers only, with an optional empty list and a trailing comma after
   a name. Do not resolve parameter references or reject duplicates in syntax.
@@ -140,6 +142,11 @@ Do not expose implementation modules to create documentation namespaces.
   Suffixes apply to the accumulated prefix, not a direct receiver child. Reserve
   one provisional chain event before the primary; activate it only for a suffix.
   Never shift prior events or recurse once per successive suffix.
+- Keep unary/binary recognition iterative. Postfix binds above `^`, then unary
+  `-`, `* / %`, `+ -`, comparisons, equality, `&&`, and `||`. Power associates
+  right; other binary forms nest left, including comparison/equality chains.
+  Wrap completed operand suffixes without shifting events, copying descendants,
+  or adding synthetic operators/operands. Leave chain validity to later stages.
 - Projection names are identifier tokens after a real dot. Missing names retain
   an incomplete suffix and recover locally, preserving later suffixes and commas.
   Call/index suffixes retain their original group and full expression arguments,
@@ -148,8 +155,8 @@ Do not expose implementation modules to create documentation namespaces.
 - Check `MAX_EXPRESSION_NESTING` before entering grouping,
   tuple/collection/record-value, call-argument, or index interiors. Restore its
   budget for following elements and suffixes; flat chains themselves consume no
-  depth. Keep the type budget separate; retain rejected groups atomically under
-  `Error` without interior lookahead.
+  depth, nor do operator chains. Keep the type budget separate; retain rejected
+  groups atomically under `Error` without interior lookahead.
 - Share `def` and `let` header syntax, but emit distinct `Definition` and
   `LetBinding` nodes. Keep the colon outside `TypeAnnotation` and use the same
   expression rule as the standalone entry. Missing `=` may retain a supported
@@ -172,7 +179,10 @@ Do not expose implementation modules to create documentation namespaces.
   ends them. Leave enum scoping and contextual declaration restrictions to later
   stages. Parameter declarations remain identifier-only, not type expressions.
 - Grammar events use raw cursor positions, not source IDs or token indices.
-  All emitted output must be balanced, with positions ordered within each scope.
+  Start/finish output must be balanced, with consumed positions ordered within
+  each scope.
+  Operator Wrap events refer to an earlier raw start and the current consumed end,
+  moving only the completed direct-child suffix into their node.
   Group-entry/exit events explicitly switch scopes; unused provisional markers
   allocate no nodes. Emit union/intersection nodes only when their operator occurs.
   Preserve punctuation and trivia through original child ranges. Emit only
