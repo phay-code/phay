@@ -31,7 +31,8 @@ group lexical output and recognize one type, definition, or optionally parameter
 annotation. Types include unions, intersections, tuples, records, functions, and
 literal types for strings and numbers. These parsers add
 grammar nodes and recover locally. Other type forms, expression grammar, and whole
-programs are not implemented.
+programs are not implemented. `parse_expression` stores nonempty significant input
+under an opaque wrapper without validating expression grammar or separating declarations.
 
 Tokenization, grouping, and grammar parsing are hand-written and specific to
 phay, rather than provided by a configurable parsing library.
@@ -180,7 +181,8 @@ Dropping a tree therefore does not recurse through its nesting. Tree debug outpu
 shows the root ID and counts; node debug output shows kind and child IDs without
 expanding descendants or spans.
 
-`CstKind` distinguishes the root, delimiter groups, and type grammar/error nodes.
+`CstKind` distinguishes the root, delimiter groups, type grammar/error nodes, and
+an opaque expression wrapper.
 The root covers all source text, including trivia and empty input. A group's
 opening delimiter is its first child. A present closing delimiter is its last
 child and is also referenced by completion metadata, not duplicated as a second
@@ -288,6 +290,27 @@ error highlights its opener; a scope boundary uses an empty insertion span.
 The helpers return errors without rollback, recovery, or changes to the CST's
 lexical/grouping diagnostics. The grammar rules supply reporting and recovery
 policies around these strict helpers.
+
+## Opaque expressions
+
+`parse_expression(lexed)` uses the same grouping and event-construction pipeline,
+but its rule in `parser/expressions.rs` only requires a non-trivia token or fixed
+group. It wraps every remaining child of the current scope in `Expression`,
+including leading and trailing trivia. Groups retain their IDs, child edges,
+spans, and completion metadata. The rule neither enters their interiors nor
+uses the recursive type budget. For the standalone entry point, the scope is the
+whole source.
+
+Empty or trivia-only input fails without consumption or events; the entry point
+reports `expected expression` at EOF without allocating a placeholder node.
+Otherwise the stub adds no grammar diagnostics, even for invalid tokens,
+incomplete groups, or declaration-looking text. Lexical and grouping errors
+remain intact.
+
+The opaque rule provides initializer storage for planned declaration parsers
+without committing to expression grammar. The stub consumes the whole remaining
+scope rather than guessing where another declaration begins. An `Expression`
+node therefore records retained input, not validated expression syntax.
 
 ## Type, definition, and annotation grammar
 

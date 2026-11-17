@@ -11,6 +11,8 @@ without discarding tokens. Use `parse_type`, `parse_type_definition`, or
 `parse_type_annotation` instead of `group` to recognize one complete type,
 type declaration, or annotation. Grouping alone does not validate grammar; these
 parsers do not handle complete programs.
+`parse_expression` retains input under an opaque expression node, checking only
+that something other than trivia is present. It does not validate expression grammar.
 
 This crate does not resolve names, check types, or perform semantic validation.
 It is independent of `phay-typing` and uses no lexer/parser library.
@@ -330,7 +332,7 @@ The same body rule applies inside intersections: `A & type B = C | D` means
 `A & (type B = (C | D))`, not `(A & (type B = C)) | D`.
 Enum variant scoping and rejection of declarations in inappropriate contexts
 belong to later compiler stages; this parser preserves their syntax for those
-checks. Function expressions and value declarations are not implemented.
+checks. Function-expression grammar and value-declaration parsing are not implemented.
 
 ## Type annotations
 
@@ -415,6 +417,33 @@ These are the definition's generic type parameters (the intended "forall"
 parameters). The syntax parser does not bind references to them, reject
 duplicates, or perform other semantic checks. An explicit empty list is preserved
 rather than normalized to absence.
+
+## Opaque expressions
+
+`parse_expression(lexed)` groups input and wraps the whole source in one
+`Expression` node, including leading and trailing trivia. Tokens, fixed groups,
+source locations, and lexical/grouping diagnostics remain unchanged.
+Empty or trivia-only input produces an `expected expression` diagnostic at EOF
+without an expression node. Invalid tokens and incomplete groups count as
+significant input and retain their existing diagnostics.
+
+```rust
+use phay_syntax::{cst::CstKind, lex, parse_expression};
+
+let source = " /*lead*/ f(x, [y]) //tail\n";
+let cst = parse_expression(lex(source));
+let expression = cst.node(cst.root()).unwrap().children()[0];
+assert_eq!(cst.node(expression).unwrap().kind(), CstKind::Expression);
+assert_eq!(cst.source().slice(expression), Some(source));
+assert!(!parse_expression(lex(" /*only trivia*/ ")).diagnostics().is_empty());
+// These are retained without expression-grammar checks or declaration separation.
+assert!(parse_expression(lex("| = ->")).diagnostics().is_empty());
+assert!(parse_expression(lex("def a = x\nlet b = y")).diagnostics().is_empty());
+```
+
+This is a storage stub, not an expression grammar parser. An empty diagnostic list
+does not establish expression validity. It does not interpret names, operators,
+calls, or literals, and does not stop at newlines or apparent declarations.
 
 ## Inspecting a tree
 

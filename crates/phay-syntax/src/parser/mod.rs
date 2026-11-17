@@ -14,6 +14,8 @@
 //! `definitions`, or `annotations` rules. Definitions and annotations share
 //! identifier-only lists in `parameters`. Events and recovery support live in `grammar`;
 //! `build` appends grammar nodes only after immutable recognition cursors drop.
+//! `expressions` wraps the remaining scope as opaque input, checking only for
+//! significant content without entering groups or validating expression grammar.
 
 use crate::cst::{Cst, CstKind};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, ExpectedSyntax as Expected};
@@ -23,6 +25,7 @@ use crate::token::Token;
 mod annotations;
 mod build;
 mod definitions;
+mod expressions;
 mod functions;
 mod grammar;
 mod parameters;
@@ -195,6 +198,42 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
         lexed,
         definitions::parse_definition,
         definitions::starts_definition,
+    )
+}
+
+/// Retains the whole input as one opaque expression without validating its grammar.
+///
+/// Groups lexical output and, if any non-trivia token or group is present, wraps
+/// all source children in a [`CstKind::Expression`] node, including leading and
+/// trailing trivia. Original tokens, group IDs, spans, and lexical/grouping
+/// diagnostics are preserved. Invalid tokens and incomplete groups still count
+/// as significant input.
+///
+/// Empty or trivia-only input produces an `expected expression` diagnostic at
+/// EOF, with no expression node. Existing diagnostics remain available even then.
+/// Otherwise this stub adds no grammar diagnostics: an empty diagnostic list
+/// does not establish expression validity. It does not separate declarations
+/// or interpret operators, calls, literals, names, or types.
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, lex, parse_expression};
+///
+/// let source = " /*lead*/ f(x, [y]) //tail\n";
+/// let cst = parse_expression(lex(source));
+/// assert!(cst.diagnostics().is_empty());
+/// let expression = cst.node(cst.root()).unwrap().children()[0];
+/// assert_eq!(cst.node(expression).unwrap().kind(), CstKind::Expression);
+/// assert_eq!(cst.source().slice(expression), Some(source));
+/// assert!(!parse_expression(lex(" /*no expression*/ ")).diagnostics().is_empty());
+/// // Neither this punctuation nor multiple declarations are grammar-checked.
+/// assert!(parse_expression(lex("| = ->")).diagnostics().is_empty());
+/// assert!(parse_expression(lex("def a = x\nlet b = y")).diagnostics().is_empty());
+/// ```
+pub fn parse_expression(lexed: crate::Lexed) -> Cst {
+    parse_complete(
+        lexed,
+        expressions::parse_expression,
+        expressions::starts_expression,
     )
 }
 

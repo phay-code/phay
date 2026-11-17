@@ -12,6 +12,8 @@ use crate::token::{Delimiter, Token};
 /// keep their segments as siblings, not a binary path tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum GrammarKind {
+    /// All remaining children of a scope, requiring significant input but no expression grammar.
+    Expression,
     /// One `type` declaration, possibly incomplete after recovery.
     TypeDefinition,
     /// An optional parameter prefix followed by a full type, possibly incomplete.

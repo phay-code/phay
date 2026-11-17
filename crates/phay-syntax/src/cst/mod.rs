@@ -6,6 +6,8 @@
 //! Build one with [`crate::group`] for delimiters, [`crate::parse_type`] for a type,
 //! [`crate::parse_type_definition`] for a declaration, or
 //! [`crate::parse_type_annotation`] for an optionally parameterized annotation.
+//! [`crate::parse_expression`] stores an opaque expression stub without validating
+//! expression grammar.
 //! Use [`Cst::node`] and
 //! [`CstNode::children`] to inspect its structure. [`Cst::source`] provides
 //! original text and source locations for token and node IDs.
@@ -36,7 +38,8 @@ pub use tree::RenderedTree;
 /// [`crate::parse_type`], [`crate::parse_type_definition`], and
 /// [`crate::parse_type_annotation`] also identify type grammar, declarations,
 /// annotations, parameter lists, and skipped error regions.
-/// Expression grammar is not represented.
+/// [`crate::parse_expression`] adds only an opaque expression wrapper; expression
+/// grammar is not represented.
 /// Kinds do not guarantee valid grammar: recovery can leave required items or
 /// punctuation missing. Inspect children and diagnostics rather than assuming
 /// every grammar node has a complete, valid shape.
@@ -46,6 +49,11 @@ pub enum CstKind {
     Root,
     /// A delimiter group, possibly missing its closing token.
     Group(Delimiter),
+    /// An opaque expression stub containing original tokens and fixed groups,
+    /// including leading/trailing trivia. Requires significant input, but does
+    /// not validate expression grammar or separate declarations. Its presence
+    /// does not imply valid syntax; lexical/grouping diagnostics are preserved.
+    Expression,
     /// A `type` declaration with a name, optional parameters, an optional header
     /// tuple, and an optional body.
     TypeDefinition,
@@ -176,7 +184,7 @@ impl CstNode {
 ///
 /// The root covers the complete source, including empty input. Each source
 /// token is reachable exactly once through source-ordered children. All token
-/// IDs and spans remain valid after grouping or type parsing. Token and node
+/// IDs and spans remain valid after grouping or parsing. Token and node
 /// lookups accept the same ID type but return `None` for the other kind of ID.
 ///
 /// IDs are local to this tree's source, not globally unique or stable across
@@ -184,8 +192,8 @@ impl CstNode {
 /// text remain accessible through [`Self::source`].
 ///
 /// Construct with [`crate::group`], [`crate::parse_type`],
-/// [`crate::parse_type_definition`], or [`crate::parse_type_annotation`] and walk
-/// tokens with [`Self::leaves`].
+/// [`crate::parse_type_definition`], [`crate::parse_type_annotation`], or
+/// [`crate::parse_expression`] and walk tokens with [`Self::leaves`].
 /// Grouping, traversal, and destruction do not recurse through
 /// nesting; type recognition uses bounded recursive descent. Debug output
 /// summarizes the root ID and counts without dumping source text or expanding

@@ -1,16 +1,16 @@
 # phay-syntax
 
-The phay language's tokenizer, delimiter grouper, and type/definition/annotation parsers.
-Grouping and type parsing build lossless concrete syntax trees (CSTs), including
-malformed input. Expression grammar, other type forms, and whole programs are not
-implemented.
+The phay language's tokenizer, delimiter grouper, type/definition/annotation parsers,
+and opaque expression stub. Grouping and parsing build lossless concrete syntax
+trees (CSTs), including malformed input. Expression grammar, other type forms,
+and whole programs are not implemented.
 
 ## Module map
 
 The token, source, diagnostic, and CST modules are public. `Cst` and `group` are
 re-exported at the crate root, alongside `lex`, `Lexed`, `parse_type`,
-`parse_type_definition`, `parse_type_annotation`, and `MAX_TYPE_NESTING` from the
-private lexer and parser modules.
+`parse_type_definition`, `parse_type_annotation`, `parse_expression`, and
+`MAX_TYPE_NESTING` from the private lexer and parser modules.
 
 | Module | Responsibility |
 | --- | --- |
@@ -29,6 +29,7 @@ private lexer and parser modules.
 | `src/parser/definitions.rs` | Definition headers, optional bodies, and declaration recovery. |
 | `src/parser/annotations.rs` | Optional parameter prefixes followed by full types, with annotation-local recovery. |
 | `src/parser/parameters.rs` | Shared possibly empty identifier-only parameter lists and caller-selected recovery boundaries. |
+| `src/parser/expressions.rs` | Opaque remainder-of-scope expression storage with a significant-input check, not expression grammar. |
 | `src/parser/grammar.rs` | Shared grammar events, recovery state, and iterative synchronization helpers. |
 | `src/parser/build.rs` | Iterative grammar-node construction from balanced events. |
 
@@ -102,6 +103,10 @@ private lexer and parser modules.
   optional `TypeParameters` and one full `Type`, excluding any declaration colon.
   Share parameter recognition with definitions, but preserve non-identifier type
   starts when an annotation's `>` is missing. Prefixes add no recursive depth.
+- Keep the expression stub opaque. Require significant input, then wrap all
+  remaining raw children, including trailing trivia, without entering groups,
+  interpreting grammar, or separating declarations. Empty/trivia-only input
+  emits no node; preserve all lexical/grouping diagnostics in either case.
 - Allow one trailing comma in every list, including singleton wrappers in the
   standalone definition entry. Do not allow comma-only empty lists, repeated
   commas, or missing operands. A comma before a closer adds no element node.

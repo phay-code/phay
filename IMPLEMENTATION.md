@@ -11,13 +11,16 @@ test inventories, or historical benchmark logs.
 
 Diagnostics in `phay-syntax` provide structured syntax errors and short messages,
 but no source excerpts, line/column conversion, or terminal/editor rendering.
-Add the remaining type and expression grammar beyond references, unions, intersections,
+Add the remaining type grammar beyond references, unions, intersections,
 definitions, tuples, records, function types, and string and numeric singleton
-types and standalone annotations with optional type parameters. Add a
-program-level parser for multiple definitions.
+types and standalone annotations with optional type parameters. Expression
+parsing only stores opaque input and checks for significant content; implement
+expression grammar, `def`/`let` declaration parsing, and a program-level parser.
 Keep recovery local as more grammatical contexts become available; the standalone
 type, definition, and annotation entry points reject additional significant input
-rather than parsing another construct. Parameter constraints are not implemented.
+rather than parsing another construct. The expression stub instead consumes the
+whole remaining input without separating declarations or validating grammar.
+Parameter constraints are not implemented.
 Parameter binding, duplicate declarations, and the semantic "forall" treatment
 of type-definition and annotation parameters belong to later compiler stages, as
 do polymorphism restrictions, enum variant scoping, and restrictions on

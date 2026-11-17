@@ -74,6 +74,7 @@ pub(super) fn apply(cst: &mut Cst, events: &[Event], diagnostics: Vec<Diagnostic
             Event::Start { kind, position } => {
                 scope.advance(position);
                 let kind = match kind {
+                    GrammarKind::Expression => CstKind::Expression,
                     GrammarKind::TypeDefinition => CstKind::TypeDefinition,
                     GrammarKind::TypeAnnotation => CstKind::TypeAnnotation,
                     GrammarKind::TypeParameters => CstKind::TypeParameters,
