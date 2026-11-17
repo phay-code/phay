@@ -1,12 +1,12 @@
 //! Recursive-descent recognition of unions, intersections, references, definitions,
-//! tuples, records, and literal types.
+//! tuples, collections, records, and literal types.
 //!
 //! Each grammar rule has its own parser. Type references keep path segments as
 //! siblings, as do operands within a union or intersection. Intersections bind
-//! tighter than unions. Generic arguments, tuple/record interiors, definition
-//! bodies, and function returns recurse under one shared depth limit. Record and
-//! function atoms delegate to their own modules. Parsers consume a prefix of one
-//! scope, leaving enclosing punctuation to callers.
+//! tighter than unions. Generic arguments, tuple/collection/record interiors,
+//! definition bodies, and function returns recurse under one shared depth limit.
+//! Record and function atoms delegate to their own modules. Parsers consume a
+//! prefix of one scope, leaving enclosing punctuation to callers.
 //!
 //! Output records nested grammar boundaries at raw cursor positions, not owned
 //! syntax nodes. This leaves source IDs and the grouped CST untouched and avoids
@@ -40,7 +40,7 @@ pub(super) fn parse_type(
     })
 }
 
-/// Types can begin with a reference, declaration, tuple, record, or literal.
+/// Types can begin with a reference, declaration, tuple, collection, record, or literal.
 /// This deliberately permits declarations in generic arguments and both infix forms.
 pub(super) fn starts_type(cursor: &Cursor<'_>) -> bool {
     matches!(
@@ -49,6 +49,7 @@ pub(super) fn starts_type(cursor: &Cursor<'_>) -> bool {
             Token::Identifier(_) | Token::Type | Token::StringLiteral(_) | Token::NumericLiteral(_)
         )
     ) || at_parentheses(cursor)
+        || at_group(cursor, Delimiter::Bracket)
         || at_group(cursor, Delimiter::Brace)
 }
 
@@ -148,6 +149,8 @@ fn parse_atom(
 ) -> Result<(), ParseError> {
     if at_parentheses(cursor) {
         functions::parse_tuple_or_function(cursor, events, recovery)
+    } else if at_group(cursor, Delimiter::Bracket) {
+        parse_collection(cursor, events, recovery)
     } else if at_group(cursor, Delimiter::Brace) {
         records::parse_record(cursor, events, recovery)
     } else if cursor.at(&Token::Type) {
@@ -218,16 +221,34 @@ pub(super) fn parse_tuple(
         cursor,
         events,
         recovery,
-        parse_tuple_elements,
+        parse_type_elements,
         starts_type,
     )
 }
 
-/// Recognizes comma-separated full types within one tuple scope. Missing items
-/// and separators recover locally; empty lists and one trailing comma are valid.
+/// Parses a possibly empty collection, retaining its original bracket group.
+/// Elements use full types; singleton collections remain collections, not grouping.
+fn parse_collection(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+) -> Result<(), ParseError> {
+    parse_group(
+        GrammarKind::Collection,
+        cursor,
+        events,
+        recovery,
+        parse_type_elements,
+        starts_type,
+    )
+}
+
+/// Recognizes comma-separated full types within one tuple or collection scope.
+/// Missing items and separators recover locally; empty lists and one trailing
+/// comma are valid.
 /// Each iteration consumes input, changes the expected slot, or ends at the
-/// group's boundary. Skipped nested angle text cannot supply tuple separators.
-fn parse_tuple_elements(
+/// group's boundary. Skipped nested angle text cannot supply outer list separators.
+fn parse_type_elements(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
@@ -416,7 +437,7 @@ fn recover_arguments(
     }
 }
 
-/// Local list synchronization points, including tuple and record argument starts.
+/// Local list synchronization points, including tuple, collection, and record starts.
 fn argument_boundary(cursor: &Cursor<'_>) -> bool {
     starts_type(cursor) || matches!(cursor.peek_token(), Some(Token::Comma | Token::GreaterThan))
 }
@@ -1167,7 +1188,7 @@ mod tests {
             ("Foo(A,,B)", Expected::Item("type"), 2),
             ("Foo(A,,)", Expected::Item("type"), 1),
             ("Foo(A |, B)", Expected::Item("type"), 2),
-            ("Foo(A, [B,C], D)", Expected::Item("type"), 2),
+            ("Foo(A, [B,,C], D)", Expected::Item("type"), 3),
             ("Foo(= <X,Y>, B)", Expected::Item("type"), 1),
             ("Foo::(A, B)", Expected::Item("identifier"), 2),
         ] {
@@ -1350,7 +1371,7 @@ mod tests {
         assert_eq!(cst.source().slice(items[1]), Some(" B"));
         for source in [
             "& A",
-            "A & [B]",
+            "A & [B,,]",
             "A & @ & B",
             "(A &",
             "A & type Bad<@ <X & type Good",
@@ -1502,7 +1523,11 @@ mod tests {
                 Expected::Token(&Token::Comma),
                 vec!["A", " B", " C"],
             ),
-            ("(A, [B, C], D)", Expected::Item("type"), vec!["A", " D"]),
+            (
+                "(A, [B,, C], D)",
+                Expected::Item("type"),
+                vec!["A", " [B,, C]", " D"],
+            ),
             ("(A, = <B, C>, D)", Expected::Item("type"), vec!["A", " D"]),
             ("(A, >, D)", Expected::Item("type"), vec!["A", " D"]),
             ("(A |, B)", Expected::Item("type"), vec!["A |", " B"]),
@@ -1744,7 +1769,7 @@ mod tests {
                 .to_string()
                 .contains("missing closer")
         );
-        for source in ["A | [B]", "A | {B}"] {
+        for source in ["A | [B,,]", "A | {B}"] {
             assert!(!checked(source).diagnostics().is_empty());
         }
     }
@@ -1769,6 +1794,7 @@ mod tests {
         }
         for source in [
             format!("{}A{}", "(".repeat(4096), ")".repeat(4096)),
+            format!("{}A{}", "[".repeat(4096), "]".repeat(4096)),
             format!("{}A", "type T = ".repeat(4096)),
             format!("{}A{}", "Box<(type T = ".repeat(40), ")>".repeat(40)),
         ] {
@@ -1782,6 +1808,7 @@ mod tests {
         for depth in [crate::MAX_TYPE_NESTING, crate::MAX_TYPE_NESTING + 1] {
             for source in [
                 format!("{}A{}", "(".repeat(depth), ")".repeat(depth)),
+                format!("{}A{}", "[".repeat(depth), "]".repeat(depth)),
                 format!("{}A", "type T = ".repeat(depth)),
             ] {
                 let cst = checked(&source);
@@ -2574,7 +2601,7 @@ mod tests {
 
     #[test]
     fn invalid_type_starts_fail_without_consuming_or_recording_a_node() {
-        for source in ["", " /*é*/ ", "/", "-", "::A", "<A>", "[A]", "@", "é"] {
+        for source in ["", " /*é*/ ", "/", "-", "::A", "<A>", "let", "@", "é"] {
             let tree = group(lex(source));
             let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
             let expected = cursor.error(Expected::Item("type"));
@@ -2638,27 +2665,29 @@ mod tests {
     }
 
     #[test]
-    fn bracket_groups_are_not_type_forms_and_cannot_supply_list_punctuation() {
-        for (source, opening, offset) in [("A<[B]>", "[", 2), ("A<[B,C]>", "[", 2)] {
-            let tree = group(lex(source));
-            let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
-            let mut events = Vec::new();
-            let mut recovery = Recovery::default();
-            super::parse_type(&mut cursor, &mut events, &mut recovery).unwrap();
-            let error = recovery.diagnostics[0];
-            assert_eq!(
-                error,
-                ParseError {
-                    expected: Expected::Item("type"),
-                    span: Span {
-                        start: offset,
-                        end: offset + 1
-                    },
-                }
-                .into()
-            );
-            assert_eq!(&source[error.span.range()], opening);
-            nodes(&events, cursor.position());
+    fn collection_arguments_keep_their_bracket_group_and_local_commas() {
+        for (source, count) in [
+            ("A<[]>", 0),
+            ("A<[B]>", 1),
+            ("A<[B,C,]>", 2),
+            (
+                "A<[[B], C | D, () -> E, type F = G | H, {x: \"tag\"}, -1/2]>",
+                6,
+            ),
+        ] {
+            let cst = checked(source);
+            assert!(cst.diagnostics().is_empty(), "{source:?}");
+            let ty = child(&cst, cst.root(), CstKind::Type);
+            let reference = child(&cst, ty, CstKind::TypeRef);
+            let segment = child(&cst, reference, CstKind::TypeSegment);
+            let arguments = child(&cst, segment, CstKind::GenericArguments);
+            let arguments = operands(&cst, arguments);
+            assert_eq!(arguments.len(), 1);
+            let collection = child(&cst, arguments[0], CstKind::Collection);
+            let group = child(&cst, collection, CstKind::Group(Delimiter::Bracket));
+            assert_eq!(operands(&cst, group).len(), count);
+            assert_eq!(cst.node(collection).unwrap().children(), &[group]);
+            assert_eq!(cst.source().span(group), cst.source().span(collection));
         }
     }
 

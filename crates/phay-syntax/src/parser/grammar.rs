@@ -32,6 +32,8 @@ pub(super) enum GrammarKind {
     NumericLiteralType,
     /// A tuple around one original parenthesis group, including empty/singleton tuples.
     Tuple,
+    /// A collection around one original bracket group, including empty/singleton collections.
+    Collection,
     /// A parameter tuple, real arrow, and complete return type, possibly recovered.
     FunctionType,
     /// A record around its original brace group.
@@ -58,7 +60,8 @@ pub(super) enum GrammarKind {
 pub(super) struct Recovery {
     /// Emission-ordered errors, with innermost-first missing closers at shared EOF.
     pub(super) diagnostics: Vec<Diagnostic>,
-    /// Active argument lists, tuple/record interiors, definition bodies, and function returns.
+    /// Active argument lists, tuple/collection/record interiors, definition bodies,
+    /// and function returns.
     pub(super) depth: usize,
 }
 
@@ -95,7 +98,7 @@ pub(super) enum Event {
     Start { kind: GrammarKind, position: usize },
     /// Ends the most recently started node after its last consumed child.
     Finish { position: usize },
-    /// Enters a real parenthesis or brace group's interior at this outer raw position.
+    /// Enters a real fixed group's interior at this outer raw position.
     GroupStart { position: usize },
     /// Finishes the current group scope, retaining its remaining trivia and closer.
     GroupEnd,
@@ -107,7 +110,7 @@ pub(super) fn at_parentheses(cursor: &Cursor<'_>) -> bool {
 }
 
 /// Tests one existing fixed group without entering it or interpreting its opener
-/// as a token in this scope. Bracket groups remain unsupported type forms.
+/// as a token in this scope.
 pub(super) fn at_group(cursor: &Cursor<'_>, delimiter: Delimiter) -> bool {
     cursor.peek().is_some_and(|id| {
         cursor
@@ -117,7 +120,7 @@ pub(super) fn at_group(cursor: &Cursor<'_>, delimiter: Delimiter) -> bool {
     })
 }
 
-/// Checks the shared recursion budget before entering a list, tuple/record
+/// Checks the shared recursion budget before entering a list, tuple/collection/record
 /// interior, definition body, or function return. The caller owns increment/
 /// decrement and the iterative skip policy when this returns false.
 pub(super) fn can_descend(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool {
@@ -134,7 +137,7 @@ pub(super) fn can_descend(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool 
 }
 
 /// Wraps a real group in a grammar node and parses its interior. `kind` must be
-/// Tuple for a parenthesis group or Record for a brace group at the cursor.
+/// Tuple for parentheses, Collection for brackets, or Record for braces at the cursor.
 /// The wrapper starts at the opener, leaving preceding trivia with its parent.
 /// The callback recognizes a list or one standalone definition with its comma.
 /// Scope events retain group identity and delimiters. Beyond the recursion limit
@@ -149,8 +152,9 @@ pub(super) fn parse_group(
 ) -> Result<(), ParseError> {
     let delimiter = match kind {
         GrammarKind::Tuple => Delimiter::Parenthesis,
+        GrammarKind::Collection => Delimiter::Bracket,
         GrammarKind::Record => Delimiter::Brace,
-        _ => unreachable!("only tuple and record groups have parsed interiors"),
+        _ => unreachable!("only tuple, collection, and record groups have parsed interiors"),
     };
     debug_assert!(at_group(cursor, delimiter));
     let position = cursor.significant_index().unwrap();

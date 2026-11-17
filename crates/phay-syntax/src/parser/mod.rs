@@ -38,9 +38,9 @@ mod types;
 ///
 /// Deeper input is preserved in an error node and skipped iteratively, rather
 /// than descending further on the call stack. Generic argument lists,
-/// tuple/record interiors, definition bodies, and function return types share this
-/// budget. Flat unions and intersections, paths, and parameter declarations do
-/// not consume it.
+/// tuple/collection/record interiors, definition bodies, and function return types
+/// share this budget. Flat unions and intersections, paths, and parameter
+/// declarations do not consume it.
 pub const MAX_TYPE_NESTING: usize = 64;
 
 /// Parses one complete type into a lossless CST, recovering from malformed input.
@@ -48,9 +48,9 @@ pub const MAX_TYPE_NESTING: usize = 64;
 /// Consumes lexical output and groups fixed delimiters before recognizing type
 /// syntax. [`Cst`] describes source preservation and [`CstKind`] describes node
 /// shapes. The supported forms are references, unions, intersections, tuples,
-/// functions, records, string and numeric singleton types, and type definitions.
-/// Brackets are not a type form. Value declarations use separate entry points;
-/// function-expression grammar is not implemented.
+/// collections, functions, records, string and numeric singleton types, and type
+/// definitions. Value declarations use separate entry points; function-expression
+/// grammar is not implemented.
 ///
 /// # References and type arguments
 ///
@@ -101,6 +101,19 @@ pub const MAX_TYPE_NESTING: usize = 64;
 /// assert!(union.children().iter().any(|id|
 ///     cst.node(*id).is_some_and(|node| node.kind() == CstKind::Intersection)));
 /// ```
+///
+/// # Collections
+///
+/// Collections are bracket-delimited lists of full types: `[]`, `[A]`, or
+/// `[A | B, (C) -> D, [E, F], type Alias = G | H,]`. Empty collections and one
+/// trailing comma are allowed. A singleton `[A]` retains its collection structure,
+/// rather than grouping its element as `(A)` does. Element order and duplicates
+/// are preserved without semantic interpretation.
+///
+/// Elements use the same precedence and greedy definition-body rules as other
+/// type positions; a comma ends the current element. Annotation-only parameter
+/// prefixes are not element types. Collections are neither reference suffixes
+/// (`A[]`) nor function parameter lists: use `([A]) -> B`, not `[A] -> B`.
 ///
 /// # Function types
 ///
@@ -244,8 +257,9 @@ pub fn parse_type(lexed: crate::Lexed) -> Cst {
 /// with lexical, grouping, and grammar errors in [`Cst::diagnostics`].
 /// A missing type produces a diagnostic, not an empty placeholder node. When a
 /// parameter list lacks `>`, recovery preserves non-identifier type starts such
-/// as tuples, records, literals, and `type` for the following type. Identifiers
-/// remain ambiguous with additional parameter names and are recovered list-locally.
+/// as tuples, collections, records, literals, and `type` for the following type.
+/// Identifiers remain ambiguous with additional parameter names and are recovered
+/// list-locally.
 ///
 /// # Examples
 ///
@@ -996,6 +1010,7 @@ mod tests {
                             | CstKind::Intersection
                             | CstKind::TypeDefinition
                             | CstKind::Tuple
+                            | CstKind::Collection
                             | CstKind::FunctionType
                             | CstKind::Record
                             | CstKind::Error
@@ -1091,15 +1106,19 @@ mod tests {
                             | (CstKind::NumericLiteralType, Some(Token::NumericLiteral(_)))
                     ));
                 }
-                if matches!(node.kind(), CstKind::Tuple | CstKind::Record) {
+                if matches!(
+                    node.kind(),
+                    CstKind::Tuple | CstKind::Collection | CstKind::Record
+                ) {
                     assert_eq!(node.children().len(), 1);
                     let group = node.children()[0];
                     assert_eq!(
                         cst.node(group).unwrap().kind(),
-                        CstKind::Group(if node.kind() == CstKind::Tuple {
-                            crate::token::Delimiter::Parenthesis
-                        } else {
-                            crate::token::Delimiter::Brace
+                        CstKind::Group(match node.kind() {
+                            CstKind::Tuple => crate::token::Delimiter::Parenthesis,
+                            CstKind::Collection => crate::token::Delimiter::Bracket,
+                            CstKind::Record => crate::token::Delimiter::Brace,
+                            _ => unreachable!(),
                         })
                     );
                     assert_eq!(cst.source().span(group), Some(span));
@@ -1225,7 +1244,7 @@ mod tests {
             (
                 "A<B [C, D], E>",
                 Expected::Token(&Token::Comma),
-                vec!["B", " E"],
+                vec!["B", " [C, D]", " E"],
             ),
             (
                 "A<B = <X,Y>, C>",
@@ -1233,7 +1252,11 @@ mod tests {
                 vec!["B", " C"],
             ),
             ("A<::B,C>", Expected::Item("type"), vec!["B", "C"]),
-            ("A<[\"x,y>\"],B>", Expected::Item("type"), vec!["B"]),
+            (
+                "A<,[\"x,y>\"],B>",
+                Expected::Item("type"),
+                vec!["[\"x,y>\"]", "B"],
+            ),
         ] {
             let cst = assert_parse(source);
             assert_eq!(cst.diagnostics().len(), 1, "{source:?}");

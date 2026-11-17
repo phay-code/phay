@@ -65,7 +65,8 @@ pub enum CstKind {
     /// and trivia. Empty lists and trailing commas after a name are valid.
     TypeParameters,
     /// A type expression wrapping one reference, union, intersection, definition,
-    /// tuple, record, function, or literal-type node, with any attached trivia.
+    /// tuple, collection, record, function, or literal-type node, with any attached
+    /// trivia.
     /// A depth-rejected form is retained under `Error` instead.
     Type,
     /// A string singleton type, retaining one original `StringLiteral` token and
@@ -83,6 +84,12 @@ pub enum CstKind {
     /// comma; it denotes its element's type.
     /// Delimiter accessors belong to the child group, not this wrapper.
     Tuple,
+    /// A collection whose sole child is its original bracket group. Parsed full
+    /// type elements are children of that group, interleaved with commas and trivia.
+    /// Empty and singleton collections retain this shape; elements stay in source
+    /// order, including duplicates, without semantic interpretation.
+    /// Delimiter accessors belong to the child group, not this wrapper.
+    Collection,
     /// A parameter `Tuple`, `->`, and a full return `Type`, with intervening trivia.
     /// Parameters remain inside the tuple's original parenthesis group.
     /// Return types consume complete unions and intersections; chained arrows
@@ -413,15 +420,12 @@ impl Cst {
         self.diagnostics = merge_diagnostics(std::mem::take(&mut self.diagnostics), diagnostics);
     }
 
-    /// Reparents a parsed parenthesis or brace interior without allocating another group
+    /// Reparents a parsed fixed-group interior without allocating another group
     /// occurrence. The original real delimiters, completion metadata, and span
     /// must remain unchanged; every old interior child must still occur once.
     pub(crate) fn finish_group_parse(&mut self, id: CstId, children: Vec<CstId>) {
         let index = id.index() - self.tokens.len();
-        debug_assert!(matches!(
-            self.nodes[index].kind,
-            CstKind::Group(Delimiter::Parenthesis | Delimiter::Brace)
-        ));
+        debug_assert!(matches!(self.nodes[index].kind, CstKind::Group(_)));
         self.nodes[index].children = children;
     }
 }

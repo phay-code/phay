@@ -13,9 +13,9 @@ Language features must remain useful outside mathematics, geometry, and CAD.
 
 - `crates/phay-syntax`: lossless tokenization, delimiter grouping with error
   recovery, type parsing (references, unions, intersections, definitions, tuples,
-  records, function types, and singleton types for strings and numbers), standalone
-  type annotations with optional identifier-only parameters, `def`/`let` declaration
-  headers with opaque initializers, opaque expression storage,
+  collections, records, function types, and singleton types for strings and numbers),
+  standalone type annotations with optional identifier-only parameters, `def`/`let`
+  declaration headers with opaque initializers, opaque expression storage,
   source-location storage, and syntax diagnostics. Expression grammar and other
   type forms are not implemented.
 - `crates/phay-typing`: generic representations and algorithms for

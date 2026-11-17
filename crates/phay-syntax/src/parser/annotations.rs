@@ -239,12 +239,13 @@ mod tests {
             ("<T T> A", Expected::Token(&Token::Comma)),
             ("<T,,U> A", Expected::Item("identifier")),
             ("<T (T) -> T", Expected::Token(&Token::GreaterThan)),
+            ("<T [T]", Expected::Token(&Token::GreaterThan)),
             ("<T {x: T}", Expected::Token(&Token::GreaterThan)),
             ("<T \"ok\"", Expected::Token(&Token::GreaterThan)),
             ("<T -1/2", Expected::Token(&Token::GreaterThan)),
             ("<T type U = A", Expected::Token(&Token::GreaterThan)),
             ("<T> = A", Expected::Item("type")),
-            ("<T> [Bad] A", Expected::Item("type")),
+            ("<T> [Bad] A", Expected::EndOfInput),
             ("<T> | A", Expected::Item("type")),
             ("<T> <Bad> A", Expected::Item("type")),
         ] {
@@ -267,6 +268,7 @@ mod tests {
         }
         for (source, kind) in [
             ("<T (T) -> T", CstKind::FunctionType),
+            ("<T [T]", CstKind::Collection),
             ("<T {x: T}", CstKind::Record),
             ("<T \"ok\"", CstKind::StringLiteralType),
             ("<T -1/2", CstKind::NumericLiteralType),
@@ -308,7 +310,7 @@ mod tests {
                 .slice(child(&cst, definition, CstKind::Type).unwrap()),
             Some(" A")
         );
-        for source in ["", ": A", "def", "[A]", "->"] {
+        for source in ["", ": A", "def", "let", "->"] {
             let cst = group(lex(source));
             let mut cursor = Cursor::new(&cst, cst.root()).unwrap();
             let error = cursor.error(Expected::Item("type annotation"));

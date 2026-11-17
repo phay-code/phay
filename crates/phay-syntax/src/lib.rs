@@ -10,8 +10,9 @@
 //!   organizes parentheses, brackets, and braces into a tree.
 //! - **Parse types:** [`parse_type`], [`parse_type_definition`], and
 //!   [`parse_type_annotation`] recognize individual types, definitions, and
-//!   annotations. Types include references, unions, intersections, tuples, records,
-//!   functions, and types defined by individual string or numeric literals.
+//!   annotations. Types include references, unions, intersections, tuples,
+//!   collections, records, functions, and types defined by individual string or
+//!   numeric literals.
 //! - **Recognize value headers:** [`parse_definition`] and [`parse_let_binding`]
 //!   recognize `def` and `let` declarations with optional type annotations and
 //!   opaque initializer storage.

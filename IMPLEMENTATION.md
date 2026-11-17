@@ -12,9 +12,9 @@ test inventories, or historical benchmark logs.
 Diagnostics in `phay-syntax` provide structured syntax errors and short messages,
 but no source excerpts, line/column conversion, or terminal/editor rendering.
 Add the remaining type grammar beyond references, unions, intersections,
-definitions, tuples, records, function types, and string and numeric singleton
-types and standalone annotations with optional type parameters. Expression
-parsing only stores opaque input and checks for significant content; implement
+definitions, tuples, collections, records, function types, and string and numeric
+singleton types and standalone annotations with optional type parameters.
+Expression parsing only stores opaque input and checks for significant content; implement
 expression grammar and a program-level parser. `def`/`let` parsers recognize
 headers but use the opaque expression stub for initializers.
 Keep recovery local as more grammatical contexts become available; the standalone
@@ -41,12 +41,14 @@ property/type binding also belong to semantic analysis.
 String literal decoding and singleton-type interpretation belong to later stages.
 Numeric conversion and rational zero-denominator validation also belong to later
 compiler stages.
+Collection syntax preserves element order and duplicates; collection-type
+semantics remain to be defined.
 
 Type parsing limits active recursive constructs to 64: argument lists,
-tuple and record interiors, definition bodies, and function return types share
-the budget. Supporting deeper valid types requires revisiting that limit or
-replacing recursive recognition;
-rejected text is retained and skipped iteratively.
+tuple, collection, and record interiors, definition bodies, and function return
+types share the budget. Supporting deeper valid types requires revisiting that
+limit or replacing recursive recognition; rejected text is retained and skipped
+iteratively.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 
 ## Planned typing work

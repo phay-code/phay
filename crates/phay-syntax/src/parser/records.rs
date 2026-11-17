@@ -289,7 +289,7 @@ mod tests {
             ("{:A, bar:B}", Expected::Item("identifier")),
             ("{foo:A bar:B}", Expected::Token(&Token::Comma)),
             ("{foo:A,,bar:B}", Expected::Item("record item")),
-            ("{foo:[A,B],bar:B}", Expected::Item("type")),
+            ("{foo:[A,,B],bar:B}", Expected::Item("type")),
             ("{foo:=<A,B>,bar:B}", Expected::Item("type")),
             ("{foo:..,bar:B}", Expected::Item("type")),
             ("{foo:A |,bar:B}", Expected::Item("type")),

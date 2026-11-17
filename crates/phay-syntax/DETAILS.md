@@ -28,8 +28,8 @@ No stage resolves names, checks types, or performs semantic validation.
 The crate is independent of `phay-typing`; a later compiler crate will consume
 both libraries. `parse_type`, `parse_type_definition`, and `parse_type_annotation`
 group lexical output and recognize one type, definition, or optionally parameterized
-annotation. Types include unions, intersections, tuples, records, functions, and
-literal types for strings and numbers. These parsers add
+annotation. Types include unions, intersections, tuples, collections, records,
+functions, and literal types for strings and numbers. These parsers add
 grammar nodes and recover locally. Other type forms, expression grammar, and whole
 programs are not implemented. `parse_expression` stores nonempty significant input
 under an opaque wrapper without validating expression grammar or separating declarations.
@@ -359,9 +359,10 @@ type parameters on `let` annotations without implementing let-polymorphism.
 Type             = Union
 Union            = Intersection { "|" Intersection }
 Intersection     = TypeAtom { "&" TypeAtom }
-TypeAtom         = TypeRef | TypeDefinition | Tuple | FunctionType | Record
+TypeAtom         = TypeRef | TypeDefinition | Tuple | Collection | FunctionType | Record
                  | StringLiteral | NumericLiteral
 Tuple            = "(" [ Type { "," Type } [ "," ] ] ")"
+Collection       = "[" [ Type { "," Type } [ "," ] ] "]"
 FunctionType     = Tuple "->" Type
 Record           = "{" [ RecordItem { "," RecordItem } [ "," ] ] "}"
 RecordItem       = Property | ".."
@@ -381,6 +382,13 @@ They may be empty (`()`) or end with one trailing comma. Singletons `(Foo)` and
 `(Foo,)` denote the same type as `Foo`, so singleton tuples also express grouping. The syntax
 parser retains all tuple nodes, including singletons; semantic normalization
 belongs to later stages.
+
+Collections use bracket groups containing full types. Their elements share the
+tuple comma-list parser and local recovery, while a separate `Collection` wrapper
+keeps them distinct from tuples. Empty and singleton collections keep that wrapper;
+no normalization to an element type occurs. Source order and duplicates remain
+available for later interpretation, without choosing list or set semantics.
+Collections do not introduce reference suffixes or function parameter lists.
 
 Function types use a tuple as their parameter list: `() -> R`, `(A) -> B`, or
 `(A, B,) -> C`. A return is a complete `Type`, so `(A) -> B | C & D` includes the
@@ -492,9 +500,10 @@ record and function rules live in `parser/records.rs` and `parser/functions.rs`.
 Definition and annotation rules live in `parser/definitions.rs` and
 `parser/annotations.rs`; both use identifier-only lists in `parser/parameters.rs`. The
 type-reference, union, and intersection parsers loop over siblings rather than
-building binary trees. Generic arguments, tuple elements, record property values,
-definition bodies, and function returns call back into the type parser. Lists own
-their angle delimiters, while tuple and record interiors use separate cursor scopes.
+building binary trees. Generic arguments, tuple/collection elements, record
+property values, definition bodies, and function returns call back into the type
+parser. Lists own their angle delimiters, while tuple, collection, and record
+interiors use separate cursor scopes.
 Parsers consume one prefix within a cursor's
 scope; each public entry point diagnoses extra significant input after its construct
 and retains it in an error node. Seeing `::` or `<` commits to completing that
@@ -527,21 +536,21 @@ original group's child edges without changing its identity, span, or completion
 metadata. The sink appends grammar nodes and spans together and replaces the
 original root's child edges.
 
-Each recognized tuple or record adds a `Tuple` or `Record` wrapper whose sole
-child is the original parenthesis or brace group. Its span matches the group's
-span, leaving preceding trivia outside the wrapper. Elements live inside that
-group alongside commas and trivia.
+Each recognized tuple, collection, or record adds a `Tuple`, `Collection`, or
+`Record` wrapper whose sole child is the original fixed group. Its span matches
+the group's span, leaving preceding trivia outside the wrapper. Elements live
+inside that group alongside commas and trivia.
 Keeping the group under a wrapper preserves its identity and structural kind
 instead of reclassifying or duplicating it; all tuple sizes therefore follow one
 representation and parsing path.
 Record interiors contain `RecordProperty` nodes and real `..` tokens in source
 order, not a map or an open/closed flag. This preserves duplicate names and every
-marker occurrence without performing semantic validation. Tuple and record lists
-share the group-local comma-list recovery helper; their individual grammar rules
-still recognize their own items.
-Empty tuple and record interiors create no element nodes; their real delimiter
-tokens keep the wrapper and group nonempty as CST nodes. A suffix is a direct `Tuple` child of
-its `TypeRef` or `TypeDefinition`, separate from reference segments, parameter
+marker occurrence without performing semantic validation. Tuple, collection, and
+record lists share the group-local comma-list recovery helper; their individual
+grammar rules still recognize their own items.
+Empty tuple, collection, and record interiors create no element nodes; their real
+delimiter tokens keep the wrapper and group nonempty as CST nodes. A suffix is
+a direct `Tuple` child of its `TypeRef` or `TypeDefinition`, separate from reference segments, parameter
 declarations, and the definition's optional body. Keeping an explicit empty
 suffix distinct from an absent one leaves interpretation to later stages.
 
@@ -573,9 +582,9 @@ is represented by a diagnostic, not synthesized syntax.
 Rules report one expected token or item category at a time. Path recovery resumes
 at an identifier or `::`, without consuming an enclosing `|`, `&`, comma, or `>`.
 Intersection recovery leaves union pipes for the union rule. Both infix rules
-leave list punctuation and group boundaries for their owners. Tuple
-recovery resumes at a type start or comma, and its group's closer
-is outside the cursor. Stray `>` tokens are skipped rather than treated as tuple
+leave list punctuation and group boundaries for their owners. Tuple and collection
+recovery resumes at a type start or comma, with each group's closer outside its
+cursor. Stray `>` tokens are skipped rather than treated as fixed-group
 boundaries. Argument recovery resumes at any type start, comma, or `>`; a missing
 comma can therefore retain the next argument rather than discarding it. Skipped
 fixed groups stay atomic, and skipped angle lists use an iterative depth counter
@@ -609,8 +618,8 @@ a union or intersection to finish before the next operand.
 
 Shared parameter recognition accepts a caller-selected hard recovery boundary,
 which applies even inside skipped unbalanced angle text. Annotation lists
-preserve non-identifier type starts, including tuple/function groups, records,
-literals, and `type`, so a missing `>` need not discard the following type.
+preserve non-identifier type starts, including tuple/function groups, collections,
+records, literals, and `type`, so a missing `>` need not discard the following type.
 Identifiers remain ambiguous with additional parameter names and stay list-local.
 A leading `<` commits to an annotation; missing types produce diagnostics, not
 empty nodes. Recovery before the annotation's type starts leaves `=`, commas, and
@@ -620,8 +629,8 @@ as its body marker; grouping the definition itself, as in `<T> (type Alias)`,
 leaves a subsequent `=` outside the annotation.
 
 Recursive recognition is bounded by `MAX_TYPE_NESTING` (64 active constructs).
-Argument lists, tuple/record interiors, definition bodies, and function returns
-share this budget;
+Argument lists, tuple/collection/record interiors, definition bodies, and function
+returns share this budget;
 flat unions and intersections, paths, literal types, parameter declarations, and
 annotation wrappers do not consume it. Rejected lists and bodies are skipped
 iteratively, while rejected fixed groups stay atomic under an error node. The
@@ -630,6 +639,6 @@ rendering, and destruction remain iterative regardless of rejected input depth.
 
 Focused grammar errors use the next token's span, only a fixed group's opener,
 or a zero-width scope boundary. Nesting-limit errors highlight the rejected `<`,
-tuple/record opener, or first body/return item.
+tuple/collection/record opener, or first body/return item.
 Monotone consumption keeps grammar diagnostics ordered, allowing a stable linear
 merge with existing lexical/grouping errors without sorting or deduplication.

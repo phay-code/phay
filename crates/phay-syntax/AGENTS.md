@@ -27,7 +27,7 @@ Do not expose implementation modules to create documentation namespaces.
 | `src/diagnostic.rs` | Lexical/grouping/grammar diagnostic data, short messages, and stable merging. |
 | `src/lexer.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
 | `src/parser/mod.rs` | Public single-construct entry points, private cursor/list helpers, and shared end-to-end verification. |
-| `src/parser/types.rs` | Union/intersection/reference/tuple/literal rules, permissive definition operands, and local recovery. |
+| `src/parser/types.rs` | Union/intersection/reference/tuple/collection/literal rules, permissive definition operands, and local recovery. |
 | `src/parser/functions.rs` | Tuple-prefixed function types, full return types, and local recovery. |
 | `src/parser/records.rs` | Record atoms, identifier properties with full type values, open markers, and local recovery. |
 | `src/parser/definitions.rs` | Type-definition headers, optional bodies, and declaration recovery. |
@@ -78,14 +78,19 @@ Do not expose implementation modules to create documentation namespaces.
   end-of-input error at a token already explained by a missing path segment.
 - Keep type-reference segments and operands within unions/intersections flat, with
   separate parsers for grammar rules. Intersections bind tighter than unions.
-  Generic arguments, tuple/record interiors, definition bodies, and function
-  returns recurse back into type parsing; leave name resolution and generic
-  arity checks to later compiler stages.
+  Generic arguments, tuple/collection/record interiors, definition bodies, and
+  function returns recurse back into type parsing; leave name resolution and
+  generic arity checks to later compiler stages.
 - Parse every recognized parenthesis type group as a tuple, including singletons.
   Keep one original group child under each `Tuple` node, with full type elements
   inside the group. Empty tuples and trailing commas after elements are valid. Do not normalize
   singleton tuples away in the lossless CST. The standalone type-definition entry
   accepts only singleton wrappers around one definition, not multi-element tuples.
+- Parse bracket type groups as collections of full types. Retain one original
+  bracket group under each `Collection`, including empty and singleton collections.
+  Share tuple comma-list recovery and the recursive type budget; preserve element
+  order and duplicates without assigning collection semantics. Brackets are not
+  reference suffixes or function parameter lists.
 - Parse `Tuple "->" Type` as a function type only in type-atom positions.
   Retain the parameter `Tuple` under `FunctionType`; reference and definition-header
   suffixes remain tuples, not functions. Complete return types make arrows
@@ -139,13 +144,13 @@ Do not expose implementation modules to create documentation namespaces.
   Preserve punctuation and trivia through original child ranges. Emit only
   nonempty nodes, and leave trivia before `<` outside argument/parameter-list nodes.
 - Keep recovery synchronization local to path/list/infix punctuation and type
-  starts. Enter parenthesis groups for tuples and brace groups for records;
-  skip other fixed groups atomically. Skip malformed angle lists iteratively; preserve
+  starts. Enter parenthesis groups for tuples, bracket groups for collections,
+  and brace groups for records. Skip malformed angle lists iteratively; preserve
   skipped ranges as error nodes. Strict list helpers themselves do not recover.
   Intersection recovery must leave union pipes to the enclosing union parser.
-- Check `MAX_TYPE_NESTING` before entering an argument list, tuple/record interior,
-  definition body, or function return type. All share one budget; restore it for
-  following elements.
+- Check `MAX_TYPE_NESTING` before entering an argument list,
+  tuple/collection/record interior, definition body, or function return type.
+  All share one budget; restore it for following elements.
   Skip rejected lists/bodies iteratively and rejected groups atomically.
 - Materialize events only after immutable cursors drop. Retain the existing root
   ID/span, replace its edges, and keep every old and new arena entry reachable

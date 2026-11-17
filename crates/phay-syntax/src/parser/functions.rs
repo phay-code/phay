@@ -273,7 +273,7 @@ mod tests {
             ("() -> -> B", Expected::Item("type")),
             ("(A,,B) -> C", Expected::Item("type")),
             ("(A B) -> C", Expected::Token(&Token::Comma)),
-            ("Box<(A) -> [X,Y], Next>", Expected::Item("type")),
+            ("Box<(A) -> [X,,Y], Next>", Expected::Item("type")),
             ("Box<(A) -> =<X,Y>, Next>", Expected::Item("type")),
             ("(A) -> A |", Expected::Item("type")),
         ] {
