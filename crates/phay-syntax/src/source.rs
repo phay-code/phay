@@ -1,9 +1,9 @@
 //! Source text and UTF-8 byte locations for tokens and tree nodes.
 //!
-//! [`Source`] retains immutable text and stores each [`Span`] in a separate table.
-//! A [`CstId`] selects one table entry for looking up its location or source text.
-//! IDs are local to their source; mixing IDs from different sources is not
-//! detected and can return unrelated text or locations.
+//! Use [`Source::span`] and [`Source::slice`] with a [`CstId`] to look up a token
+//! or node's location and original text. [`crate::Lexed::source`] and
+//! [`crate::Cst::source`] provide the owning source after tokenization or parsing.
+//! [`Span`] explains byte ranges; [`CstId`] explains source-local identity.
 
 use std::ops::Range;
 
@@ -38,7 +38,8 @@ impl Span {
 /// valid when more spans are allocated, but are not stable across reparses.
 ///
 /// Keep each ID with the source that allocated it. IDs contain no source
-/// identity: equal indices from different sources compare equal.
+/// identity: equal indices from different sources compare equal. Lookups cannot
+/// detect a foreign ID with a valid index and may return unrelated text or spans.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CstId(usize);
 

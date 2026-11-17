@@ -41,64 +41,6 @@ let reconstructed: String = tree.leaves(tree.root()).unwrap()
 assert_eq!(reconstructed, source); // Includes the comment and line ending.
 ```
 
-## Source locations
-
-`Lexed` owns the original source and exposes tokens in source order. Each token
-has a `CstId` for looking up its source text and span. A span is a half-open UTF-8
-byte range: it includes its start offset but excludes its end offset. Keep IDs
-with their owning result: IDs from different sources are not
-interchangeable, and reparsing does not preserve their meaning.
-
-`Cst` retains the source, tokens, and errors after grouping or grammar parsing.
-`Cst::node(id)` and `Cst::token(id)` distinguish nodes from token leaves. Use
-`Cst::source()` to look up text or spans for either kind of ID.
-
-## Delimiter grouping
-
-`group(lexed)` always returns a `Cst`. Each group includes its real delimiters
-and all intervening tokens. The root covers the whole source, including leading
-and trailing trivia and empty input. Building and dropping trees do not use
-recursive calls through their nesting.
-
-Unbalanced input also produces a tree:
-
-- A closer matching an outer group finishes intervening groups as incomplete
-  before closing the matching group. For example, `([)` contains an incomplete
-  `[` group inside a complete parenthesis group.
-- A closer with no matching open group stays a leaf in the current group or root.
-  In `([)]`, the final `]` is a stray root leaf.
-- EOF finishes any remaining groups as incomplete, including trailing trivia.
-
-Incomplete groups have no closing token; recovery synthesizes no source text.
-Their spans end just before an ancestor's closer, or at EOF. Recovery uses only
-delimiter nesting, not indentation or guesses about intent.
-
-## Tree traversal
-
-`Cst::leaves(id)` follows the tree and yields original token IDs in source order.
-Pass the root ID for the whole source, any node ID for its subtree, or a token ID
-to yield that token once. Delimiters, trivia, and invalid input remain leaves;
-missing closers contribute nothing. An empty root has no leaves. Out-of-range
-starting IDs return `None`; as with other lookups, foreign IDs with valid indices
-are not detected.
-
-```rust
-use phay_syntax::{group, lex};
-
-let tree = group(lex(" (Int | [Bool]) tail"));
-// The leading space is child 0; the parenthesis group is child 1.
-let parens = tree.node(tree.root()).unwrap().children()[1];
-let text: String = tree.leaves(parens).unwrap()
-    .map(|id| tree.source().slice(id).unwrap())
-    .collect();
-assert_eq!(text, "(Int | [Bool])");
-```
-
-Unlike the whole-source `Cst::tokens()` slice, traversal can select one subtree.
-It visits leaves as requested rather than collecting them up front. Traversal
-does not use recursive calls, and its extra memory depends on nesting depth,
-not the number of siblings.
-
 ## Type expressions
 
 `parse_type(lexed)` groups fixed delimiters and parses one type, returning a `Cst`
@@ -194,29 +136,9 @@ assert!(union.children().iter().any(|id|
     mixed.node(*id).is_some_and(|node| node.kind() == CstKind::Intersection)));
 ```
 
-Grammar nodes have kinds `Type`, `TypeRef`, `TypeSegment`, and `GenericArguments`.
-Union operands form one flat `Union` node; intersection operands form a flat
-`Intersection` node. Each is emitted only when its operator occurs, so single
-operands get no redundant infix node. Every tuple, including an empty or singleton
-tuple, has a `Tuple` node whose sole child is the original `Group(Parenthesis)`. The group
-retains its real delimiters and contains the parsed elements, commas, and trivia.
-Use the group's delimiter accessors to inspect its opener and closer.
-A reference's suffix is a direct `Tuple` child of `TypeRef`, after its segments.
-Absent and empty suffixes remain distinct: `Foo` has no tuple, while `Foo()` does.
-Each literal type has a `StringLiteralType` or `NumericLiteralType` node containing
-the original `StringLiteral` or `NumericLiteral` token and any leading trivia.
-Numeric tokens retain their `Integer`, `Decimal`, or `Rational` variant.
-Malformed strings keep their literal-type shape and lexical diagnostics.
-A `FunctionType` contains the parameter `Tuple`, real `Arrow` token, and return
-`Type`, with trivia retained between them. Missing return types produce diagnostics,
-not empty placeholder nodes.
-Skipped malformed input appears under `Error` nodes without losing tokens.
-Recovered nodes can be incomplete or contain invalid grammar; their kinds do not
-guarantee validity. Argument lists expose real opening and closing tokens through
-the delimiter accessors; a missing closer returns `None`. Recovery preserves
-later arguments where possible. Additional significant input after a type is an
-error, not a second parsed type. Leading trivia attaches to the construct
-consuming it; trivia before `<` stays with the segment, and trailing trivia
+Additional significant input after a type is an error, not a second parsed type.
+Recovery preserves later arguments where possible. Leading trivia attaches to the
+construct consuming it; trivia before `<` stays with the segment, and trailing trivia
 usually stays at the root or enclosing parsed group. No missing tokens or
 empty placeholder nodes are synthesized.
 
@@ -244,8 +166,6 @@ assert_eq!(cst.node(record).unwrap().kind(), CstKind::Record);
 assert!(parse_type(lex("{ foo: A, .., bar: B, .. }")).diagnostics().is_empty());
 ```
 
-Each `Record` wraps the original `Group(Brace)`. Its interior retains
-`RecordProperty` nodes, `..` tokens, commas, and trivia in source order.
 The syntax parser does not enforce marker placement or multiplicity, or reject
 duplicate property names; those restrictions belong to later semantic analysis.
 
@@ -344,10 +264,6 @@ let broken = parse_type_definition(lex("type Box<T,,> = T"));
 assert_eq!(broken.diagnostics()[0].to_string(), "expected identifier");
 ```
 
-Definitions have kind `TypeDefinition`, with an optional `TypeParameters` node
-containing identifier tokens, an optional direct `Tuple` child for the header
-suffix, and an optional `Type` node for the body. Parameter lists expose their real
-delimiters through the same accessors as argument lists.
 Malformed input remains in the CST, with local recovery and no synthetic tokens.
 An incomplete parameter list can stop at a tuple or `=` so the suffix and body
 are still parsed.
@@ -433,62 +349,15 @@ This is a storage stub, not an expression grammar parser. An empty diagnostic li
 does not establish expression validity. It does not interpret names, operators,
 calls, or literals, and does not stop at newlines or apparent declarations.
 
-## Inspecting a tree
-
-Use `Cst::tree(id)` with `{}` formatting to inspect nesting and token text:
-
-```rust
-use phay_syntax::{group, lex};
-
-let cst = group(lex("(A, B)"));
-println!("{}", cst.tree(cst.root()).unwrap());
-```
-
-```text
-Root
-  Group(Parenthesis)
-    OpenParen "("
-    Identifier "A"
-    Comma ","
-    Trivia " "
-    Identifier "B"
-    CloseParen ")"
-```
-
-Pass a node or token ID to inspect only that part, with indentation starting at
-zero. Token text is quoted and escaped, including line endings in trivia.
-Incomplete groups, argument lists, and parameter lists are marked
-`(missing closer)`; invalid input and stray closing tokens remain visible.
-The view does not print IDs,
-spans, or diagnostics. Formatting traverses iteratively and streams output;
-`.to_string()` collects it when needed. Ordinary `Debug` output remains compact
-and does not expand the tree.
-
-## Diagnostics and recovery
-
-`Lexed::diagnostics()` reports lexical errors; `Cst::diagnostics()` includes
-those errors and any delimiter or grammar errors from its construction stages.
-Each diagnostic has a structured kind and a *primary span*: the main location to
-highlight. Missing lexical terminators and fixed-group closers use an empty span
-at recovery or EOF and also identify their opener. Grammar expectations highlight
-the next token, a group's opener, or a zero-width insertion position at a boundary.
-
-CST diagnostics are ordered by the start of that primary span, not the opener.
-For `) @`, the unexpected `)` comes before the unrecognized `@`, even though
-different stages detect them. At a shared position, lexical errors come first,
-then grouping errors, then grammar errors. Each stage retains its emission order;
-missing-closer errors follow from innermost construct outward. No errors are
-removed when combining stages.
-
-Displaying a diagnostic produces a short message. Source excerpts, line/column
-conversion, and terminal or editor rendering are not provided.
-
 ## Further reading
 
 - [DETAILS.md](DETAILS.md): component boundaries and design direction.
 - [Implementation notes](../../IMPLEMENTATION.md): unfinished work.
 - [`lex` Rustdoc](src/lexer.rs): lexical rules and recovery.
 - [`token`](src/token.rs): token representations and fixed vocabulary.
+- [`group` Rustdoc](src/cst/group.rs): delimiter grouping and recovery.
+- [`Cst` Rustdoc](src/cst/mod.rs): tree structure, traversal, reconstruction, and rendering.
+- [`source`](src/source.rs) and [`diagnostic`](src/diagnostic.rs): locations, identities, and errors.
 - API documentation: run `cargo doc -p phay-syntax --open` from the workspace root.
 
 ## License

@@ -20,10 +20,19 @@ use crate::token::{DELIMITERS, Delimiter};
 /// input. Complete group spans include both delimiters. Building the tree does
 /// not recurse through nesting.
 ///
-/// Unbalanced input also produces a tree. A closer matching an outer group first
-/// finishes intervening groups without closing tokens. A closer with no matching
-/// open group stays a leaf in the current group (or root). EOF finishes all
-/// remaining groups without closers. No source tokens are synthesized.
+/// # Recovery
+///
+/// Unbalanced input also produces a tree:
+///
+/// - A closer matching an outer group finishes intervening groups as incomplete
+///   before closing the matching group. `([)` contains an incomplete bracket
+///   group inside a complete parenthesis group.
+/// - A closer with no matching open group stays a leaf in the current group or
+///   root. In `([)]`, the final `]` is a stray root leaf.
+/// - EOF finishes remaining groups as incomplete, retaining trailing trivia.
+///
+/// No source tokens are synthesized. Incomplete groups expose no closing token
+/// through [`CstNode::closing_delimiter`].
 ///
 /// Incomplete groups end just before the ancestor's closer, or at EOF. Each gets
 /// a missing-closer diagnostic at that insertion position, referring to its
@@ -33,8 +42,10 @@ use crate::token::{DELIMITERS, Delimiter};
 /// Read lexical and delimiter errors through [`Cst::diagnostics`], which defines
 /// their source ordering. Lexical errors do not prevent grouping.
 ///
+/// # Examples
+///
 /// ```
-/// use phay_syntax::{cst::CstKind, group, lex, token::Delimiter};
+/// use phay_syntax::{cst::CstKind, group, lex, token::{Delimiter, Token}};
 ///
 /// let tree = group(lex(" (Int | [Bool]) "));
 /// let root = tree.node(tree.root()).unwrap();
@@ -52,6 +63,11 @@ use crate::token::{DELIMITERS, Delimiter};
 /// assert_eq!(unbalanced.node(brackets).unwrap().closing_delimiter(), None);
 /// assert_eq!(unbalanced.source().slice(brackets), Some("["));
 /// assert_eq!(unbalanced.diagnostics().len(), 1);
+///
+/// let stray = group(lex("([)]"));
+/// let last = *stray.node(stray.root()).unwrap().children().last().unwrap();
+/// assert_eq!(stray.token(last), Some(&Token::CloseBracket));
+/// assert_eq!(stray.diagnostics().len(), 2); // Missing ']' inside, then a stray ']'.
 /// ```
 pub fn group(lexed: Lexed) -> Cst {
     let (mut source, tokens, lexical_diagnostics) = lexed.into_parts();

@@ -1,16 +1,13 @@
 //! Structured syntax errors, independent of terminal or editor rendering.
 //!
-//! [`Diagnostic`] describes an error and its main source location, the primary
-//! span. Missing lexical terminators and fixed-group closers also identify their
-//! opener for a related label.
-//! [`crate::lex`] reports lexical errors; [`crate::group`] retains them and adds
-//! errors for stray closers and groups missing their closing tokens.
-//! [`crate::parse_type`] and [`crate::parse_type_definition`] add focused grammar
-//! expectations and nesting-limit errors.
+//! [`Diagnostic`] pairs a source location with a [`DiagnosticKind`].
+//! [`ExpectedSyntax`] describes a grammar requirement without prescribing a
+//! suggested edit. Inspect errors through [`crate::Lexed::diagnostics`] after
+//! tokenization or [`crate::Cst::diagnostics`] after grouping or parsing; those
+//! methods define diagnostic availability and ordering.
 //!
-//! Use the structured fields for editor or terminal annotations, or [`fmt::Display`]
-//! for a short message. Spans refer to the original source and are stored directly
-//! in diagnostics, without allocating token or node IDs.
+//! Use structured fields for editor or terminal annotations, or [`fmt::Display`]
+//! for a short message. [`Diagnostic`] documents locations and presentation limits.
 
 use std::fmt;
 
@@ -50,9 +47,14 @@ impl fmt::Display for ExpectedSyntax {
 
 /// One syntax error with a primary source location.
 ///
+/// [`Self::span`] is the primary span: the main location to highlight.
+/// Some [`DiagnosticKind`] variants also identify an opener for a related label.
+/// Spans refer to the original source and do not allocate token or node IDs.
+///
 /// [`fmt::Display`] produces a short message without source excerpts, line/column
-/// conversion, or terminal styling. Inspect [`Self::kind`] for structured details
-/// and related opening-delimiter locations.
+/// conversion, or terminal styling. Messages escape control characters in
+/// malformed input. Inspect [`Self::kind`] for structured details rather than
+/// interpreting the message text.
 ///
 /// Diagnostics do not change or replace the tokens containing malformed input.
 /// The crate's scanning and parsing entry points produce valid UTF-8 byte spans;
@@ -72,8 +74,13 @@ impl fmt::Display for ExpectedSyntax {
 pub struct Diagnostic {
     /// The problem and any related location needed to explain it.
     pub kind: DiagnosticKind,
-    /// The offending token or subrange, a group opener, or a zero-width insertion
-    /// position for missing syntax. Offsets are UTF-8 bytes in the owning source.
+    /// The primary location, in UTF-8 bytes in the owning source.
+    ///
+    /// Lexical errors highlight an offending character or escape, or use an empty
+    /// span at a missing terminator. Missing fixed-group closers likewise use an
+    /// empty span at recovery or EOF and retain their opener in [`Self::kind`].
+    /// Grammar expectations highlight the next token, only a group's opener, or a
+    /// zero-width insertion position at the current scope boundary.
     pub span: Span,
 }
 
@@ -81,8 +88,9 @@ pub struct Diagnostic {
 ///
 /// [`crate::lex`] emits only the character, escape, string, and comment variants.
 /// [`crate::group`] emits the delimiter variants during recovery.
-/// [`crate::parse_type`] and [`crate::parse_type_definition`] also emit grammar
-/// expectations and nesting-limit errors.
+/// Grammar entry points emit [`Self::ExpectedSyntax`]; those recognizing types
+/// can also emit [`Self::TypeNestingLimitExceeded`]. See the relevant entry point
+/// for supported syntax and recovery behavior.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiagnosticKind {
     /// A character outside any recognized token category.

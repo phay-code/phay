@@ -1,24 +1,14 @@
 //! Read-only access to lossless concrete syntax trees (CSTs).
 //!
-//! A [`Cst`] preserves tokens under one root, with delimiter groups and optional
-//! grammar nodes.
-//! Tokens are its leaves, including whitespace, comments, and invalid input.
-//! Build one with [`crate::group`] for delimiters, [`crate::parse_type`] for a type,
-//! [`crate::parse_type_definition`] for a type declaration, or
-//! [`crate::parse_type_annotation`] for an optionally parameterized annotation.
-//! [`crate::parse_expression`] stores an opaque expression stub without validating
-//! expression grammar.
-//! [`crate::parse_definition`] and [`crate::parse_let_binding`] recognize value
-//! declaration headers with opaque initializers.
-//! Use [`Cst::node`] and
-//! [`CstNode::children`] to inspect its structure. [`Cst::source`] provides
-//! original text and source locations for token and node IDs.
+//! [`Cst`] retains original source, tokens, and diagnostics, with read-only access
+//! to delimiter groups and parsed constructs. Inspect nodes with [`Cst::node`]
+//! and [`CstNode::children`]; [`CstKind`] describes their structural shapes.
+//! [`Cst::source`] provides original text and locations for token and node IDs.
 //!
-//! [`Cst::leaves`] walks token IDs in a whole tree or subtree without recursive
-//! calls. [`Cst::tree`] provides an indented view for inspecting its structure.
-//! Unbalanced input still produces a tree and diagnostics; missing closers
-//! add no synthetic tokens. Delimiter groups alone do not identify grammar
-//! constructs; parsing adds explicit grammar nodes and recovery error nodes.
+//! Use [`crate::group`] to construct delimiter structure, or the crate's parsing
+//! entry points to identify grammar. [`Cst`] documents the shared losslessness
+//! guarantees and available constructors. Walk and reconstruct source with
+//! [`Cst::leaves`], or format [`Cst::tree`] for an indented inspection view.
 
 use std::fmt;
 
@@ -37,13 +27,10 @@ pub use tree::RenderedTree;
 /// The structural kind of a CST node.
 ///
 /// [`crate::group`] produces only roots and fixed delimiter groups.
-/// [`crate::parse_type`], [`crate::parse_type_definition`], and
-/// [`crate::parse_type_annotation`] also identify type grammar, declarations,
-/// annotations, parameter lists, and skipped error regions.
+/// Grammar entry points add nodes for recognized constructs, parameter/argument
+/// lists, and skipped error regions. See [`Cst`] for available constructors.
 /// [`crate::parse_expression`] adds only an opaque expression wrapper; expression
 /// grammar is not represented.
-/// [`crate::parse_definition`] and [`crate::parse_let_binding`] identify value
-/// declaration headers and retain opaque initializers.
 /// Kinds do not guarantee valid grammar: recovery can leave required items or
 /// punctuation missing. Inspect children and diagnostics rather than assuming
 /// every grammar node has a complete, valid shape.
@@ -66,18 +53,20 @@ pub enum CstKind {
     /// not validate expression grammar or separate declarations. Its presence
     /// does not imply valid syntax; lexical/grouping diagnostics are preserved.
     Expression,
-    /// A `type` declaration with a name, optional parameters, an optional header
-    /// tuple, and an optional body.
+    /// A `type` keyword and identifier name, with optional direct `TypeParameters`,
+    /// header `Tuple`, and body `Type` children. Real punctuation and trivia
+    /// remain between them. See [`crate::parse_type_definition`] for syntax.
     TypeDefinition,
     /// An optional `TypeParameters` prefix followed by a full `Type`, with trivia
     /// retained between them. No leading declaration colon is included. Recovery
     /// can omit the type; parameters are not bound or semantically checked here.
     TypeAnnotation,
-    /// Identifier-only parameter declarations; empty lists and trailing commas
-    /// after a name are valid.
+    /// Identifier-only parameter declarations, with real angle delimiters, commas,
+    /// and trivia. Empty lists and trailing commas after a name are valid.
     TypeParameters,
-    /// A type expression: a reference, union, intersection, definition, tuple,
-    /// record, function, or literal type.
+    /// A type expression wrapping one reference, union, intersection, definition,
+    /// tuple, record, function, or literal-type node, with any attached trivia.
+    /// A depth-rejected form is retained under `Error` instead.
     Type,
     /// A string singleton type, retaining one original `StringLiteral` token and
     /// any leading trivia. Quotes and escapes are not decoded. Lexically malformed
@@ -107,15 +96,18 @@ pub enum CstKind {
     /// An identifier property name, `:`, and a full `Type`; recovery may omit
     /// required syntax. The type can contain declarations or nested records.
     RecordProperty,
-    /// A flat sequence of union operands and `|` tokens; recovery may omit operands.
+    /// A flat sequence of union operands and `|` tokens, not a binary operator tree.
+    /// Emitted only when a real `|` occurs; recovery may omit operands.
     Union,
-    /// A flat sequence of intersection operands and `&` tokens; recovery may omit
-    /// operands. Intersections bind tighter than unions.
+    /// A flat sequence of intersection operands and `&` tokens, not a binary
+    /// operator tree. Emitted only when a real `&` occurs; recovery may omit
+    /// operands. See [`crate::parse_type`] for precedence.
     Intersection,
-    /// A flat, source-ordered sequence of qualified type segments followed by an
-    /// optional `Tuple` child for the whole reference.
+    /// Flat, source-ordered `TypeSegment` children with real `::` separators and
+    /// an optional direct `Tuple` child for the whole reference. An absent suffix
+    /// and an empty suffix remain distinct: `Foo` has no tuple, while `Foo()` does.
     TypeRef,
-    /// An identifier with optional generic arguments.
+    /// An identifier token with an optional `GenericArguments` child and trivia.
     TypeSegment,
     /// A nonempty angle-bracketed argument list with an optional trailing comma;
     /// recovery can leave items or a closer missing.
@@ -137,9 +129,10 @@ pub enum CstKind {
 /// zero-width span.
 ///
 /// Grammar node spans cover their consumed children, including attached trivia;
-/// missing syntax contributes no empty placeholder nodes. Generic argument and
-/// type parameter lists start at their real `<` and expose any real `>` through
-/// the delimiter accessors, even when their contents required recovery.
+/// child spans cover the node contiguously. Missing syntax contributes no empty
+/// placeholder nodes. Generic argument and type parameter lists start at their
+/// real `<` and expose any real `>` through the delimiter accessors, even when
+/// their contents required recovery.
 ///
 /// Node data is read-only. Its debug output contains child IDs rather than
 /// recursively expanded descendants or source spans.
@@ -195,13 +188,15 @@ impl CstNode {
 /// A lossless syntax tree with its original source, tokens, locations, and errors.
 ///
 /// The root covers the complete source, including empty input. Each source
-/// token is reachable exactly once through source-ordered children. All token
-/// IDs and spans remain valid after grouping or parsing. Token and node
-/// lookups accept the same ID type but return `None` for the other kind of ID.
+/// token is reachable exactly once through source-ordered children, including
+/// whitespace, comments, and malformed input. Missing syntax adds no synthetic
+/// tokens. [`CstKind`] and [`CstNode`] describe the structure, including incomplete
+/// nodes produced by recovery.
 ///
-/// IDs are local to this tree's source, not globally unique or stable across
-/// reparses. Foreign IDs with valid indices are not detected. Spans and original
-/// text remain accessible through [`Self::source`].
+/// All original token IDs and spans remain valid after grouping or parsing.
+/// Token and node lookups accept the same ID type but return `None` for the other
+/// kind of ID. Keep IDs with their owning tree; [`CstId`] describes source-local
+/// identity and reparse limits. Use [`Self::source`] for text and location lookups.
 ///
 /// Construct with [`crate::group`], [`crate::parse_type`],
 /// [`crate::parse_type_definition`], [`crate::parse_type_annotation`],
@@ -234,7 +229,23 @@ impl Cst {
         self.root
     }
 
-    /// Returns the original source and the token/node span table.
+    /// Returns the unchanged original source and locations for tokens and nodes.
+    ///
+    /// Use [`Source::slice`] or [`Source::span`] with either kind of ID.
+    ///
+    /// ```
+    /// use phay_syntax::{group, lex, source::Span};
+    ///
+    /// let lexed = lex(" (x) ");
+    /// let name = lexed.token_id(2).unwrap();
+    /// let tree = group(lexed);
+    /// let parens = tree.node(tree.root()).unwrap().children()[1];
+    /// assert_eq!(tree.source().slice(name), Some("x")); // The token ID survives grouping.
+    /// assert_eq!(tree.source().span(name), Some(Span { start: 2, end: 3 }));
+    /// assert_eq!(tree.source().slice(parens), Some("(x)"));
+    /// assert!(tree.node(name).is_none()); // Token and node lookups distinguish the IDs.
+    /// assert!(tree.token(parens).is_none());
+    /// ```
     pub fn source(&self) -> &Source {
         &self.source
     }
@@ -280,13 +291,18 @@ impl Cst {
     /// ```
     /// use phay_syntax::{group, lex};
     ///
-    /// let tree = group(lex(" (a [b]) tail"));
+    /// let source = " (a [b]) tail";
+    /// let tree = group(lex(source));
     /// let parens = tree.node(tree.root()).unwrap().children()[1];
     /// let text: String = tree.leaves(parens).unwrap()
     ///     .map(|id| tree.source().slice(id).unwrap())
     ///     .collect();
     /// assert_eq!(text, "(a [b])");
-    /// assert_eq!(tree.leaves(tree.root()).unwrap().count(), tree.tokens().len());
+    ///
+    /// let reconstructed: String = tree.leaves(tree.root()).unwrap()
+    ///     .map(|id| tree.source().slice(id).unwrap())
+    ///     .collect();
+    /// assert_eq!(reconstructed, source); // Includes trivia outside the subtree too.
     /// ```
     pub fn leaves(&self, id: CstId) -> Option<Leaves<'_>> {
         Leaves::new(self, id)
@@ -295,11 +311,13 @@ impl Cst {
     /// Returns an indented view of a whole tree, subtree, or single token.
     ///
     /// Use with `{}` formatting or `.to_string()`. Each node or token occupies
-    /// one line, with two spaces per nesting level. Tokens show their variant
-    /// name and quoted original spelling, escaping quotes, backslashes, and
-    /// control characters. Trivia and invalid input are included; incomplete
-    /// groups and angle-bracketed lists are marked `(missing closer)` without adding
-    /// synthetic tokens.
+    /// one line, with two spaces per nesting level starting at zero for `id`.
+    /// Tokens show their variant name and quoted original spelling, escaping
+    /// quotes, backslashes, and control characters. Numeric labels use the inner
+    /// [`crate::token::NumericLiteral`] variant name. Trivia and invalid input
+    /// are included. Incomplete groups and angle-bracketed lists are marked
+    /// `(missing closer)` without adding synthetic tokens. Stray closing tokens
+    /// remain visible as ordinary leaves.
     /// There is no trailing newline. IDs, spans, and diagnostics are not printed.
     ///
     /// Creating the view borrows the tree without traversing it. Formatting
@@ -331,10 +349,26 @@ impl Cst {
 
     /// Returns lexical, grouping, and grammar errors ordered by primary start byte.
     ///
+    /// Includes the errors retained from [`crate::Lexed::diagnostics`] and those
+    /// added during grouping or parsing. [`Diagnostic`] describes the primary
+    /// span to highlight and any related opener locations.
+    ///
     /// At the same position, lexical errors precede grouping errors, followed by
     /// grammar errors. Each stage retains emission order; missing closers follow
     /// innermost-first when several constructs finish together. Related opening
     /// spans do not affect ordering, and no diagnostics are deduplicated.
+    ///
+    /// ```
+    /// use phay_syntax::{diagnostic::DiagnosticKind, group, lex};
+    ///
+    /// let tree = group(lex(") @"));
+    /// let errors = tree.diagnostics();
+    /// // Source order wins even though grouping detects ')' after lexing detects '@'.
+    /// assert!(matches!(errors[0].kind, DiagnosticKind::UnexpectedClosingDelimiter { .. }));
+    /// assert!(matches!(errors[1].kind, DiagnosticKind::UnrecognizedCharacter { character: '@' }));
+    /// assert_eq!(errors[0].span.start, 0);
+    /// assert_eq!(errors[1].span.start, 2);
+    /// ```
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
     }
