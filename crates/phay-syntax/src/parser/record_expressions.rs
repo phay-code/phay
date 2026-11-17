@@ -683,4 +683,232 @@ mod tests {
         assert_eq!(recovery.depth, crate::MAX_TYPE_NESTING);
         assert_eq!(recovery.expression_depth, 3);
     }
+
+    #[test]
+    fn record_trivia_and_duplicate_label_occurrences_keep_original_ids_and_groups() {
+        let source = " /*é🦀*/ { /*label*/ x /*colon*/ : /*value*/ { /*inner*/ y: f()[i], }, x: 2, } /*dot*/ .x //tail\n";
+        let original = group(lex(source));
+        let cst = checked(source);
+        assert!(cst.diagnostics().is_empty());
+        let expression = child(&cst, cst.root(), CstKind::Expression);
+        let chain = child(&cst, expression, CstKind::PostfixExpression);
+        let record = child(&cst, chain, CstKind::RecordExpression);
+        let group = cst.node(record).unwrap().children()[0];
+        assert_eq!(
+            cst.source().slice(record),
+            Some("{ /*label*/ x /*colon*/ : /*value*/ { /*inner*/ y: f()[i], }, x: 2, }")
+        );
+        let fields: Vec<_> = cst
+            .node(group)
+            .unwrap()
+            .children()
+            .iter()
+            .copied()
+            .filter(|id| {
+                cst.node(*id)
+                    .is_some_and(|node| node.kind() == CstKind::RecordField)
+            })
+            .collect();
+        assert_eq!(
+            cst.source().slice(fields[0]),
+            Some(" /*label*/ x /*colon*/ : /*value*/ { /*inner*/ y: f()[i], }")
+        );
+        assert_eq!(cst.source().slice(fields[1]), Some(" x: 2"));
+        let value = child(&cst, fields[0], CstKind::Expression);
+        assert_eq!(
+            cst.source().slice(value),
+            Some(" /*value*/ { /*inner*/ y: f()[i], }")
+        );
+        let labels: Vec<_> = fields
+            .iter()
+            .map(|id| {
+                *cst.node(*id)
+                    .unwrap()
+                    .children()
+                    .iter()
+                    .find(|id| matches!(cst.token(**id), Some(Token::Identifier(_))))
+                    .unwrap()
+            })
+            .collect();
+        assert_ne!(labels[0], labels[1]);
+        assert_eq!(cst.token(labels[0]), cst.token(labels[1]));
+        for label in labels {
+            assert_eq!(cst.source().span(label), original.source().span(label));
+            assert_eq!(cst.source().slice(label), Some("x"));
+        }
+        let projection = child(&cst, chain, CstKind::ProjectionSuffix);
+        assert_eq!(cst.source().slice(projection), Some(" /*dot*/ .x"));
+        for index in original.tokens().len()..original.source().span_count() {
+            let id = original.source().id(index).unwrap();
+            let before = original.node(id).unwrap();
+            let CstKind::Group(delimiter) = before.kind() else {
+                continue;
+            };
+            let after = cst.node(id).unwrap();
+            assert_eq!(after.opening_delimiter(), before.opening_delimiter());
+            assert_eq!(after.closing_delimiter(), before.closing_delimiter());
+            assert_eq!(cst.source().span(id), original.source().span(id));
+            let wrappers: Vec<_> = (cst.tokens().len()..cst.source().span_count())
+                .map(|index| cst.source().id(index).unwrap())
+                .filter(|parent| cst.node(*parent).unwrap().children() == [id])
+                .collect();
+            assert_eq!(wrappers.len(), 1);
+            assert_eq!(
+                cst.node(wrappers[0]).unwrap().kind(),
+                match delimiter {
+                    Delimiter::Brace => CstKind::RecordExpression,
+                    Delimiter::Parenthesis => CstKind::CallSuffix,
+                    Delimiter::Bracket => CstKind::IndexSuffix,
+                }
+            );
+            assert_eq!(cst.source().span(wrappers[0]), original.source().span(id));
+        }
+    }
+
+    #[test]
+    fn unsupported_record_notation_remains_erroneous_without_losing_later_fields() {
+        for prefix in [
+            "x",
+            "\"x\": 1",
+            "1: 2",
+            "[key]: 1",
+            "..",
+            "..other",
+            "..: other",
+            "...other",
+            "type: 1",
+            "x = 1",
+            "x: 1; y: 2",
+        ] {
+            let source = format!("{{{prefix}, good: 2}}");
+            let cst = checked(&source);
+            assert!(!cst.diagnostics().is_empty(), "{source:?}");
+            assert_eq!(
+                field_parts(&cst, record_group(&cst)).last(),
+                Some(&(Some("good"), Some("2"))),
+                "{source:?}"
+            );
+            for index in cst.tokens().len()..cst.source().span_count() {
+                let id = cst.source().id(index).unwrap();
+                assert!(
+                    !matches!(
+                        cst.node(id).unwrap().kind(),
+                        CstKind::Record | CstKind::RecordProperty
+                    ),
+                    "{source:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn incomplete_records_keep_lexical_grouping_and_zero_width_grammar_errors_ordered() {
+        let source = "{bad: \"é\\q\", missing:";
+        let cst = checked(source);
+        let errors = cst.diagnostics();
+        assert_eq!(errors.len(), 3);
+        assert_eq!(
+            errors[0].kind,
+            DiagnosticKind::UnsupportedEscape { character: 'q' }
+        );
+        assert!(matches!(
+            errors[1].kind,
+            DiagnosticKind::MissingClosingDelimiter {
+                delimiter: Delimiter::Brace,
+                ..
+            }
+        ));
+        assert_eq!(
+            errors[2].kind,
+            DiagnosticKind::ExpectedSyntax {
+                expected: Expected::Item("expression")
+            }
+        );
+        assert_eq!(errors[1].span, errors[2].span);
+        assert_eq!(errors[2].span.start, source.len());
+        assert_eq!(errors[2].span.end, source.len());
+        let group = record_group(&cst);
+        assert_eq!(cst.node(group).unwrap().closing_delimiter(), None);
+        assert_eq!(
+            field_parts(&cst, group),
+            [(Some("bad"), Some("\"é\\q\"")), (Some("missing"), None)]
+        );
+        let cst = checked("{:}");
+        assert_eq!(
+            grammar_errors(&cst),
+            [
+                (Expected::Item("identifier"), ":"),
+                (Expected::Item("expression"), "")
+            ]
+        );
+        let group = record_group(&cst);
+        assert_eq!(field_parts(&cst, group), [(None, None)]);
+        assert!(cst.node(group).unwrap().closing_delimiter().is_some());
+        let field = child(&cst, group, CstKind::RecordField);
+        assert_eq!(cst.node(field).unwrap().children().len(), 1);
+        assert_eq!(
+            cst.token(cst.node(field).unwrap().children()[0]),
+            Some(&Token::Colon)
+        );
+    }
+
+    #[test]
+    fn field_errors_at_full_depth_restore_the_budget_for_following_suffixes() {
+        let leaf = "{bad: f. next: x, : y, final: z}";
+        let source = format!(
+            "{}{leaf}.final()[]{}",
+            "{nested:".repeat(MAX_EXPRESSION_NESTING - 1),
+            "}".repeat(MAX_EXPRESSION_NESTING - 1)
+        );
+        let cst = checked(&source);
+        assert_eq!(
+            grammar_errors(&cst),
+            [
+                (Expected::Item("identifier"), "next"),
+                (Expected::Item("identifier"), ":")
+            ]
+        );
+        assert_eq!(cst.diagnostics().len(), 2);
+        let record = (cst.tokens().len()..cst.source().span_count())
+            .map(|index| cst.source().id(index).unwrap())
+            .find(|id| {
+                cst.node(*id).unwrap().kind() == CstKind::RecordExpression
+                    && cst.source().slice(*id) == Some(leaf)
+            })
+            .unwrap();
+        let group = cst.node(record).unwrap().children()[0];
+        assert_eq!(
+            field_parts(&cst, group),
+            [
+                (Some("bad"), Some("f.")),
+                (Some("next"), Some("x")),
+                (None, Some("y")),
+                (Some("final"), Some("z"))
+            ]
+        );
+        for (kind, text) in [(CstKind::CallSuffix, "()"), (CstKind::IndexSuffix, "[]")] {
+            let suffix = (cst.tokens().len()..cst.source().span_count())
+                .map(|index| cst.source().id(index).unwrap())
+                .find(|id| {
+                    cst.node(*id).unwrap().kind() == kind && cst.source().slice(*id) == Some(text)
+                })
+                .unwrap();
+            let group = cst.node(suffix).unwrap().children()[0];
+            assert!(cst.node(group).unwrap().closing_delimiter().is_some());
+        }
+    }
+
+    #[test]
+    fn wide_duplicate_field_lists_do_not_accumulate_expression_depth() {
+        let source = format!("{{{}}}", "x: f()[i],".repeat(2048));
+        let cst = checked(&source);
+        assert!(cst.diagnostics().is_empty());
+        let fields = field_parts(&cst, record_group(&cst));
+        assert_eq!(fields.len(), 2048);
+        assert!(
+            fields
+                .iter()
+                .all(|field| *field == (Some("x"), Some("f()[i]")))
+        );
+    }
 }

@@ -408,6 +408,7 @@ mod tests {
         Grouping(Box<ExpressionRecipe>),
         Tuple(Vec<ExpressionRecipe>),
         Collection(Vec<ExpressionRecipe>),
+        Record(Vec<(String, ExpressionRecipe)>),
     }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -451,6 +452,20 @@ mod tests {
                 }
                 PrimaryRecipe::Tuple(items) => list(items, '(', ')', true),
                 PrimaryRecipe::Collection(items) => list(items, '[', ']', false),
+                PrimaryRecipe::Record(fields) => {
+                    let separator = format!(",{trivia}");
+                    let mut body = fields
+                        .iter()
+                        .map(|(name, value)| {
+                            format!("{name}{trivia}:{trivia}{}", value.render(trivia, trailing))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(&separator);
+                    if trailing && !fields.is_empty() {
+                        body.push(',');
+                    }
+                    format!("{{{trivia}{body}{trivia}}}")
+                }
             };
             for suffix in &self.suffixes {
                 source.push_str(trivia);
@@ -509,6 +524,15 @@ mod tests {
             }
             CstKind::TupleExpression => PrimaryRecipe::Tuple(group_shapes(cst, forms[0])),
             CstKind::CollectionExpression => PrimaryRecipe::Collection(group_shapes(cst, forms[0])),
+            CstKind::RecordExpression => {
+                let group = cst.node(forms[0]).unwrap().children()[0];
+                PrimaryRecipe::Record(
+                    node_children(cst, group)
+                        .into_iter()
+                        .map(|id| field_shape(cst, id))
+                        .collect(),
+                )
+            }
             kind => panic!("unexpected primary {kind:?}"),
         };
         let suffixes = forms[1..]
@@ -548,6 +572,24 @@ mod tests {
             .collect()
     }
 
+    /// Lowers a complete field without reconstructing its label or value from text.
+    fn field_shape(cst: &Cst, field: CstId) -> (String, ExpressionRecipe) {
+        let node = cst.node(field).unwrap();
+        assert_eq!(node.kind(), CstKind::RecordField);
+        let significant: Vec<_> = node
+            .children()
+            .iter()
+            .copied()
+            .filter(|id| !matches!(cst.token(*id), Some(Token::Trivia(_))))
+            .collect();
+        assert_eq!(significant.len(), 3);
+        let Some(Token::Identifier(name)) = cst.token(significant[0]) else {
+            panic!("field label must be an original identifier token");
+        };
+        assert_eq!(cst.token(significant[1]), Some(&Token::Colon));
+        (name.clone(), expression_shape(cst, significant[2]))
+    }
+
     fn recipe_atoms() -> BoxedStrategy<PrimaryRecipe> {
         prop_oneof![
             scalar_literals(),
@@ -570,9 +612,21 @@ mod tests {
             let items = prop::collection::vec(inner.clone(), 0..4);
             let primary = prop_oneof![
                 recipe_atoms(),
-                inner.prop_map(|item| PrimaryRecipe::Grouping(Box::new(item))),
+                inner
+                    .clone()
+                    .prop_map(|item| PrimaryRecipe::Grouping(Box::new(item))),
                 items.clone().prop_map(PrimaryRecipe::Tuple),
                 items.clone().prop_map(PrimaryRecipe::Collection),
+                prop::collection::vec(
+                    (prop::sample::select(vec!["x", "_field2", "forall"]), inner),
+                    0..4,
+                )
+                .prop_map(|fields| PrimaryRecipe::Record(
+                    fields
+                        .into_iter()
+                        .map(|(name, value)| (name.into(), value))
+                        .collect()
+                )),
             ];
             let suffix = prop_oneof![
                 prop::sample::select(vec!["field", "_next2", "forall"])
@@ -1052,7 +1106,8 @@ mod tests {
                 ("[", "]"),
                 ("f(", ")"),
                 ("f[", "]"),
-            ][index % 5];
+                ("{field:", "}"),
+            ][index % 6];
             format!("{open}{body}{close}")
         })
     }
@@ -1121,6 +1176,23 @@ mod tests {
     fn bounded_short_streams_match_independent_expression_recognition() {
         let alphabet = ["x", "0", ".", "(", ")", "[", "]", ","];
         for length in 0..=4 {
+            for mut code in 0..alphabet.len().pow(length) {
+                let parts: Vec<_> = (0..length)
+                    .map(|_| {
+                        let part = alphabet[code % alphabet.len()];
+                        code /= alphabet.len();
+                        part
+                    })
+                    .collect();
+                checked(&parts.join(" "));
+            }
+        }
+    }
+
+    #[test]
+    fn bounded_record_streams_match_independent_expression_recognition() {
+        let alphabet = ["x", ":", ",", "{", "}"];
+        for length in 0..=6 {
             for mut code in 0..alphabet.len().pow(length) {
                 let parts: Vec<_> = (0..length)
                     .map(|_| {
@@ -1867,6 +1939,8 @@ mod tests {
             "x /*outer /*inner*/ tail*/\nlet next = -1/0",
             " /*é🦀*/ (foo([\"é\",], (a,b,)).field)[x.y(),].next()[] //tail\r\n",
             "foo /*é*/ . /*🦀*/ 0 recovered([x,],).next[, y]",
+            " /*é🦀*/ {x: \"é\\\"🦀\", nested: {y: f()[{i: 0}]}, x: (a,b,),}.nested //tail\r\n",
+            "{bad: f. /*é🦀*/ good: {value: \"é\\q\"}, : [x,,y],}.good()[]",
         ] {
             for end in 0..=source.len() {
                 if source.is_char_boundary(end) {
@@ -1913,6 +1987,116 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn generated_record_recipes_keep_duplicate_labels_and_full_value_shapes(
+            first in expression_recipes(),
+            second in expression_recipes(),
+            name in prop::sample::select(vec!["x", "_field2", "forall"]),
+            trivia in prop::sample::select(vec!["", " ", "/*é🦀 , : {}*/", "//gap\r\n"]),
+            trailing in any::<bool>(),
+        ) {
+            let expected = ExpressionRecipe {
+                primary: PrimaryRecipe::Record(vec![(name.into(), first), (name.into(), second)]),
+                suffixes: vec![SuffixRecipe::Projection(name.into()),
+                    SuffixRecipe::Call(vec![]), SuffixRecipe::Index(vec![])],
+            };
+            let source = expected.render(trivia, trailing);
+            let cst = checked(&source);
+            prop_assert!(cst.diagnostics().is_empty(), "{source:?}");
+            let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+            prop_assert_eq!(expression_shape(&cst, expression), expected);
+        }
+
+        #[test]
+        fn generated_record_field_errors_preserve_both_neighbor_value_shapes(
+            first in expression_recipes(),
+            second in expression_recipes(),
+            defect in 0usize..4,
+        ) {
+            let a = first.render("/*é*/", true);
+            let b = second.render("//gap\r\n", false);
+            let (source, expected_error) = match defect {
+                0 => (format!("{{first: {a} /*missing comma*/ second: {b}}}"),
+                    Expected::Token(&Token::Comma)),
+                1 => (format!("{{first: {a},, second: {b}}}"),
+                    Expected::Item("record field")),
+                2 => (format!("{{first {a}, second: {b}}}"),
+                    Expected::Token(&Token::Colon)),
+                _ => (format!("{{: {a}, second: {b}}}"),
+                    Expected::Item("identifier")),
+            };
+            let cst = checked(&source);
+            let errors = grammar_errors(&cst);
+            prop_assert_eq!(errors.len(), 1, "{:?}", source);
+            prop_assert_eq!(errors[0].0, expected_error);
+            let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+            let record = child(&cst, expression, CstKind::RecordExpression).unwrap();
+            let group = cst.node(record).unwrap().children()[0];
+            let fields: Vec<_> = node_children(&cst, group).into_iter()
+                .filter(|id| cst.node(*id).unwrap().kind() == CstKind::RecordField).collect();
+            prop_assert_eq!(fields.len(), 2);
+            for (index, expected) in [first, second].into_iter().enumerate() {
+                let value = child(&cst, fields[index], CstKind::Expression).unwrap();
+                prop_assert_eq!(expression_shape(&cst, value), expected);
+            }
+            let names: Vec<_> = fields.iter().map(|field| {
+                cst.node(*field).unwrap().children().iter().find_map(|id| match cst.token(*id) {
+                    Some(Token::Identifier(name)) => Some(name.as_str()),
+                    _ => None,
+                })
+            }).collect();
+            prop_assert_eq!(names, [if defect == 3 { None } else { Some("first") }, Some("second")]);
+            if defect == 3 {
+                prop_assert_eq!(cst.token(cst.node(fields[0]).unwrap().children()[0]), Some(&Token::Colon));
+            }
+        }
+
+        #[test]
+        fn generated_malformed_record_prefixes_preserve_the_later_field_and_suffixes(
+            expected in expression_recipes(),
+            prefix in prop::sample::select(vec![
+                "bad:", "bad: f.", ": 1,", "bad 1,", "bad: <hidden: 1>,",
+                "bad: 1,,", "\"bad\": 1,", "[key]: 1,", "..,", "..source,",
+            ]),
+            trivia in prop::sample::select(vec![" ", "/*é🦀*/", "//gap\r\n"]),
+        ) {
+            let source = format!("{{{prefix}{trivia}good: {},}}.good()[]",
+                expected.render(trivia, true));
+            let cst = checked(&source);
+            prop_assert!(!cst.diagnostics().is_empty());
+            let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+            let chain = child(&cst, expression, CstKind::PostfixExpression).unwrap();
+            let forms = node_children(&cst, chain);
+            prop_assert_eq!(forms.len(), 4);
+            let group = cst.node(forms[0]).unwrap().children()[0];
+            let field = node_children(&cst, group).into_iter().rev()
+                .find(|id| cst.node(*id).unwrap().kind() == CstKind::RecordField).unwrap();
+            prop_assert_eq!(field_shape(&cst, field), ("good".into(), expected));
+            prop_assert_eq!(cst.source().slice(forms[1]), Some(".good"));
+            prop_assert_eq!(cst.source().slice(forms[2]), Some("()"));
+            prop_assert_eq!(cst.source().slice(forms[3]), Some("[]"));
+        }
+
+        #[test]
+        fn generated_mixed_interiors_obey_the_expression_nesting_limit(
+            depth in (crate::MAX_EXPRESSION_NESTING - 2)..(crate::MAX_EXPRESSION_NESTING + 4),
+            offset in 0usize..6,
+        ) {
+            let forms = [("(", ")"), ("(", ",)"), ("[", "]"),
+                ("f(", ")"), ("f[", "]"), ("{field:", "}")];
+            let source = (0..depth).rev().fold("x.field".into(), |body, index| {
+                let (open, close) = forms[(index + offset) % forms.len()];
+                format!("{open}{body}{close}")
+            });
+            let cst = checked(&source);
+            let limit = crate::MAX_EXPRESSION_NESTING;
+            prop_assert_eq!(cst.diagnostics().len(), usize::from(depth > limit));
+            if depth > limit {
+                prop_assert_eq!(cst.diagnostics()[0].kind,
+                    DiagnosticKind::ExpressionNestingLimitExceeded { limit });
+            }
+        }
+
         #[test]
         fn recursive_expression_recipes_preserve_exact_primary_and_suffix_shapes(
             expected in expression_recipes(),
@@ -2011,6 +2195,7 @@ mod tests {
                 "/*unterminated", "@", "\"ok\"", "\"bad\\q\"", "-1/0",
                 "0", "-42", "001.0200", "-0/0", "1e3", "1 / 2", "\"unterminated\n",
                 ".", "f(x)[i].field", ".0", "()[].next", "(a,,b)", "[(x,)]",
+                "{x: f()[i],}", "{bad: good: 2}", "{bad: f. good: 2}", "{..other}",
             ]), 0..100),
         ) {
             checked(&parts.join(" "));

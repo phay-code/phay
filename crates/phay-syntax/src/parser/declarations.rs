@@ -990,6 +990,8 @@ mod tests {
                 " x: Box<A = value",
                 " x: <T> [T] = foo(\"é🦀\", (x,y),).field[i]()[].next //tail\r\n",
                 " x: [A] = foo. /*é🦀*/ 0 recovered([x,,y]).next[]",
+                " /*é🦀*/ x: {point: [T], ..} = {point: {x: \"é🦀\"}, point: f()[i],}.point[] //tail\r\n",
+                " x = {bad: f. /*é🦀*/ good: {value: \"é\\q\"}, : x}.good()",
             ] {
                 let source = format!("{keyword}{suffix}");
                 for end in 0..=source.len() {
@@ -1007,7 +1009,7 @@ mod tests {
             "-?[0-9]{1,40}\\.[0-9]{1,40}",
             "-?[0-9]{1,40}/[0-9]{1,40}",
             "\"[a-zA-Z0-9 é🦀]{0,40}\"",
-            prop::sample::select(vec!["name", "()", "[]"]).prop_map(str::to_owned),
+            prop::sample::select(vec!["name", "()", "[]", "{}"]).prop_map(str::to_owned),
         ];
         atom.prop_recursive(3, 48, 6, |inner| {
             prop_oneof![
@@ -1015,6 +1017,21 @@ mod tests {
                 prop::collection::vec(inner.clone(), 0..4)
                     .prop_map(|items| format!("[{}]", items.join(", "))),
                 inner.clone().prop_map(|body| format!("({body},)")),
+                prop::collection::vec(
+                    (
+                        prop::sample::select(vec!["x", "_field2", "forall"]),
+                        inner.clone()
+                    ),
+                    0..4,
+                )
+                .prop_map(|fields| {
+                    let body = fields
+                        .into_iter()
+                        .map(|(name, value)| format!("{name}: {value},"))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    format!("{{{body}}}")
+                }),
                 (inner.clone(), prop::collection::vec(inner, 0..4)).prop_map(
                     |(receiver, items)| format!(
                         "{receiver} /*gap*/ .field({})[i][]",
@@ -1027,6 +1044,30 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn generated_record_initializer_recovery_matches_standalone_shapes_and_diagnostics(
+            keyword in prop::sample::select(vec!["def", "let"]),
+            value in expression_sources(),
+            annotation in prop::sample::select(vec!["{value: [T], ..}", "<T> [T]", "(type Alias = A)"]),
+        ) {
+            let body = format!("{{bad: f. good: {value}}}.good");
+            let header = format!(" /*lead*/ {keyword} binding: {annotation} =");
+            let source = format!("{header} /*body*/ {body} //tail\n");
+            let cst = checked(&source, keyword);
+            let standalone = crate::parse_expression(lex(format!(" /*body*/ {body}")));
+            prop_assert_eq!(expectations(&cst), [Expected::Item("identifier")]);
+            prop_assert_eq!(cst.diagnostics().len(), standalone.diagnostics().len());
+            let initializer = child(&cst, declaration(&cst, keyword), CstKind::Expression).unwrap();
+            let expression = child(&standalone, standalone.root(), CstKind::Expression).unwrap();
+            prop_assert_eq!(cst.tree(initializer).unwrap().to_string(),
+                standalone.tree(expression).unwrap().to_string());
+            for (actual, expected) in cst.diagnostics().iter().zip(standalone.diagnostics()) {
+                prop_assert_eq!(actual.kind, expected.kind);
+                prop_assert_eq!(actual.span.start, header.len() + expected.span.start);
+                prop_assert_eq!(actual.span.end, header.len() + expected.span.end);
+            }
+        }
+
         #[test]
         fn generated_valid_declarations_preserve_annotations_and_expression_initializers(
             keyword in prop::sample::select(vec!["def", "let"]),
@@ -1062,6 +1103,7 @@ mod tests {
                 "\"ok\"", "\"bad\\q\"", "-1/0",
                 "0", "-42", "001.0200", "-0/0", "\"unterminated\n",
                 ".", "f(x)[i].field", ".0", "()[].next", "(a,,b)", "[(x,)]",
+                "{x: f()[i],}", "{bad: good: 2}", "{bad: f. good: 2}", "{..other}",
             ]), 0..100),
         ) {
             let tail = parts.join(" ");
