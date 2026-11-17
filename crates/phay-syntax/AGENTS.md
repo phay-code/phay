@@ -13,6 +13,9 @@ re-exported at the crate root, alongside `lex`, `Lexed`, `parse_type`,
 `parse_let_binding`, `parse_expression`, and `MAX_TYPE_NESTING` from the private
 lexer and parser modules.
 
+Keep `lexer` and `parser` private and preserve the crate-root entry points.
+Do not expose implementation modules to create documentation namespaces.
+
 | Module | Responsibility |
 | --- | --- |
 | `src/token.rs` | Token and delimiter definitions; static vocabulary and delimiter-pair tables. |
@@ -199,9 +202,48 @@ lexer and parser modules.
 - Follow the workspace rules for inline unit tests and module directories.
 - Keep implemented capabilities distinct from planned work in documentation.
 
+## Documentation ownership
+
+Keep the README and crate introduction in `src/lib.rs` introductory: purpose,
+capabilities, a small example, important limits, and links to detailed Rustdoc.
+Put supported syntax and caller-visible behavior on the public entry points,
+even when their definitions live in private modules. Rustdoc exposes those
+items through their public re-exports; callers need not know the defining module.
+
+Use these authoritative homes when consolidating or extending documentation:
+
+| Topic | Public Rustdoc owner |
+| --- | --- |
+| Lexical rules, literal spellings, trivia, and lexical recovery | `lex` in `src/lexer.rs`. |
+| Tokenization-result ownership, access, and transfer | `Lexed` and its methods in `src/lexer.rs`. |
+| Token representations and fixed vocabulary | `Token`, `NumericLiteral`, `Delimiter`, and vocabulary constants in `src/token.rs`. |
+| Delimiter grouping and its recovery | `group` in `src/cst/group.rs`. |
+| Supported type forms, precedence, and grouping | `parse_type` in `src/parser/mod.rs`. |
+| Type-definition syntax, shared identifier-only parameter lists, body association, and singleton wrappers | `parse_type_definition` in `src/parser/mod.rs`. |
+| Optional parameter prefixes and annotation boundaries | `parse_type_annotation` in `src/parser/mod.rs`; link to shared type and parameter-list rules. |
+| Expression syntax and validation limits (currently an opaque stub) | `parse_expression` in `src/parser/mod.rs`. |
+| `let` syntax and shared value-declaration header/recovery rules | `parse_let_binding` in `src/parser/mod.rs`. |
+| `def` syntax and its distinct result kind | `parse_definition` in `src/parser/mod.rs`; link to shared declaration rules. |
+| Shared recursive type-nesting limit | `MAX_TYPE_NESTING` in `src/parser/mod.rs`. |
+| Losslessness, tree structure, child shapes, and delimiter access | `Cst`, `CstNode`, `CstKind`, and their items in `src/cst/mod.rs`. |
+| Leaf traversal and source reconstruction | `Cst::leaves` in `src/cst/mod.rs`; `Leaves` documents iterator-specific guarantees. |
+| Tree inspection and output layout | `Cst::tree` in `src/cst/mod.rs`; `RenderedTree` links to it. |
+| Source-local identities, UTF-8 spans, and source access | `Source`, `CstId`, `Span`, and their methods in `src/source.rs`. |
+| Error categories, locations, and message/presentation boundaries | `Diagnostic`, `DiagnosticKind`, and `ExpectedSyntax` in `src/diagnostic.rs`. |
+| Diagnostic availability and ordering in results | `Lexed::diagnostics` and `Cst::diagnostics` for their respective stages. |
+
+Link to shared explanations rather than repeating complete rules or examples.
+Keep the brief context needed to use each API correctly, including interactions
+such as a type-definition annotation consuming an initializer's `=`.
+Public module introductions should orient callers to capabilities and relevant
+items, not duplicate the item-level reference. Private module comments and
+private item Rustdoc remain maintenance-facing; keep implementation invariants
+beside the code and cross-module architecture/design rationale in `DETAILS.md`.
+Keep unfinished work and investigations in `IMPLEMENTATION.md`, not API guides.
+
 ## Documentation and verification
 
-- [README.md](README.md): scope and current capabilities.
+- [README.md](README.md): introductory scope, capabilities, example, and limits.
 - [DETAILS.md](DETAILS.md): design rationale and component boundaries.
 - [Implementation notes](../../IMPLEMENTATION.md): unfinished work.
 - [Documentation guidelines](../../DOC-GUIDELINES.md): audience and style.
