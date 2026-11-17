@@ -10,8 +10,9 @@
 //! Fixed delimiter groups instead get their own cursor;
 //! their real opener and closer are outside that cursor's input range.
 //!
-//! The public entry points group lexical input and invoke the recovering `types`
-//! or `definitions` rules. Shared events and recovery support live in `grammar`;
+//! The public entry points group lexical input and invoke the recovering `types`,
+//! `definitions`, or `annotations` rules. Definitions and annotations share
+//! identifier-only lists in `parameters`. Events and recovery support live in `grammar`;
 //! `build` appends grammar nodes only after immutable recognition cursors drop.
 
 use crate::cst::{Cst, CstKind};
@@ -19,10 +20,12 @@ use crate::diagnostic::{Diagnostic, DiagnosticKind, ExpectedSyntax as Expected};
 use crate::source::{CstId, Span};
 use crate::token::Token;
 
+mod annotations;
 mod build;
 mod definitions;
 mod functions;
 mod grammar;
+mod parameters;
 mod records;
 mod types;
 
@@ -62,8 +65,9 @@ pub const MAX_TYPE_NESTING: usize = 64;
 /// `(A, B) -> C`. Arrows associate to the right, and returns include following
 /// unions/intersections: `(A) -> (B) -> C | D` means `(A) -> ((B) -> (C | D))`.
 /// Group the entire function to put it in a larger union: `((A) -> B) | C`.
-/// Parameter names, type-parameter annotations, and function expressions are not
-/// parsed here. A reference suffix such as `Foo(A)` is not a function parameter list.
+/// Parameter names and function expressions are not parsed here. Use
+/// [`parse_type_annotation`] for a type-parameter prefix such as `<T> (T) -> T`.
+/// A reference suffix such as `Foo(A)` is not a function parameter list.
 ///
 /// Records contain comma-separated identifier properties and `..` markers:
 /// `{ foo: SomeType, bar: type OtherType, .. }`. Property values are full types.
@@ -105,6 +109,43 @@ pub const MAX_TYPE_NESTING: usize = 64;
 /// ```
 pub fn parse_type(lexed: crate::Lexed) -> Cst {
     parse_complete(lexed, types::parse_type, types::starts_type)
+}
+
+/// Parses one complete type annotation: `[ TypeParameters ] Type`.
+///
+/// Consumes lexical output, groups fixed delimiters, and returns a lossless CST
+/// with a [`CstKind::TypeAnnotation`] node. No leading `:` is included. An
+/// optional identifier-only parameter list precedes any full type, including
+/// functions, unions, records, literals, and type definitions. Lists may be empty
+/// or have a trailing comma after a name; constraints are not supported.
+///
+/// Parameter binding, duplicate-name checks, and restrictions on polymorphic
+/// annotations belong to later stages. The parameter prefix adds no recursive
+/// nesting cost; the type uses the same [`MAX_TYPE_NESTING`] budget as [`parse_type`].
+/// A missing type produces a diagnostic, not an empty placeholder node.
+/// Extra significant input is an error. Lexical and grouping diagnostics and
+/// all original tokens, groups, spans, and trivia remain available in the CST.
+///
+/// The parameter prefix belongs to this annotation, not the general `Type`
+/// grammar: use this entry point rather than [`parse_type`] for `<T> (T) -> T`.
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, lex, parse_type_annotation};
+///
+/// let cst = parse_type_annotation(lex("<A, B> (List<A>, (A) -> B) -> List<B>"));
+/// assert!(cst.diagnostics().is_empty());
+/// let annotation = cst.node(cst.root()).unwrap().children()[0];
+/// assert_eq!(cst.node(annotation).unwrap().kind(), CstKind::TypeAnnotation);
+/// assert!(parse_type_annotation(lex("Int")).diagnostics().is_empty());
+/// assert!(parse_type_annotation(lex("<> () -> -1/2")).diagnostics().is_empty());
+/// assert!(!parse_type_annotation(lex("<T>")).diagnostics().is_empty());
+/// ```
+pub fn parse_type_annotation(lexed: crate::Lexed) -> Cst {
+    parse_complete(
+        lexed,
+        annotations::parse_annotation,
+        annotations::starts_annotation,
+    )
 }
 
 /// Parses one definition, optionally inside singleton tuples, into a lossless CST.
@@ -549,6 +590,24 @@ mod tests {
                             | CstKind::Record
                             | CstKind::Error
                     ));
+                }
+                if node.kind() == CstKind::TypeAnnotation {
+                    let mut parameters = 0;
+                    let mut types = 0;
+                    for child in node.children() {
+                        match cst.node(*child).map(|node| node.kind()) {
+                            Some(CstKind::TypeParameters) => {
+                                assert_eq!(types, 0);
+                                parameters += 1;
+                            }
+                            Some(CstKind::Type) => types += 1,
+                            Some(CstKind::Error) => {}
+                            None => assert!(matches!(cst.token(*child), Some(Token::Trivia(_)))),
+                            kind => panic!("unexpected annotation child: {kind:?}"),
+                        }
+                    }
+                    assert!(parameters <= 1 && types <= 1);
+                    assert!(parameters + types > 0);
                 }
                 if matches!(
                     node.kind(),

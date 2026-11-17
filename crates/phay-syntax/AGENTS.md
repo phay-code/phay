@@ -1,6 +1,6 @@
 # phay-syntax
 
-The phay language's tokenizer, delimiter grouper, and type/definition parsers.
+The phay language's tokenizer, delimiter grouper, and type/definition/annotation parsers.
 Grouping and type parsing build lossless concrete syntax trees (CSTs), including
 malformed input. Expression grammar, other type forms, and whole programs are not
 implemented.
@@ -9,8 +9,8 @@ implemented.
 
 The token, source, diagnostic, and CST modules are public. `Cst` and `group` are
 re-exported at the crate root, alongside `lex`, `Lexed`, `parse_type`,
-`parse_type_definition`, and `MAX_TYPE_NESTING` from the private lexer and parser
-modules.
+`parse_type_definition`, `parse_type_annotation`, and `MAX_TYPE_NESTING` from the
+private lexer and parser modules.
 
 | Module | Responsibility |
 | --- | --- |
@@ -26,7 +26,9 @@ modules.
 | `src/parser/types.rs` | Union/intersection/reference/tuple/literal rules, permissive definition operands, and local recovery. |
 | `src/parser/functions.rs` | Tuple-prefixed function types, full return types, and local recovery. |
 | `src/parser/records.rs` | Record atoms, identifier properties with full type values, open markers, and local recovery. |
-| `src/parser/definitions.rs` | Definition headers, possibly empty identifier parameter lists, and declaration recovery. |
+| `src/parser/definitions.rs` | Definition headers, optional bodies, and declaration recovery. |
+| `src/parser/annotations.rs` | Optional parameter prefixes followed by full types, with annotation-local recovery. |
+| `src/parser/parameters.rs` | Shared possibly empty identifier-only parameter lists and caller-selected recovery boundaries. |
 | `src/parser/grammar.rs` | Shared grammar events, recovery state, and iterative synchronization helpers. |
 | `src/parser/build.rs` | Iterative grammar-node construction from balanced events. |
 
@@ -96,6 +98,10 @@ modules.
 - Keep parameter declarations distinct from type arguments. Parameters accept
   single identifiers only, with an optional empty list and a trailing comma after
   a name. Do not resolve parameter references or reject duplicates in syntax.
+- Keep annotation prefixes outside the type-atom grammar. `TypeAnnotation` wraps
+  optional `TypeParameters` and one full `Type`, excluding any declaration colon.
+  Share parameter recognition with definitions, but preserve non-identifier type
+  starts when an annotation's `>` is missing. Prefixes add no recursive depth.
 - Allow one trailing comma in every list, including singleton wrappers in the
   standalone definition entry. Do not allow comma-only empty lists, repeated
   commas, or missing operands. A comma before a closer adds no element node.

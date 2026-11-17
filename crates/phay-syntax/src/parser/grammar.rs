@@ -14,6 +14,8 @@ use crate::token::{Delimiter, Token};
 pub(super) enum GrammarKind {
     /// One `type` declaration, possibly incomplete after recovery.
     TypeDefinition,
+    /// An optional parameter prefix followed by a full type, possibly incomplete.
+    TypeAnnotation,
     /// Identifier-only parameter declarations; an empty list is valid.
     TypeParameters,
     /// A type expression containing an atom or infix form.
@@ -61,8 +63,8 @@ impl Recovery {
     }
 
     /// Avoids explaining one boundary repeatedly while recovering a declaration
-    /// header or finishing an entry point. Nested missing closers use `report`
-    /// instead: they represent distinct omissions even at the same position.
+    /// header or annotation, or finishing an entry point. Nested missing closers
+    /// use `report` instead: they represent distinct omissions even at the same position.
     pub(super) fn report_once(&mut self, error: ParseError) {
         if self
             .diagnostics

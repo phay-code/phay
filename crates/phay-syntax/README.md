@@ -1,15 +1,16 @@
 # phay-syntax
 
-Lossless tokenization, delimiter grouping, and type and definition parsing for phay.
+Lossless tokenization, delimiter grouping, and type parsing for phay.
 Use `lex` to obtain tokens, source locations, and lexical errors, then `group` to
 organize parentheses, brackets, and braces into a concrete syntax tree (CST).
 Tokens are the tree's leaves; groups contain those leaves and any nested groups.
 
 The representation is lossless: it preserves every source byte, including
 whitespace, comments, and malformed input. Errors are reported separately,
-without discarding tokens. Use `parse_type` or `parse_type_definition` instead of
-`group` to recognize one complete type expression or declaration. Grouping alone
-does not validate grammar; neither parser handles a complete program.
+without discarding tokens. Use `parse_type`, `parse_type_definition`, or
+`parse_type_annotation` instead of `group` to recognize one complete type,
+type declaration, or annotation. Grouping alone does not validate grammar; these
+parsers do not handle complete programs.
 
 This crate does not resolve names, check types, or perform semantic validation.
 It is independent of `phay-typing` and uses no lexer/parser library.
@@ -330,6 +331,36 @@ The same body rule applies inside intersections: `A & type B = C | D` means
 Enum variant scoping and rejection of declarations in inappropriate contexts
 belong to later compiler stages; this parser preserves their syntax for those
 checks. Function expressions and value declarations are not implemented.
+
+## Type annotations
+
+`parse_type_annotation(lexed)` parses `[ TypeParameters ] Type`, without a leading
+declaration `:`. The type can use any supported form, including functions, unions,
+records, literals, and type definitions. For example:
+
+```rust
+use phay_syntax::{cst::CstKind, lex, parse_type_annotation};
+
+let cst = parse_type_annotation(lex("<A, B> (List<A>, (A) -> B) -> List<B>"));
+assert!(cst.diagnostics().is_empty());
+let annotation = cst.node(cst.root()).unwrap().children()[0];
+assert_eq!(cst.node(annotation).unwrap().kind(), CstKind::TypeAnnotation);
+assert!(parse_type_annotation(lex("Int")).diagnostics().is_empty());
+assert!(parse_type_annotation(lex("<> () -> Int")).diagnostics().is_empty());
+assert!(parse_type_annotation(lex("<T,> (T) -> T")).diagnostics().is_empty());
+assert!(!parse_type_annotation(lex("<T>")).diagnostics().is_empty());
+```
+
+Parameters use the same identifier-only lists as type definitions: empty lists
+and trailing commas are valid; constraints are not supported. Duplicate names,
+parameter binding, and polymorphism restrictions are deferred. The CST retains
+an optional `TypeParameters` child followed by a full `Type`; recovery can omit
+the type without synthesizing an empty node.
+
+The parameter prefix belongs only to annotations, not the general type grammar.
+Use this entry point, not `parse_type`, for `<T> (T) -> T`. Type-definition bodies
+still consume complete types; to leave a subsequent `=` outside a definition
+annotation, group the definition itself: `<T> (type Alias)`.
 
 ## Type definitions
 

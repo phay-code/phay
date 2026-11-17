@@ -13,6 +13,8 @@
 //! References may end in a tuple, as in `Foo<A>(B)`, and tuples may be empty.
 //! [`parse_type_definition`] recognizes `type Name [<Parameters>] [Tuple] [= Type]`,
 //! optionally inside singleton tuples, with identifier-only parameter declarations.
+//! [`parse_type_annotation`] recognizes an optional parameter list followed by a
+//! full type, as in `<T> (T) -> T`, without a preceding declaration colon.
 //! All comma-separated lists allow an optional trailing comma after an element.
 //!
 //! Inspect [`Lexed::tokens`] for the flat stream, or pass the result to [`group`]
@@ -24,7 +26,7 @@
 //!
 //! [`diagnostic`] provides structured errors and short messages without terminal
 //! or editor rendering. Tokenization and grouping alone do not establish grammar
-//! validity. Grammar parsing supports individual types and definitions,
+//! validity. Grammar parsing supports individual types, definitions, and annotations,
 //! not complete programs. Name resolution, type checking, and semantic validation
 //! are not provided. Recursive type nesting is bounded by [`MAX_TYPE_NESTING`].
 
@@ -37,4 +39,4 @@ pub mod token;
 
 pub use cst::{Cst, group};
 pub use lexer::{Lexed, lex};
-pub use parser::{MAX_TYPE_NESTING, parse_type, parse_type_definition};
+pub use parser::{MAX_TYPE_NESTING, parse_type, parse_type_annotation, parse_type_definition};

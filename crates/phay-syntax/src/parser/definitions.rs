@@ -1,15 +1,14 @@
-//! Optional-body type definitions and identifier-only parameter declarations.
+//! Optional-body type definitions with shared identifier-only parameters.
 //!
 //! Header tuples and the body delegate to the type parser. Header recovery
 //! preserves a following tuple, visible `=` and `type` tokens, as well as `|` and
-//! `&`, even inside unbalanced angle text;
-//! fixed groups remain atomic. No binding or name checks occur.
+//! `&`, even inside unbalanced angle text. Parameter lists delegate to
+//! `parameters`; fixed groups remain atomic. No binding or name checks occur.
 
 use super::grammar::{
-    Event, GrammarKind, Recovery, at_parentheses, can_descend, parse_group, parse_node,
-    record_error, skip_to,
+    Event, GrammarKind, Recovery, at_parentheses, can_descend, parse_group, parse_node, skip_to,
 };
-use super::{Cursor, Expected, ParseError, types};
+use super::{Cursor, Expected, ParseError, parameters, types};
 use crate::token::Token;
 
 /// Recognizes one definition, including singleton tuple wrappers. Initial failure is
@@ -72,7 +71,7 @@ pub(super) fn parse_definition(
                 }
             }
             if cursor.at(&Token::LessThan) {
-                parse_parameters(cursor, events, recovery)?;
+                parameters::parse_parameters(cursor, events, recovery, header_boundary)?;
             }
             if at_parentheses(cursor) {
                 types::parse_tuple(cursor, events, recovery)?;
@@ -131,91 +130,6 @@ fn parse_definition_element(
 /// Singleton tuples may wrap a standalone definition as well as a definition operand.
 pub(super) fn starts_definition(cursor: &Cursor<'_>) -> bool {
     cursor.at(&Token::Type) || at_parentheses(cursor)
-}
-
-/// Parses a possibly empty list of single identifier declarations, not types.
-/// `need_name` distinguishes an item slot from a separator slot. A real `>` may
-/// close an empty list or follow one comma after a name; a missing closer is
-/// diagnosed even when a trailing comma could have preceded it.
-/// Recovery skips nested angle text iteratively and leaves `=` or a following
-/// `type`, `|`, `&`, or tuple suffix unconsumed when a closer is missing.
-/// No parameter nesting is legal.
-fn parse_parameters(
-    cursor: &mut Cursor<'_>,
-    events: &mut Vec<Event>,
-    recovery: &mut Recovery,
-) -> Result<(), ParseError> {
-    parse_node(
-        GrammarKind::TypeParameters,
-        cursor,
-        events,
-        |cursor, events| {
-            cursor.expect(&Token::LessThan)?;
-            let mut need_name = true;
-            let mut reported = false;
-            loop {
-                if cursor.at(&Token::GreaterThan) {
-                    cursor.bump();
-                    return Ok(());
-                }
-                if cursor.peek().is_none() || header_boundary(cursor) {
-                    if !reported {
-                        recovery.report(cursor.error(Expected::Token(&Token::GreaterThan)));
-                    }
-                    if cursor.peek().is_none() {
-                        cursor.position += cursor.remaining().len();
-                    }
-                    return Ok(());
-                }
-                if need_name {
-                    if matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
-                        cursor.bump();
-                        need_name = false;
-                        reported = false;
-                    } else {
-                        if !reported {
-                            recovery.report(cursor.error(Expected::Item("identifier")));
-                        }
-                        if cursor.at(&Token::Comma) {
-                            let start = cursor.position();
-                            cursor.bump();
-                            record_error(cursor, events, start);
-                        } else {
-                            skip_to(cursor, events, parameter_boundary, header_boundary);
-                        }
-                        reported = true;
-                    }
-                } else if cursor.eat(&Token::Comma).is_some() {
-                    need_name = true;
-                    reported = false;
-                } else {
-                    if !reported {
-                        recovery.report(cursor.error(Expected::Token(&Token::Comma)));
-                    }
-                    skip_to(cursor, events, parameter_boundary, header_boundary);
-                    need_name = matches!(cursor.peek_token(), Some(Token::Identifier(_)));
-                    reported = true;
-                }
-            }
-        },
-    )
-}
-
-/// Synchronizes parameter errors without entering nested lists or fixed groups.
-fn parameter_boundary(cursor: &Cursor<'_>) -> bool {
-    at_parentheses(cursor)
-        || matches!(
-            cursor.peek_token(),
-            Some(
-                Token::Identifier(_)
-                    | Token::Comma
-                    | Token::GreaterThan
-                    | Token::Equals
-                    | Token::Type
-                    | Token::Pipe
-                    | Token::Ampersand
-            )
-        )
 }
 
 /// Header markers and tuple groups cannot occur in parameter declarations.

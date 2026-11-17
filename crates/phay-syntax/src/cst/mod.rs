@@ -4,7 +4,9 @@
 //! grammar nodes.
 //! Tokens are its leaves, including whitespace, comments, and invalid input.
 //! Build one with [`crate::group`] for delimiters, [`crate::parse_type`] for a type,
-//! or [`crate::parse_type_definition`] for a declaration. Use [`Cst::node`] and
+//! [`crate::parse_type_definition`] for a declaration, or
+//! [`crate::parse_type_annotation`] for an optionally parameterized annotation.
+//! Use [`Cst::node`] and
 //! [`CstNode::children`] to inspect its structure. [`Cst::source`] provides
 //! original text and source locations for token and node IDs.
 //!
@@ -31,8 +33,9 @@ pub use tree::RenderedTree;
 /// The structural kind of a CST node.
 ///
 /// [`crate::group`] produces only roots and fixed delimiter groups.
-/// [`crate::parse_type`] and [`crate::parse_type_definition`] also identify type
-/// grammar, declarations, parameter lists, and skipped error regions.
+/// [`crate::parse_type`], [`crate::parse_type_definition`], and
+/// [`crate::parse_type_annotation`] also identify type grammar, declarations,
+/// annotations, parameter lists, and skipped error regions.
 /// Expression grammar is not represented.
 /// Kinds do not guarantee valid grammar: recovery can leave required items or
 /// punctuation missing. Inspect children and diagnostics rather than assuming
@@ -46,6 +49,10 @@ pub enum CstKind {
     /// A `type` declaration with a name, optional parameters, an optional header
     /// tuple, and an optional body.
     TypeDefinition,
+    /// An optional `TypeParameters` prefix followed by a full `Type`, with trivia
+    /// retained between them. No leading declaration colon is included. Recovery
+    /// can omit the type; parameters are not bound or semantically checked here.
+    TypeAnnotation,
     /// Identifier-only parameter declarations; empty lists and trailing commas
     /// after a name are valid.
     TypeParameters,
@@ -176,8 +183,9 @@ impl CstNode {
 /// reparses. Foreign IDs with valid indices are not detected. Spans and original
 /// text remain accessible through [`Self::source`].
 ///
-/// Construct with [`crate::group`], [`crate::parse_type`], or
-/// [`crate::parse_type_definition`] and walk tokens with [`Self::leaves`].
+/// Construct with [`crate::group`], [`crate::parse_type`],
+/// [`crate::parse_type_definition`], or [`crate::parse_type_annotation`] and walk
+/// tokens with [`Self::leaves`].
 /// Grouping, traversal, and destruction do not recurse through
 /// nesting; type recognition uses bounded recursive descent. Debug output
 /// summarizes the root ID and counts without dumping source text or expanding

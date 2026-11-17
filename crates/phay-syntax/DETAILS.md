@@ -26,9 +26,10 @@ Spans are stored separately from tokens and tree nodes.
 
 No stage resolves names, checks types, or performs semantic validation.
 The crate is independent of `phay-typing`; a later compiler crate will consume
-both libraries. `parse_type` and `parse_type_definition` group lexical output and
-recognize one type or definition, including unions, intersections, tuples, records,
-function types, and literal types for strings and numbers. Both parsers add
+both libraries. `parse_type`, `parse_type_definition`, and `parse_type_annotation`
+group lexical output and recognize one type, definition, or optionally parameterized
+annotation. Types include unions, intersections, tuples, records, functions, and
+literal types for strings and numbers. These parsers add
 grammar nodes and recover locally. Other type forms, expression grammar, and whole
 programs are not implemented.
 
@@ -187,7 +188,7 @@ leaf. An absent closer is represented by `None` and contributes no synthetic
 token or text.
 Generic argument and type parameter lists use the same real-delimiter accessors;
 their `<` is the first child, with preceding trivia attached to the segment or
-definition instead.
+enclosing definition/annotation instead.
 Other grammar nodes expose their structure through source-ordered children.
 
 Token IDs precede node IDs, so lookups can distinguish them by index range.
@@ -288,7 +289,7 @@ The helpers return errors without rollback, recovery, or changes to the CST's
 lexical/grouping diagnostics. The grammar rules supply reporting and recovery
 policies around these strict helpers.
 
-## Type and definition grammar
+## Type, definition, and annotation grammar
 
 `parse_type(lexed)` groups input and recognizes these rules:
 
@@ -409,9 +410,25 @@ definition body within a tuple: `(type A = B | C, D)` has two elements, with
 An explicit body also remains greedy inside an intersection: `A & type B = C | D`
 means `A & (type B = (C | D))`.
 
+`parse_type_annotation(lexed)` recognizes a separate rule:
+
+```text
+TypeAnnotation = [ TypeParameters ] Type
+```
+
+An annotation excludes the declaration's preceding `:` and wraps a full type,
+not just a reference. `<T> (T) -> T`, `<> A | B`, and an unprefixed `Int` are
+valid. `TypeAnnotation` retains optional `TypeParameters` and a `Type` child,
+with original trivia and any recovery errors. Its prefix is not a type atom:
+`parse_type` does not accept `<T> (T) -> T`. This separates annotation parameter
+declarations from ordinary nested types without imposing semantic restrictions
+on polymorphism. Parameter constraints are not supported; duplicate-name checks
+and parameter binding belong to later stages.
+
 Type rules have separate recursive-descent functions in `parser/types.rs`;
-record and function rules live in `parser/records.rs` and `parser/functions.rs`,
-and definition and parameter rules live in `parser/definitions.rs`. The
+record and function rules live in `parser/records.rs` and `parser/functions.rs`.
+Definition and annotation rules live in `parser/definitions.rs` and
+`parser/annotations.rs`; both use identifier-only lists in `parser/parameters.rs`. The
 type-reference, union, and intersection parsers loop over siblings rather than
 building binary trees. Generic arguments, tuple elements, record property values,
 definition bodies, and function returns call back into the type parser. Lists own
@@ -528,13 +545,24 @@ recursive nesting budget.
 Header recovery also preserves `|` and `&`, allowing an incomplete declaration in
 a union or intersection to finish before the next operand.
 
+Shared parameter recognition accepts a caller-selected hard recovery boundary,
+which applies even inside skipped unbalanced angle text. Annotation lists
+preserve non-identifier type starts, including tuple/function groups, records,
+literals, and `type`, so a missing `>` need not discard the following type.
+Identifiers remain ambiguous with additional parameter names and stay list-local.
+A leading `<` commits to an annotation; missing types produce diagnostics, not
+empty nodes. Annotation type recovery leaves `=`, commas, and angle closers for
+enclosing syntax. Ordinary type-definition parsing still consumes a visible `=`
+as its body marker; grouping the definition itself, as in `<T> (type Alias)`,
+leaves a subsequent `=` outside the annotation.
+
 Recursive recognition is bounded by `MAX_TYPE_NESTING` (64 active constructs).
 Argument lists, tuple/record interiors, definition bodies, and function returns
 share this budget;
-flat unions and intersections, paths, literal types, and parameter declarations
-do not consume it. Rejected lists and bodies are skipped iteratively, while
-rejected fixed groups stay atomic under an error node. The budget is restored
-for following operands and arguments. CST construction, leaf traversal,
+flat unions and intersections, paths, literal types, parameter declarations, and
+annotation wrappers do not consume it. Rejected lists and bodies are skipped
+iteratively, while rejected fixed groups stay atomic under an error node. The
+budget is restored for following operands and arguments. CST construction, leaf traversal,
 rendering, and destruction remain iterative regardless of rejected input depth.
 
 Focused grammar errors use the next token's span, only a fixed group's opener,
