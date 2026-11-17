@@ -108,12 +108,38 @@ pub const MAX_TYPE_NESTING: usize = 64;
 /// `[A | B, (C) -> D, [E, F], type Alias = G | H,]`. Empty collections and one
 /// trailing comma are allowed. A singleton `[A]` retains its collection structure,
 /// rather than grouping its element as `(A)` does. Element order and duplicates
-/// are preserved without semantic interpretation.
+/// are preserved without assigning list/set, uniqueness, or length semantics.
 ///
-/// Elements use the same precedence and greedy definition-body rules as other
-/// type positions; a comma ends the current element. Annotation-only parameter
-/// prefixes are not element types. Collections are neither reference suffixes
-/// (`A[]`) nor function parameter lists: use `([A]) -> B`, not `[A] -> B`.
+/// Elements use the same precedence, complete function returns, and greedy
+/// definition bodies as other type positions. The collection's commas and closing
+/// bracket bound its elements; punctuation inside nested groups stays local.
+/// Annotation-only parameter prefixes are not element types. Collections are
+/// neither reference suffixes (`A[]`) nor function parameter lists:
+/// use `([A]) -> B`, not `[A] -> B`.
+///
+/// Inspect elements inside the original bracket group, not directly under
+/// [`CstKind::Collection`]:
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, lex, parse_type, token::Delimiter};
+///
+/// let source = "[A | B, (C) -> D, [E, F], type Alias = G | H, A | B,]";
+/// let cst = parse_type(lex(source));
+/// assert!(cst.diagnostics().is_empty());
+/// let ty = cst.node(cst.root()).unwrap().children()[0];
+/// let collection = cst.node(cst.node(ty).unwrap().children()[0]).unwrap();
+/// assert_eq!(collection.kind(), CstKind::Collection);
+/// let group = cst.node(collection.children()[0]).unwrap();
+/// assert_eq!(group.kind(), CstKind::Group(Delimiter::Bracket));
+/// let elements: Vec<_> = group.children().iter().filter_map(|id|
+///     cst.node(*id).filter(|node| node.kind() == CstKind::Type)
+///         .map(|_| cst.source().slice(*id).unwrap().trim())).collect();
+/// // Nested commas stay in their element, duplicates remain, and the trailing
+/// // comma adds no element.
+/// assert_eq!(elements, ["A | B", "(C) -> D", "[E, F]", "type Alias = G | H", "A | B"]);
+/// assert!(parse_type(lex("([A]) -> B")).diagnostics().is_empty());
+/// assert!(!parse_type(lex("[A] -> B")).diagnostics().is_empty());
+/// ```
 ///
 /// # Function types
 ///

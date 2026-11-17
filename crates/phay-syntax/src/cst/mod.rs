@@ -88,7 +88,10 @@ pub enum CstKind {
     /// type elements are children of that group, interleaved with commas and trivia.
     /// Empty and singleton collections retain this shape; elements stay in source
     /// order, including duplicates, without semantic interpretation.
-    /// Delimiter accessors belong to the child group, not this wrapper.
+    /// The wrapper's span matches the group, excluding preceding trivia.
+    /// Delimiter accessors belong to the child group, not this wrapper; recovery
+    /// may leave it incomplete or retain skipped input under `Error` nodes.
+    /// See [`crate::parse_type`] for collection syntax and an inspection example.
     Collection,
     /// A parameter `Tuple`, `->`, and a full return `Type`, with intervening trivia.
     /// Parameters remain inside the tuple's original parenthesis group.

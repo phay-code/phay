@@ -300,7 +300,8 @@ group. It wraps every remaining child of the current scope in `Expression`,
 including leading and trailing trivia. Groups retain their IDs, child edges,
 spans, and completion metadata. The rule neither enters their interiors nor
 uses the recursive type budget. For the standalone entry point, the scope is the
-whole source.
+whole source. Brackets in expressions and initializers remain fixed groups, not
+collection-type nodes.
 
 Empty or trivia-only input fails without consumption or events; the entry point
 reports `expected expression` at EOF without allocating a placeholder node.
@@ -387,7 +388,10 @@ Collections use bracket groups containing full types. Their elements share the
 tuple comma-list parser and local recovery, while a separate `Collection` wrapper
 keeps them distinct from tuples. Empty and singleton collections keep that wrapper;
 no normalization to an element type occurs. Source order and duplicates remain
-available for later interpretation, without choosing list or set semantics.
+available for later interpretation, without choosing list/set, uniqueness, or
+length semantics. Full-type elements retain ordinary precedence and greedy
+function-return and definition-body parsing; collection commas and the group's
+closing boundary end those elements.
 Collections do not introduce reference suffixes or function parameter lists.
 
 Function types use a tuple as their parameter list: `() -> R`, `(A) -> B`, or
@@ -469,14 +473,15 @@ Singleton tuples can override that precedence: `(A | B) & C`.
 A definition's explicit body is a complete `Type`, so `A | type B = C | D` has
 two outer operands: `A` and a
 definition whose body is `C | D`. Parentheses change the association:
-`A | (type B = C) | D` has three outer operands. Parenthesis interiors get their
+`A | (type B = C) | D` has three outer operands. Fixed-group interiors get their
 own cursors, so commas, pipes, or definitions inside them cannot leak into an
 enclosing list or union. The standalone definition entry point permits wrappers
 around one definition, not a union or intersection of definitions.
 Those wrappers are singleton tuples, with the same `Tuple` CST kind used by the
 type parser. Multi-element tuples require the type entry point. A comma ends a
-definition body within a tuple: `(type A = B | C, D)` has two elements, with
-`B | C` as the first element's body.
+definition body within a tuple or collection: `(type A = B | C, D)` and
+`[type A = B | C, D]` each have two elements, with `B | C` as the first element's
+body.
 An explicit body also remains greedy inside an intersection: `A & type B = C | D`
 means `A & (type B = (C | D))`.
 
@@ -541,7 +546,7 @@ Each recognized tuple, collection, or record adds a `Tuple`, `Collection`, or
 the group's span, leaving preceding trivia outside the wrapper. Elements live
 inside that group alongside commas and trivia.
 Keeping the group under a wrapper preserves its identity and structural kind
-instead of reclassifying or duplicating it; all tuple sizes therefore follow one
+instead of reclassifying or duplicating it; all group sizes therefore follow one
 representation and parsing path.
 Record interiors contain `RecordProperty` nodes and real `..` tokens in source
 order, not a map or an open/closed flag. This preserves duplicate names and every
