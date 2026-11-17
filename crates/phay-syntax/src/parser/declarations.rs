@@ -86,7 +86,8 @@ mod tests {
     use crate::cst::{Cst, CstKind};
     use crate::diagnostic::DiagnosticKind;
     use crate::parser::tests::assert_parse_with;
-    use crate::source::CstId;
+    use crate::source::{CstId, Span};
+    use crate::token::Delimiter;
     use crate::{MAX_TYPE_NESTING, group, lex, parse_definition, parse_let_binding};
     use proptest::prelude::*;
 
@@ -130,6 +131,231 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn both_declarations_preserve_every_literal_form_and_distinguish_literal_types() {
+        for keyword in ["def", "let"] {
+            for text in [
+                r#""""#,
+                r#""é🦀\"\\\n\r\t\0""#,
+                "000",
+                "-0",
+                "001.0200",
+                "-0.000",
+                "1/0",
+                "-002/004",
+            ] {
+                let same_annotation = format!(": {text}");
+                for annotation in ["", ": Different", same_annotation.as_str()] {
+                    let prefix = format!(" /*lead*/ {keyword} x{annotation} = /*init*/ ");
+                    let source = format!("{prefix}{text} //tail\r\n");
+                    let lexed = lex(&source);
+                    let index = (0..lexed.tokens().len())
+                        .find(|index| {
+                            lexed
+                                .source()
+                                .span(lexed.token_id(*index).unwrap())
+                                .unwrap()
+                                .start
+                                == prefix.len()
+                        })
+                        .unwrap();
+                    let original = lexed.token_id(index).unwrap();
+                    let cst = checked(&source, keyword);
+                    assert!(cst.diagnostics().is_empty(), "{source:?}");
+                    let declaration = declaration(&cst, keyword);
+                    let expression = child(&cst, declaration, CstKind::Expression).unwrap();
+                    let value = cst.node(expression).unwrap().children()[0];
+                    let string = text.starts_with('"');
+                    assert_eq!(
+                        cst.node(value).unwrap().kind(),
+                        if string {
+                            CstKind::StringLiteralExpression
+                        } else {
+                            CstKind::NumericLiteralExpression
+                        }
+                    );
+                    assert_eq!(
+                        *cst.node(value).unwrap().children().last().unwrap(),
+                        original
+                    );
+                    assert_eq!(cst.token(original), Some(&lexed.tokens()[index]));
+                    assert_eq!(
+                        cst.source().span(original),
+                        Some(Span {
+                            start: prefix.len(),
+                            end: prefix.len() + text.len(),
+                        })
+                    );
+                    assert_eq!(
+                        cst.source().slice(expression),
+                        Some(format!(" /*init*/ {text}").as_str())
+                    );
+                    assert_eq!(
+                        cst.source().slice(declaration),
+                        Some(format!("{prefix}{text}").as_str())
+                    );
+                    if annotation == same_annotation {
+                        let annotation = child(&cst, declaration, CstKind::TypeAnnotation).unwrap();
+                        let ty = child(&cst, annotation, CstKind::Type).unwrap();
+                        let literal = child(
+                            &cst,
+                            ty,
+                            if string {
+                                CstKind::StringLiteralType
+                            } else {
+                                CstKind::NumericLiteralType
+                            },
+                        )
+                        .unwrap();
+                        let token = *cst.node(literal).unwrap().children().last().unwrap();
+                        assert_ne!(token, original);
+                        assert_eq!(cst.token(token), cst.token(original));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn initializer_recovery_preserves_skipped_input_and_rejects_a_second_literal() {
+        for keyword in ["def", "let"] {
+            for (prefix, focus) in [
+                ("unsupported", "unsupported"),
+                ("(1, 2)", "("),
+                ("[1, 2]", "["),
+                ("{x: 1}", "{"),
+                ("<1, <2>>", "<"),
+                ("type Alias =", "type"),
+            ] {
+                let header = format!("{keyword} x = ");
+                let source = format!("{header}{prefix} /*init*/ -3/0 4 //tail\n");
+                let cst = checked(&source, keyword);
+                assert_eq!(
+                    expectations(&cst),
+                    [Expected::Item("expression"), Expected::EndOfInput]
+                );
+                assert_eq!(cst.diagnostics().len(), 2);
+                assert_eq!(
+                    cst.diagnostics()[0].span,
+                    Span {
+                        start: header.len(),
+                        end: header.len() + focus.len(),
+                    }
+                );
+                assert_eq!(&source[cst.diagnostics()[1].span.range()], "4");
+                let declaration = declaration(&cst, keyword);
+                let skipped = child(&cst, declaration, CstKind::Error).unwrap();
+                assert_eq!(
+                    cst.source().slice(skipped),
+                    Some(format!(" {prefix}").as_str())
+                );
+                let expression = child(&cst, declaration, CstKind::Expression).unwrap();
+                assert_eq!(cst.source().slice(expression), Some(" /*init*/ -3/0"));
+                let extra = child(&cst, cst.root(), CstKind::Error).unwrap();
+                assert_eq!(cst.source().slice(extra), Some(" 4 //tail\n"));
+                assert_eq!(
+                    cst.node(cst.root()).unwrap().children(),
+                    &[declaration, extra]
+                );
+            }
+            let cst = checked(&format!("{keyword} x unsupported 42"), keyword);
+            assert_eq!(expectations(&cst), [Expected::Token(&Token::Equals)]);
+            let declaration = declaration(&cst, keyword);
+            assert!(child(&cst, declaration, CstKind::Error).is_some());
+            assert_eq!(
+                cst.source()
+                    .slice(child(&cst, declaration, CstKind::Expression).unwrap()),
+                Some(" 42")
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_group_initializers_do_not_reinterpret_nested_literals_as_types_or_values() {
+        for keyword in ["def", "let"] {
+            for text in ["(1)", "[2, \"tag\"]", "{value: 3}", "<1, <2>"] {
+                let source = format!("{keyword} x: [type Alias = 1] = {text} //tail\n");
+                let grouped = group(lex(&source));
+                let cst = checked(&source, keyword);
+                assert_eq!(expectations(&cst), [Expected::Item("expression")]);
+                let declaration = declaration(&cst, keyword);
+                assert!(child(&cst, declaration, CstKind::Expression).is_none());
+                let annotation = child(&cst, declaration, CstKind::TypeAnnotation).unwrap();
+                let ty = child(&cst, annotation, CstKind::Type).unwrap();
+                child(&cst, ty, CstKind::Collection).unwrap();
+                let error = child(&cst, declaration, CstKind::Error).unwrap();
+                assert_eq!(
+                    cst.source().slice(error),
+                    Some(format!(" {text} //tail\n").as_str())
+                );
+                for id in cst.node(error).unwrap().children() {
+                    if let Some(node) = cst.node(*id) {
+                        let original = grouped.node(*id).unwrap();
+                        assert_eq!(node.kind(), original.kind());
+                        assert_eq!(node.children(), original.children());
+                        assert_eq!(node.opening_delimiter(), original.opening_delimiter());
+                        assert_eq!(node.closing_delimiter(), original.closing_delimiter());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_initializer_strings_keep_lexical_errors_and_leave_following_input_outside() {
+        for keyword in ["def", "let"] {
+            for (text, tail) in [("\"bad\\q\"", ""), ("\"é\\🦀", ""), ("\"é\\", "\r\n42")] {
+                let prefix = format!("{keyword} x = ");
+                let source = format!("{prefix}{text}{tail}");
+                let lexed = lex(&source);
+                let cst = checked(&source, keyword);
+                let retained: Vec<_> = cst
+                    .diagnostics()
+                    .iter()
+                    .copied()
+                    .filter(|error| !matches!(error.kind, DiagnosticKind::ExpectedSyntax { .. }))
+                    .collect();
+                assert_eq!(retained, lexed.diagnostics());
+                let declaration = declaration(&cst, keyword);
+                let expression = child(&cst, declaration, CstKind::Expression).unwrap();
+                let literal = child(&cst, expression, CstKind::StringLiteralExpression).unwrap();
+                let token = *cst.node(literal).unwrap().children().last().unwrap();
+                assert_eq!(cst.token(token), Some(&Token::StringLiteral(text.into())));
+                assert_eq!(
+                    expectations(&cst),
+                    if tail.is_empty() {
+                        vec![]
+                    } else {
+                        vec![Expected::EndOfInput]
+                    }
+                );
+                if !tail.is_empty() {
+                    let error = child(&cst, cst.root(), CstKind::Error).unwrap();
+                    assert_eq!(cst.source().slice(error), Some(tail));
+                }
+            }
+        }
+        let cst = checked("def x = @ )", "def");
+        assert_eq!(cst.diagnostics().len(), 3);
+        assert!(matches!(
+            cst.diagnostics()[0].kind,
+            DiagnosticKind::UnrecognizedCharacter { .. }
+        ));
+        assert_eq!(
+            cst.diagnostics()[1].kind,
+            DiagnosticKind::ExpectedSyntax {
+                expected: Expected::Item("expression")
+            }
+        );
+        assert_eq!(cst.diagnostics()[0].span, cst.diagnostics()[1].span);
+        assert_eq!(
+            cst.diagnostics()[2].kind,
+            DiagnosticKind::UnexpectedClosingDelimiter {
+                delimiter: Delimiter::Parenthesis
+            }
+        );
     }
 
     #[test]
@@ -506,6 +732,9 @@ mod tests {
     fn all_utf8_declaration_truncations_preserve_the_source() {
         for keyword in ["def", "let"] {
             for suffix in [
+                " x: \"é\" = \"é\\\"🦀\\\\\\n\\0\" //tail\r\n",
+                " x: -001.0200 = -001.0200 //tail\n",
+                " x: -123/000 = -123/000 //tail\n",
                 " /*é🦀*/ map: <A, B,> (List<A>, (A) -> B) -> List<B> = f([x]) //tail\n",
                 " x: (type Alias<T> = {value: T, ..}) = \"é\\q\"",
                 " x: <T> [type Alias = T | [T], (T) -> [T],] = [value] //é\n",
@@ -533,7 +762,12 @@ mod tests {
                 "{value: -1/0, ..}", "(type Alias = A)",
                 "[]", "[A, [B, C],]", "<T> [T]", "[type Alias = A | B]",
             ])),
-            expression in prop::sample::select(vec!["42", "-001.0200", "-1/0", "\"é\""]),
+            expression in prop_oneof![
+                "-?[0-9]{1,40}",
+                "-?[0-9]{1,40}\\.[0-9]{1,40}",
+                "-?[0-9]{1,40}/[0-9]{1,40}",
+                "\"[a-zA-Z0-9 é🦀]{0,40}\"",
+            ],
         ) {
             let prefix = annotation.map(|annotation| format!(" /*colon*/ : /*type*/ {annotation}")).unwrap_or_default();
             let source = format!(" /*lead*/ {keyword} {name}{prefix} /*equals*/ = /*body*/ {expression} //tail\n");
@@ -552,6 +786,7 @@ mod tests {
                 "A", "<", ">", ",", "def", "let", "type", "=", "->", "|", "&", "::",
                 ":", "..", "(", ")", "[", "]", "{", "}", "/*é*/", "//tail\n", "@",
                 "\"ok\"", "\"bad\\q\"", "-1/0",
+                "0", "-42", "001.0200", "-0/0", "\"unterminated\n",
             ]), 0..100),
         ) {
             let tail = parts.join(" ");
