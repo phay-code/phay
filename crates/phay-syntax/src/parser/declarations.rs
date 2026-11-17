@@ -222,12 +222,10 @@ mod tests {
     fn initializer_recovery_preserves_skipped_input_and_rejects_a_second_literal() {
         for keyword in ["def", "let"] {
             for (prefix, focus) in [
-                ("unsupported", "unsupported"),
-                ("(1, 2)", "("),
-                ("[1, 2]", "["),
+                ("| &", "|"),
                 ("{x: 1}", "{"),
                 ("<1, <2>>", "<"),
-                ("type Alias =", "type"),
+                ("def =", "def"),
             ] {
                 let header = format!("{keyword} x = ");
                 let source = format!("{header}{prefix} /*init*/ -3/0 4 //tail\n");
@@ -260,7 +258,7 @@ mod tests {
                     &[declaration, extra]
                 );
             }
-            let cst = checked(&format!("{keyword} x unsupported 42"), keyword);
+            let cst = checked(&format!("{keyword} x | 42"), keyword);
             assert_eq!(expectations(&cst), [Expected::Token(&Token::Equals)]);
             let declaration = declaration(&cst, keyword);
             assert!(child(&cst, declaration, CstKind::Error).is_some());
@@ -275,7 +273,7 @@ mod tests {
     #[test]
     fn unsupported_group_initializers_do_not_reinterpret_nested_literals_as_types_or_values() {
         for keyword in ["def", "let"] {
-            for text in ["(1)", "[2, \"tag\"]", "{value: 3}", "<1, <2>"] {
+            for text in ["{value: (1, [2, \"tag\"])}", "<1, <2>"] {
                 let source = format!("{keyword} x: [type Alias = 1] = {text} //tail\n");
                 let grouped = group(lex(&source));
                 let cst = checked(&source, keyword);
@@ -401,6 +399,32 @@ mod tests {
     }
 
     #[test]
+    fn both_declarations_accept_primary_initializers_without_semantic_checks() {
+        for keyword in ["def", "let"] {
+            for (text, kind) in [
+                ("unresolved", CstKind::IdentifierExpression),
+                ("(value)", CstKind::ParenthesizedExpression),
+                ("()", CstKind::TupleExpression),
+                ("(value,)", CstKind::TupleExpression),
+                ("[1, \"foo\", value,]", CstKind::CollectionExpression),
+            ] {
+                for annotation in ["", ": <T> [T]"] {
+                    let source = format!("{keyword} x{annotation} = /*body*/ {text} //tail\n");
+                    let cst = checked(&source, keyword);
+                    assert!(cst.diagnostics().is_empty(), "{source:?}");
+                    let declaration = declaration(&cst, keyword);
+                    let expression = child(&cst, declaration, CstKind::Expression).unwrap();
+                    child(&cst, expression, kind).unwrap();
+                    assert_eq!(
+                        cst.source().slice(expression),
+                        Some(format!(" /*body*/ {text}").as_str())
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn declaration_and_child_spans_retain_real_header_punctuation_and_trivia() {
         for keyword in ["def", "let"] {
             let source = format!(
@@ -499,7 +523,7 @@ mod tests {
                 " x : @ = 42",
                 " x : <T> = 42",
                 " x : <T (T) -> T = 42",
-                " x = unsupported 42",
+                " x = | 42",
             ] {
                 let source = format!("{keyword}{suffix}");
                 let cst = checked(&source, keyword);
@@ -600,23 +624,27 @@ mod tests {
     #[test]
     fn initializers_reject_unsupported_expression_grammar_and_extra_declarations() {
         for keyword in ["def", "let"] {
-            for suffix in [
-                " x = x",
-                " f: <T> (T) -> T = f",
-                " x = | = ->",
-                " x = value\nlet next = other\ndef later = next",
-                " x = type Alias = A",
-                " f = (f) -> f",
-            ] {
+            for suffix in [" x = | = ->", " x = def"] {
                 let cst = checked(&format!("{keyword}{suffix}"), keyword);
                 assert!(!expectations(&cst).is_empty());
                 let id = declaration(&cst, keyword);
                 assert!(child(&cst, id, CstKind::Expression).is_none());
             }
-            for suffix in [" x = @", " x = ([)]", " x = ( /*missing"] {
+            let cst = checked(&format!("{keyword} x = @"), keyword);
+            assert!(!cst.diagnostics().is_empty());
+            assert_eq!(expectations(&cst), [Expected::Item("expression")]);
+            for suffix in [
+                " x = value\nlet next = other\ndef later = next",
+                " x = type Alias = A",
+                " f = (f) -> f",
+                " x = f(x)",
+                " x = x[0]",
+                " x = ([)]",
+                " x = ( /*missing",
+            ] {
                 let cst = checked(&format!("{keyword}{suffix}"), keyword);
                 assert!(!cst.diagnostics().is_empty());
-                assert_eq!(expectations(&cst), [Expected::Item("expression")]);
+                child(&cst, declaration(&cst, keyword), CstKind::Expression).unwrap();
             }
             let cst = checked(&format!("{keyword} x = \"bad\\q\""), keyword);
             assert!(!cst.diagnostics().is_empty());
@@ -699,7 +727,7 @@ mod tests {
     }
 
     #[test]
-    fn declaration_headers_add_no_type_depth_and_initializers_remain_nonrecursive() {
+    fn declarations_keep_annotation_and_initializer_nesting_budgets_separate() {
         for keyword in ["def", "let"] {
             for depth in [MAX_TYPE_NESTING, MAX_TYPE_NESTING + 1] {
                 let source = format!(
@@ -713,6 +741,31 @@ mod tests {
                     usize::from(depth > MAX_TYPE_NESTING)
                 );
                 child(&cst, declaration(&cst, keyword), CstKind::Expression).unwrap();
+            }
+            for depth in [
+                crate::MAX_EXPRESSION_NESTING,
+                crate::MAX_EXPRESSION_NESTING + 1,
+            ] {
+                let source = format!(
+                    "{keyword} x: {}T{} = {}value{}",
+                    "Box<".repeat(MAX_TYPE_NESTING),
+                    ">".repeat(MAX_TYPE_NESTING),
+                    "[".repeat(depth),
+                    "]".repeat(depth)
+                );
+                let cst = checked(&source, keyword);
+                assert_eq!(
+                    cst.diagnostics().len(),
+                    usize::from(depth > crate::MAX_EXPRESSION_NESTING)
+                );
+                if depth > crate::MAX_EXPRESSION_NESTING {
+                    assert_eq!(
+                        cst.diagnostics()[0].kind,
+                        DiagnosticKind::ExpressionNestingLimitExceeded {
+                            limit: crate::MAX_EXPRESSION_NESTING,
+                        }
+                    );
+                }
             }
             for source in [
                 format!(

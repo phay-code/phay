@@ -15,8 +15,8 @@
 //! definitions and annotations share identifier-only lists in `parameters`.
 //! Events and recovery support live in `grammar`;
 //! `build` appends grammar nodes only after immutable recognition cursors drop.
-//! `expressions` recognizes string and numeric literal values without entering
-//! groups, decoding values, or using the recursive type budget.
+//! `expressions` recognizes primary values, entering parentheses and brackets
+//! under a separate expression budget without decoding values or resolving names.
 
 use crate::cst::{Cst, CstKind};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, ExpectedSyntax as Expected};
@@ -42,6 +42,15 @@ mod types;
 /// share this budget. Flat unions and intersections, paths, and parameter
 /// declarations do not consume it.
 pub const MAX_TYPE_NESTING: usize = 64;
+
+/// Maximum simultaneously active recursive expression groups accepted by the parsers.
+///
+/// Grouping, tuple, and collection interiors share this budget, independently of
+/// [`MAX_TYPE_NESTING`]. Literals and identifiers do not consume it. A rejected
+/// group stays intact under an error node without entering its interior, and the
+/// budget is restored for following elements. This applies to standalone
+/// expressions and `def`/`let` initializers.
+pub const MAX_EXPRESSION_NESTING: usize = 64;
 
 /// Parses one complete type into a lossless CST, recovering from malformed input.
 ///
@@ -423,31 +432,47 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
     )
 }
 
-/// Parses one scalar-literal expression into a lossless CST.
+/// Parses one complete primary expression into a lossless CST.
 ///
 /// Consumes lexical output and groups fixed delimiters before recognizing:
 ///
 /// ```text
-/// Expression = StringLiteral | NumericLiteral
+/// Expression     = StringLiteral | NumericLiteral | Identifier
+///                | Grouping | Tuple | Collection
+/// Grouping       = "(" Expression ")"
+/// Tuple          = "(" ")" | "(" Expression "," [ ExpressionList ] ")"
+/// Collection     = "[" [ ExpressionList ] "]"
+/// ExpressionList = Expression { "," Expression } [ "," ]
 /// ```
 ///
+/// Brackets above mean optional syntax, braces mean repetition, and quoted
+/// punctuation is literal. Identifiers are bare names, without name resolution.
+/// Grouping `(x)` retains a [`CstKind::ParenthesizedExpression`]; `(x,)` is a
+/// one-element [`CstKind::TupleExpression`], and `()` is an empty tuple.
+/// Collections may be empty or singleton, and retain order and duplicates without
+/// list/set interpretation. Elements use the full expression rule. One trailing
+/// comma after an element is allowed; comma-only and repeated-comma lists are errors.
+///
 /// Strings, integers, decimals, and rationals use the spellings documented by
-/// [`crate::lex`], including adjacent leading `-` signs on numbers. References,
-/// operators, calls, parenthesized expressions, and other compound expressions
-/// are not supported. In particular, `1/2` is a rational literal, but `1 / 2`
-/// requires division syntax, which is not implemented.
+/// [`crate::lex`], including adjacent leading `-` signs on numbers. Qualified
+/// names, projections, calls, indexing, records, and operators are not supported.
+/// In particular, `1/2` is a rational literal, but `1 / 2` requires division
+/// syntax, which is not implemented.
 ///
-/// [`CstKind::Expression`] wraps a [`CstKind::StringLiteralExpression`] or
-/// [`CstKind::NumericLiteralExpression`] containing the original token and consumed
-/// leading trivia. Trailing trivia stays under the root. Token variants, IDs,
-/// spans, and spelling remain unchanged; strings are not decoded and numbers
+/// [`CstKind::Expression`] wraps one recognized form and consumed leading trivia.
+/// Group-based forms retain their original delimiter group; its span excludes
+/// preceding trivia, which stays with the enclosing expression. Trailing trivia
+/// stays under the root. Token variants, IDs, spans, and spelling remain unchanged;
+/// strings are not decoded and numbers
 /// are not converted, reduced, range-checked, or checked for zero denominators.
-/// Literal recognition does not use the [`MAX_TYPE_NESTING`] budget.
+/// Group interiors share [`MAX_EXPRESSION_NESTING`], independently of
+/// [`MAX_TYPE_NESTING`]. Literals and identifiers consume neither budget.
 ///
-/// These nodes describe values, not the [`CstKind::StringLiteralType`] and
-/// [`CstKind::NumericLiteralType`] nodes produced by [`parse_type`] for the same
-/// spellings in type positions. Integer, decimal, and rational classification
-/// remains on the original [`crate::token::NumericLiteral`] token payload.
+/// These nodes describe values, distinct from the type nodes produced by
+/// [`parse_type`], including [`CstKind::StringLiteralType`] and
+/// [`CstKind::NumericLiteralType`] for the same spellings in type positions.
+/// Integer, decimal, and rational classification remains on the original
+/// [`crate::token::NumericLiteral`] token payload.
 ///
 /// [`parse_definition`] and [`parse_let_binding`] use the same expression grammar
 /// for initializers. These entry points parse individual constructs, not programs.
@@ -461,8 +486,11 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///
 /// Unsupported input produces an `expected expression` diagnostic. Recovery
 /// retains skipped source under [`CstKind::Error`] and can resume at a later
-/// literal outside skipped groups or angle-delimited text. Fixed groups stay
-/// intact, without parsing their interiors.
+/// expression start outside skipped groups or angle-delimited text. Grouping,
+/// tuple, and collection interiors recover within their own delimiter scope.
+/// Parentheses with empty significant interiors or real direct commas retain
+/// tuple shape even during recovery; other parentheses retain grouping shape.
+/// Unsupported or depth-rejected groups stay intact under error nodes.
 /// Extra significant input after the expression produces an end-of-input error,
 /// not a second expression or declaration. Newlines are trivia, not separators.
 ///
@@ -471,6 +499,25 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// repeating spelling checks or synthesizing missing quotes.
 ///
 /// # Examples
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, lex, parse_expression};
+///
+/// for (source, expected) in [
+///     ("name", CstKind::IdentifierExpression),
+///     ("(name)", CstKind::ParenthesizedExpression),
+///     ("(name,)", CstKind::TupleExpression),
+///     ("()", CstKind::TupleExpression),
+///     ("[1, name, (\"foo\",)]", CstKind::CollectionExpression),
+/// ] {
+///     let cst = parse_expression(lex(source));
+///     assert!(cst.diagnostics().is_empty());
+///     let expression = cst.node(cst.root()).unwrap().children()[0];
+///     let form = cst.node(expression).unwrap().children()[0];
+///     assert_eq!(cst.node(form).unwrap().kind(), expected);
+/// }
+/// assert!(!parse_expression(lex("f(x)")).diagnostics().is_empty());
+/// ```
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_expression, token::{NumericLiteral, Token}};
@@ -514,11 +561,11 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// ```
 /// use phay_syntax::{cst::CstKind, diagnostic::DiagnosticKind, lex, parse_expression};
 ///
-/// let cst = parse_expression(lex("name 42"));
-/// assert_eq!(cst.diagnostics().len(), 1); // References are not supported.
+/// let cst = parse_expression(lex("| 42"));
+/// assert_eq!(cst.diagnostics().len(), 1); // A pipe cannot start an expression.
 /// let children = cst.node(cst.root()).unwrap().children();
 /// assert_eq!(cst.node(children[0]).unwrap().kind(), CstKind::Error);
-/// assert_eq!(cst.source().slice(children[0]), Some("name"));
+/// assert_eq!(cst.source().slice(children[0]), Some("|"));
 /// assert_eq!(cst.node(children[1]).unwrap().kind(), CstKind::Expression);
 /// assert_eq!(cst.source().slice(children[1]), Some(" 42")); // Recovered literal.
 ///
@@ -561,10 +608,11 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// [`MAX_TYPE_NESTING`] budget.
 ///
 /// The initializer uses [`parse_expression`]'s supported grammar, currently
-/// scalar literals only. It includes consumed leading trivia, but leaves trailing
+/// primary expressions. It includes consumed leading trivia, but leaves trailing
 /// trivia outside the binding. Extra significant input is an error, including
 /// apparent later declarations. Newlines do not separate declarations; this is
-/// not a program parser.
+/// not a program parser. Initializer groups use [`MAX_EXPRESSION_NESTING`],
+/// independently of the annotation's type budget.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_let_binding};
@@ -1157,10 +1205,28 @@ mod tests {
                     assert!(rest.next().is_none());
                 }
                 if node.kind() == CstKind::Expression {
-                    assert_eq!(node.children().len(), 1);
+                    let forms: Vec<_> = node
+                        .children()
+                        .iter()
+                        .filter_map(|id| {
+                            if let Some(node) = cst.node(*id) {
+                                Some(node.kind())
+                            } else {
+                                assert!(matches!(cst.token(*id), Some(Token::Trivia(_))));
+                                None
+                            }
+                        })
+                        .collect();
+                    assert_eq!(forms.len(), 1);
                     assert!(matches!(
-                        cst.node(node.children()[0]).unwrap().kind(),
-                        CstKind::StringLiteralExpression | CstKind::NumericLiteralExpression
+                        forms[0],
+                        CstKind::StringLiteralExpression
+                            | CstKind::NumericLiteralExpression
+                            | CstKind::IdentifierExpression
+                            | CstKind::ParenthesizedExpression
+                            | CstKind::TupleExpression
+                            | CstKind::CollectionExpression
+                            | CstKind::Error
                     ));
                 }
                 if matches!(
@@ -1169,6 +1235,7 @@ mod tests {
                         | CstKind::NumericLiteralType
                         | CstKind::StringLiteralExpression
                         | CstKind::NumericLiteralExpression
+                        | CstKind::IdentifierExpression
                 ) {
                     let significant: Vec<_> = node
                         .children()
@@ -1184,20 +1251,28 @@ mod tests {
                         ) | (
                             CstKind::NumericLiteralType | CstKind::NumericLiteralExpression,
                             Some(Token::NumericLiteral(_))
-                        )
+                        ) | (CstKind::IdentifierExpression, Some(Token::Identifier(_)))
                     ));
                 }
                 if matches!(
                     node.kind(),
-                    CstKind::Tuple | CstKind::Collection | CstKind::Record
+                    CstKind::Tuple
+                        | CstKind::Collection
+                        | CstKind::Record
+                        | CstKind::ParenthesizedExpression
+                        | CstKind::TupleExpression
+                        | CstKind::CollectionExpression
                 ) {
                     assert_eq!(node.children().len(), 1);
                     let group = node.children()[0];
                     assert_eq!(
                         cst.node(group).unwrap().kind(),
                         CstKind::Group(match node.kind() {
-                            CstKind::Tuple => crate::token::Delimiter::Parenthesis,
-                            CstKind::Collection => crate::token::Delimiter::Bracket,
+                            CstKind::Tuple
+                            | CstKind::ParenthesizedExpression
+                            | CstKind::TupleExpression => crate::token::Delimiter::Parenthesis,
+                            CstKind::Collection | CstKind::CollectionExpression =>
+                                crate::token::Delimiter::Bracket,
                             CstKind::Record => crate::token::Delimiter::Brace,
                             _ => unreachable!(),
                         })
@@ -1264,6 +1339,7 @@ mod tests {
                     diagnostic.kind,
                     DiagnosticKind::ExpectedSyntax { .. }
                         | DiagnosticKind::TypeNestingLimitExceeded { .. }
+                        | DiagnosticKind::ExpressionNestingLimitExceeded { .. }
                 )
             })
             .copied()

@@ -1,7 +1,7 @@
 # phay-syntax
 
 The phay language's tokenizer, delimiter grouper, type/annotation/declaration
-parsers, including scalar-literal expressions. Grouping and parsing build lossless
+parsers, including primary expressions. Grouping and parsing build lossless
 concrete syntax trees (CSTs), including malformed input. Other expression and type
 forms and whole programs are not implemented.
 
@@ -10,8 +10,8 @@ forms and whole programs are not implemented.
 The token, source, diagnostic, and CST modules are public. `Cst` and `group` are
 re-exported at the crate root, alongside `lex`, `Lexed`, `parse_type`,
 `parse_type_definition`, `parse_type_annotation`, `parse_definition`,
-`parse_let_binding`, `parse_expression`, and `MAX_TYPE_NESTING` from the private
-lexer and parser modules.
+`parse_let_binding`, `parse_expression`, `MAX_TYPE_NESTING`, and
+`MAX_EXPRESSION_NESTING` from the private lexer and parser modules.
 
 Keep `lexer` and `parser` private and preserve the crate-root entry points.
 Do not expose implementation modules to create documentation namespaces.
@@ -34,7 +34,7 @@ Do not expose implementation modules to create documentation namespaces.
 | `src/parser/declarations.rs` | Shared `def`/`let` headers, optional annotations, expression initializers, and local recovery. |
 | `src/parser/annotations.rs` | Optional parameter prefixes followed by full types, with annotation-local recovery. |
 | `src/parser/parameters.rs` | Shared possibly empty identifier-only parameter lists and caller-selected recovery boundaries. |
-| `src/parser/expressions.rs` | String and numeric literal expressions, retaining original tokens without decoding or evaluation. |
+| `src/parser/expressions.rs` | Literal/identifier expressions, grouping, tuples, collections, and local recovery under the expression nesting budget. |
 | `src/parser/grammar.rs` | Shared grammar events, recovery state, and iterative synchronization helpers. |
 | `src/parser/build.rs` | Iterative grammar-node construction from balanced events. |
 
@@ -116,9 +116,18 @@ Do not expose implementation modules to create documentation namespaces.
 - Parse string and numeric value literals under `Expression` and a distinct
   `StringLiteralExpression` or `NumericLiteralExpression` child. Keep singleton
   type nodes separate. Preserve original tokens, leading trivia, and lexical
-  diagnostics without decoding or evaluation. Leave trailing trivia and enclosing
-  punctuation unconsumed; do not enter fixed groups or consume the type budget.
+  diagnostics without decoding or evaluation. Identifiers use `IdentifierExpression`
+  without name resolution. Leave trailing trivia and enclosing punctuation
+  unconsumed; expression parsing must not consume the type budget.
   Unsupported expression forms must produce diagnostics, not opaque expressions.
+- Preserve original groups under `ParenthesizedExpression`, `TupleExpression`,
+  and `CollectionExpression`. For parentheses, empty significant interiors or
+  real direct commas indicate tuples; other interiors indicate grouping, even
+  during recovery. `(x)` and `(x,)` must remain distinct value forms.
+  Elements are full expressions and share group-local list recovery with types.
+- Check `MAX_EXPRESSION_NESTING` before entering grouping, tuple-value, or
+  collection-value interiors. Restore its separate budget for following elements;
+  retain rejected groups atomically under `Error` without interior lookahead.
 - Share `def` and `let` header syntax, but emit distinct `Definition` and
   `LetBinding` nodes. Keep the colon outside `TypeAnnotation` and use the same
   expression rule as the standalone entry. Missing `=` may retain a supported
@@ -233,6 +242,7 @@ Use these authoritative homes when consolidating or extending documentation:
 | `let` syntax and shared value-declaration header/recovery rules | `parse_let_binding` in `src/parser/mod.rs`. |
 | `def` syntax and its distinct result kind | `parse_definition` in `src/parser/mod.rs`; link to shared declaration rules. |
 | Shared recursive type-nesting limit | `MAX_TYPE_NESTING` in `src/parser/mod.rs`. |
+| Shared recursive expression-nesting limit | `MAX_EXPRESSION_NESTING` in `src/parser/mod.rs`. |
 | Losslessness, tree structure, child shapes, and delimiter access | `Cst`, `CstNode`, `CstKind`, and their items in `src/cst/mod.rs`. |
 | Leaf traversal and source reconstruction | `Cst::leaves` in `src/cst/mod.rs`; `Leaves` documents iterator-specific guarantees. |
 | Tree inspection and output layout | `Cst::tree` in `src/cst/mod.rs`; `RenderedTree` links to it. |

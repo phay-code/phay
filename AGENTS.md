@@ -15,8 +15,9 @@ Language features must remain useful outside mathematics, geometry, and CAD.
   recovery, type parsing (references, unions, intersections, definitions, tuples,
   collections, records, function types, and singleton types for strings and numbers),
   standalone type annotations with optional identifier-only parameters, `def`/`let`
-  declarations with scalar-literal initializers, scalar-literal expression parsing,
-  source-location storage, and syntax diagnostics. Other expression and type
+  declarations with expression initializers, primary expression parsing (literals,
+  identifiers, grouping, tuples, and collections), source-location storage, and
+  syntax diagnostics. Other expression and type
   forms and whole programs are not implemented.
 - `crates/phay-typing`: generic representations and algorithms for
   set-theoretic types. It does not define phay's language-level types.

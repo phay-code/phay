@@ -13,9 +13,10 @@
 //!   annotations. Types include references, unions, intersections, tuples,
 //!   collections, records, functions, and types defined by individual string or
 //!   numeric literals.
-//! - **Parse values:** [`parse_expression`] recognizes string and numeric literals.
+//! - **Parse values:** [`parse_expression`] recognizes literals, identifiers,
+//!   parenthesized grouping, tuples, and collections.
 //!   [`parse_definition`] and [`parse_let_binding`] recognize `def` and `let`
-//!   declarations with optional type annotations and literal initializers.
+//!   declarations with optional type annotations and expression initializers.
 //! - **Inspect source:** use [`Cst`] for structure, source locations, diagnostics,
 //!   leaf traversal, source reconstruction, and formatted tree views.
 //!
@@ -34,13 +35,14 @@
 //! # Limits
 //!
 //! Parsers handle individual constructs, not complete programs. Expression
-//! grammar, including value initializers, currently supports only strings,
-//! integers, decimals, and rationals. Other expression forms are not implemented.
+//! grammar, including value initializers, supports primary expressions but not
+//! projections, calls, indexing, operators, or record values.
 //! Name resolution, type checking, and semantic validation are not provided.
 //! This crate is specific to phay syntax and independent of `phay-typing`.
 //!
-//! Recursive type nesting is bounded by [`MAX_TYPE_NESTING`]. [`diagnostic`]
-//! provides structured errors and short messages, not source excerpts,
+//! Recursive types and expressions have separate limits, [`MAX_TYPE_NESTING`]
+//! and [`MAX_EXPRESSION_NESTING`]. [`diagnostic`] provides structured errors and
+//! short messages, not source excerpts,
 //! line/column conversion, or terminal/editor rendering.
 //!
 //! The linked entry points document supported syntax and recovery; [`Cst`],
@@ -57,6 +59,6 @@ pub mod token;
 pub use cst::{Cst, group};
 pub use lexer::{Lexed, lex};
 pub use parser::{
-    MAX_TYPE_NESTING, parse_definition, parse_expression, parse_let_binding, parse_type,
-    parse_type_annotation, parse_type_definition,
+    MAX_EXPRESSION_NESTING, MAX_TYPE_NESTING, parse_definition, parse_expression,
+    parse_let_binding, parse_type, parse_type_annotation, parse_type_definition,
 };

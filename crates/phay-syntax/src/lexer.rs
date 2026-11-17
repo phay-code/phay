@@ -582,7 +582,8 @@ mod tests {
                     panic!("the lexer must not emit grouping diagnostics");
                 }
                 DiagnosticKind::ExpectedSyntax { .. }
-                | DiagnosticKind::TypeNestingLimitExceeded { .. } => {
+                | DiagnosticKind::TypeNestingLimitExceeded { .. }
+                | DiagnosticKind::ExpressionNestingLimitExceeded { .. } => {
                     panic!("the lexer must not emit grammar diagnostics");
                 }
             }

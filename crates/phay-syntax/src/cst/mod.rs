@@ -29,8 +29,8 @@ pub use tree::RenderedTree;
 /// [`crate::group`] produces only roots and fixed delimiter groups.
 /// Grammar entry points add nodes for recognized constructs, parameter/argument
 /// lists, and skipped error regions. See [`Cst`] for available constructors.
-/// [`crate::parse_expression`] identifies scalar-literal value expressions,
-/// distinct from the same tokens used as singleton types.
+/// [`crate::parse_expression`] identifies value expressions, distinct from type
+/// syntax using the same tokens and delimiters.
 /// Kinds do not guarantee valid grammar: recovery can leave required items or
 /// punctuation missing. Inspect children and diagnostics rather than assuming
 /// every grammar node has a complete, valid shape.
@@ -48,11 +48,10 @@ pub enum CstKind {
     /// Polymorphic annotations are retained without semantic checks; initializers
     /// use the supported grammar documented by [`crate::parse_expression`].
     LetBinding,
-    /// A value expression whose sole child is a [`Self::StringLiteralExpression`]
-    /// or [`Self::NumericLiteralExpression`]. Its span matches the child,
-    /// including consumed leading trivia. Trailing trivia stays with the enclosing
-    /// scope. Unsupported input is retained under `Error`, not as an expression.
-    /// Presence does not imply error-free input: recovery can retain a literal
+    /// A value expression containing one literal, identifier, grouping, tuple,
+    /// or collection node, plus any attached trivia. A depth-rejected group stays
+    /// under `Error` instead. Trailing trivia stays with the enclosing scope.
+    /// Presence does not imply error-free input: recovery can retain an expression
     /// after skipped input, and malformed strings keep their expression nodes.
     /// See [`crate::parse_expression`] for syntax, diagnostics, and examples.
     Expression,
@@ -68,6 +67,29 @@ pub enum CstKind {
     /// Distinct from [`Self::NumericLiteralType`]; see [`crate::parse_expression`]
     /// for an inspection example.
     NumericLiteralExpression,
+    /// One original identifier token used as a value, with consumed leading trivia.
+    /// Names are not resolved or checked against declarations.
+    IdentifierExpression,
+    /// Grouping whose sole child is its original parenthesis group. The group
+    /// contains one `Expression` with surrounding trivia; recovery may retain
+    /// errors or omit the expression. Unlike [`Self::TupleExpression`], there is
+    /// significant content and no direct comma in the original group interior.
+    /// The wrapper span matches the group, excluding preceding trivia, and
+    /// delimiter accessors belong to the group, not this wrapper.
+    ParenthesizedExpression,
+    /// A tuple value whose sole child is its original parenthesis group. Empty
+    /// interiors and interiors with a direct comma use this kind, even during
+    /// recovery. Elements are `Expression` children inside that group, with
+    /// punctuation, trivia, and any errors retained in source order.
+    /// `(x,)` is a one-element tuple, distinct from grouping `(x)`.
+    /// The wrapper span matches the group; delimiter accessors belong to the group.
+    TupleExpression,
+    /// A collection value whose sole child is its original bracket group.
+    /// Full `Expression` elements, commas, trivia, and any errors remain inside
+    /// the group in source order. Empty and singleton collections keep this shape;
+    /// order and duplicates remain uninterpreted. Distinct from [`Self::Collection`].
+    /// The wrapper span matches the group; delimiter accessors belong to the group.
+    CollectionExpression,
     /// A `type` keyword and identifier name, with optional direct `TypeParameters`,
     /// header `Tuple`, and body `Type` children. Real punctuation and trivia
     /// remain between them. See [`crate::parse_type_definition`] for syntax.

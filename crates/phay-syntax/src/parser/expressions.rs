@@ -1,28 +1,48 @@
-//! Scalar-literal expression recognition within one cursor scope.
+//! Primary-expression recognition within one cursor scope.
 //!
-//! String and numeric atoms retain their original tokens beneath expression
-//! wrappers. Rules consume one prefix without entering groups; enclosing callers
-//! diagnose unsupported or extra input and retain it through shared recovery.
+//! Literals and identifiers retain original tokens. Grouping, tuples, and
+//! collections enter fixed groups under an expression-only depth budget. Rules
+//! consume one prefix; enclosing callers retain unsupported or extra input.
 
-use super::grammar::{Event, GrammarKind, Recovery, parse_node};
+use super::grammar::{
+    Event, GrammarKind, Recovery, at_group, at_parentheses, parse_group, parse_group_items,
+    parse_node,
+};
 use super::{Cursor, Expected, ParseError};
-use crate::token::Token;
+use crate::token::{Delimiter, Token};
 
-/// Parses one literal expression, including its leading but not trailing trivia.
+/// Parses one primary expression, including its leading but not trailing trivia.
 /// Initial failure changes neither cursor nor events. Malformed string tokens
-/// remain recognizable without repeating lexical checks. No decoding, numeric
-/// conversion, nested scopes, or recursive type depth belongs to this rule.
+/// remain recognizable without repeating lexical checks. Group interiors recurse
+/// under the expression budget without consuming recursive type depth.
 pub(super) fn parse_expression(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
-    _recovery: &mut Recovery,
+    recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
-    let kind = match cursor.peek_token() {
-        Some(Token::StringLiteral(_)) => GrammarKind::StringLiteralExpression,
-        Some(Token::NumericLiteral(_)) => GrammarKind::NumericLiteralExpression,
-        _ => return Err(cursor.error(Expected::Item("expression"))),
-    };
+    if !starts_expression(cursor) {
+        return Err(cursor.error(Expected::Item("expression")));
+    }
     parse_node(GrammarKind::Expression, cursor, events, |cursor, events| {
+        if at_parentheses(cursor) {
+            return parse_parentheses(cursor, events, recovery);
+        }
+        if at_group(cursor, Delimiter::Bracket) {
+            return parse_group(
+                GrammarKind::CollectionExpression,
+                cursor,
+                events,
+                recovery,
+                parse_elements,
+                starts_expression,
+            );
+        }
+        let kind = match cursor.peek_token() {
+            Some(Token::StringLiteral(_)) => GrammarKind::StringLiteralExpression,
+            Some(Token::NumericLiteral(_)) => GrammarKind::NumericLiteralExpression,
+            Some(Token::Identifier(_)) => GrammarKind::IdentifierExpression,
+            _ => unreachable!("expression start must identify a supported primary"),
+        };
         parse_node(kind, cursor, events, |cursor, _| {
             cursor.bump();
             Ok(())
@@ -30,11 +50,78 @@ pub(super) fn parse_expression(
     })
 }
 
-/// Only string and numeric tokens start the supported expression grammar.
+/// Literals, identifiers, and parenthesis/bracket groups start primary expressions.
 pub(super) fn starts_expression(cursor: &Cursor<'_>) -> bool {
     matches!(
         cursor.peek_token(),
-        Some(Token::StringLiteral(_) | Token::NumericLiteral(_))
+        Some(Token::StringLiteral(_) | Token::NumericLiteral(_) | Token::Identifier(_))
+    ) || at_parentheses(cursor)
+        || at_group(cursor, Delimiter::Bracket)
+}
+
+/// Classifies parentheses from their original direct children, not recovered
+/// element counts. Empty interiors or real commas indicate tuples; other
+/// interiors indicate grouping. Nested commas cannot change the outer kind.
+/// The lookahead is linear in direct children and never enters nested groups.
+fn parse_parentheses(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+) -> Result<(), ParseError> {
+    // Rejected groups need no classification or interior lookahead. The shared
+    // helper retains the whole group under Error before invoking its callback.
+    if recovery.expression_depth >= super::MAX_EXPRESSION_NESTING {
+        return parse_group(
+            GrammarKind::ParenthesizedExpression,
+            cursor,
+            events,
+            recovery,
+            parse_expression,
+            starts_expression,
+        );
+    }
+    let id = cursor.peek().unwrap();
+    let inner = Cursor::new(cursor.cst, id).unwrap();
+    let tuple = inner.peek().is_none()
+        || inner
+            .children
+            .iter()
+            .any(|id| cursor.cst.token(*id) == Some(&Token::Comma));
+    let kind = if tuple {
+        GrammarKind::TupleExpression
+    } else {
+        GrammarKind::ParenthesizedExpression
+    };
+    parse_group(
+        kind,
+        cursor,
+        events,
+        recovery,
+        |cursor, events, recovery| {
+            if tuple {
+                parse_elements(cursor, events, recovery)
+            } else {
+                parse_expression(cursor, events, recovery)
+            }
+        },
+        starts_expression,
+    )
+}
+
+/// Shares empty/trailing-comma rules and local list recovery with type groups.
+/// Items are full expressions; commas and enclosing closers stay group-local.
+fn parse_elements(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+) -> Result<(), ParseError> {
+    parse_group_items(
+        cursor,
+        events,
+        recovery,
+        "expression",
+        parse_expression,
+        starts_expression,
     )
 }
 
@@ -49,21 +136,19 @@ mod tests {
     use crate::{group, lex};
     use proptest::prelude::*;
 
-    /// Checks losslessness, single-literal acceptance, and unchanged fixed groups.
+    /// Checks losslessness, independent primary recognition, and group metadata.
     fn checked(source: &str) -> Cst {
         let cst = assert_parse_with(source, crate::parse_expression);
         let grouped = group(lex(source));
         assert_eq!(cst.root(), grouped.root());
-        // Independent acceptance oracle: the entire significant token stream
-        // must consist of exactly one literal, with no lexical/grouping errors.
-        let mut significant = grouped
+        let significant: Vec<_> = grouped
             .tokens()
             .iter()
-            .filter(|token| !matches!(token, Token::Trivia(_)));
-        let accepted = matches!(
-            significant.next(),
-            Some(Token::StringLiteral(_) | Token::NumericLiteral(_))
-        ) && significant.next().is_none()
+            .filter(|token| !matches!(token, Token::Trivia(_)))
+            .collect();
+        let mut position = 0;
+        let accepted = reference_expression(&significant, &mut position, 0)
+            && position == significant.len()
             && grouped.diagnostics().is_empty();
         assert_eq!(cst.diagnostics().is_empty(), accepted, "{source:?}");
         for index in grouped.tokens().len()..grouped.source().span_count() {
@@ -71,12 +156,49 @@ mod tests {
             let original = grouped.node(id).unwrap();
             if matches!(original.kind(), CstKind::Group(_)) {
                 let retained = cst.node(id).unwrap();
-                assert_eq!(retained.children(), original.children());
                 assert_eq!(retained.opening_delimiter(), original.opening_delimiter());
                 assert_eq!(retained.closing_delimiter(), original.closing_delimiter());
             }
         }
         cst
+    }
+
+    /// Independent bounded recognizer over flat tokens, without CST or recovery.
+    /// Parentheses and brackets have the same acceptance rule at this layer;
+    /// CST-shape tests separately distinguish grouping and tuples.
+    fn reference_expression(tokens: &[&Token], position: &mut usize, depth: usize) -> bool {
+        let close = match tokens.get(*position) {
+            Some(Token::StringLiteral(_) | Token::NumericLiteral(_) | Token::Identifier(_)) => {
+                *position += 1;
+                return true;
+            }
+            Some(Token::OpenParen) => &Token::CloseParen,
+            Some(Token::OpenBracket) => &Token::CloseBracket,
+            _ => return false,
+        };
+        if depth == crate::MAX_EXPRESSION_NESTING {
+            return false;
+        }
+        *position += 1;
+        if tokens.get(*position) != Some(&close) {
+            loop {
+                if !reference_expression(tokens, position, depth + 1) {
+                    return false;
+                }
+                if tokens.get(*position) != Some(&&Token::Comma) {
+                    break;
+                }
+                *position += 1;
+                if tokens.get(*position) == Some(&close) {
+                    break;
+                }
+            }
+        }
+        if tokens.get(*position) != Some(&close) {
+            return false;
+        }
+        *position += 1;
+        true
     }
 
     fn child(cst: &Cst, parent: CstId, kind: CstKind) -> Option<CstId> {
@@ -116,6 +238,182 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn primary_forms_preserve_identifiers_grouping_tuples_and_collections() {
+        for (text, kind, elements) in [
+            ("unknown", CstKind::IdentifierExpression, 0),
+            ("_name42", CstKind::IdentifierExpression, 0),
+            ("(x)", CstKind::ParenthesizedExpression, 1),
+            ("((x))", CstKind::ParenthesizedExpression, 1),
+            ("()", CstKind::TupleExpression, 0),
+            ("( /*empty*/ )", CstKind::TupleExpression, 0),
+            ("(x,)", CstKind::TupleExpression, 1),
+            ("(1, \"foo\", [bar, baz],)", CstKind::TupleExpression, 3),
+            ("((x,),)", CstKind::TupleExpression, 1),
+            ("((x,))", CstKind::ParenthesizedExpression, 1),
+            ("[]", CstKind::CollectionExpression, 0),
+            ("[x]", CstKind::CollectionExpression, 1),
+            ("[x,]", CstKind::CollectionExpression, 1),
+            ("[x, (), [y, y],]", CstKind::CollectionExpression, 3),
+        ] {
+            let source = format!(" /*lead*/ {text} //tail\n");
+            let cst = checked(&source);
+            assert!(cst.diagnostics().is_empty(), "{source:?}");
+            let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+            let form = child(&cst, expression, kind).unwrap();
+            assert_eq!(
+                cst.source().slice(expression),
+                Some(format!(" /*lead*/ {text}").as_str())
+            );
+            if kind == CstKind::IdentifierExpression {
+                assert_eq!(cst.source().slice(form), cst.source().slice(expression));
+                assert_eq!(cst.node(form).unwrap().children().len(), 4);
+            } else {
+                let group = cst.node(form).unwrap().children()[0];
+                assert_eq!(cst.source().slice(form), Some(text));
+                assert_eq!(cst.source().span(form), cst.source().span(group));
+                let items = cst
+                    .node(group)
+                    .unwrap()
+                    .children()
+                    .iter()
+                    .filter(|id| {
+                        cst.node(**id)
+                            .is_some_and(|node| node.kind() == CstKind::Expression)
+                    })
+                    .count();
+                assert_eq!(items, elements, "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn primary_group_recovery_keeps_local_commas_closers_and_later_elements() {
+        for (text, kind, count, expected) in [
+            (
+                "[,]",
+                CstKind::CollectionExpression,
+                0,
+                Expected::Item("expression"),
+            ),
+            (
+                "[x,,y]",
+                CstKind::CollectionExpression,
+                2,
+                Expected::Item("expression"),
+            ),
+            (
+                "[x y,z]",
+                CstKind::CollectionExpression,
+                3,
+                Expected::Token(&Token::Comma),
+            ),
+            (
+                "(,)",
+                CstKind::TupleExpression,
+                0,
+                Expected::Item("expression"),
+            ),
+            (
+                "(x,,y)",
+                CstKind::TupleExpression,
+                2,
+                Expected::Item("expression"),
+            ),
+            (
+                "(x y)",
+                CstKind::ParenthesizedExpression,
+                1,
+                Expected::EndOfInput,
+            ),
+            (
+                "[x, {value: 1}, y]",
+                CstKind::CollectionExpression,
+                2,
+                Expected::Item("expression"),
+            ),
+        ] {
+            let cst = checked(text);
+            let errors = grammar_errors(&cst);
+            assert_eq!(errors.len(), 1, "{text:?}");
+            assert_eq!(errors[0].0, expected, "{text:?}");
+            let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+            let form = child(&cst, expression, kind).unwrap();
+            let group = cst.node(form).unwrap().children()[0];
+            assert!(cst.node(group).unwrap().closing_delimiter().is_some());
+            assert_eq!(
+                cst.node(group)
+                    .unwrap()
+                    .children()
+                    .iter()
+                    .filter(|id| cst
+                        .node(**id)
+                        .is_some_and(|node| node.kind() == CstKind::Expression))
+                    .count(),
+                count
+            );
+        }
+        for text in ["(", "[", "(x", "[x,", "([x)"] {
+            let cst = checked(text);
+            assert!(grammar_errors(&cst).is_empty(), "{text:?}");
+            assert!(
+                cst.diagnostics().iter().any(|error| matches!(
+                    error.kind,
+                    DiagnosticKind::MissingClosingDelimiter { .. }
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn expression_groups_have_an_independent_restored_nesting_budget() {
+        let limit = crate::MAX_EXPRESSION_NESTING;
+        for (open, close) in [("(", ")"), ("[", "]")] {
+            for depth in [limit, limit + 1, 4096] {
+                let source = format!("{}x{}", open.repeat(depth), close.repeat(depth));
+                let cst = checked(&source);
+                assert_eq!(cst.diagnostics().len(), usize::from(depth > limit));
+                if depth > limit {
+                    assert_eq!(
+                        cst.diagnostics()[0].kind,
+                        DiagnosticKind::ExpressionNestingLimitExceeded { limit }
+                    );
+                    assert_eq!(
+                        cst.diagnostics()[0].span,
+                        Span {
+                            start: limit,
+                            end: limit + 1
+                        }
+                    );
+                }
+            }
+        }
+        let nested = format!("{}x{}", "[".repeat(limit - 1), "]".repeat(limit - 1));
+        let cst = checked(&format!("[{nested}, {nested}, y]"));
+        assert!(cst.diagnostics().is_empty());
+        let source = format!("[{}x{}, y]", "[".repeat(limit), "]".repeat(limit));
+        let cst = checked(&source);
+        assert_eq!(cst.diagnostics().len(), 1);
+        assert!(
+            cst.tree(cst.root())
+                .unwrap()
+                .to_string()
+                .contains("Identifier \"y\"")
+        );
+
+        let cst = group(lex("(x)"));
+        let mut cursor = Cursor::new(&cst, cst.root()).unwrap();
+        let mut events = Vec::new();
+        let mut recovery = Recovery {
+            depth: crate::MAX_TYPE_NESTING,
+            ..Recovery::default()
+        };
+        parse_expression(&mut cursor, &mut events, &mut recovery).unwrap();
+        assert!(recovery.diagnostics.is_empty());
+        assert_eq!(recovery.depth, crate::MAX_TYPE_NESTING);
+        assert_eq!(recovery.expression_depth, 0);
     }
 
     /// Checks exact payloads and byte spans independently of numeric conversion.
@@ -298,14 +596,14 @@ mod tests {
     fn initial_recovery_skips_group_interiors_and_nested_angle_text() {
         for (source, skipped, retained) in [
             (
-                "name (1, 2) [3] {x: 4} 5",
-                "name (1, 2) [3] {x: 4}",
+                "{name: (1, 2), value: [3]} 5",
+                "{name: (1, 2), value: [3]}",
                 Some("5"),
             ),
             ("<1, <2>> -3.0", "<1, <2>>", Some("-3.0")),
-            ("(<1) \"ok\"", "(<1)", Some("\"ok\"")),
-            ("type Tag = \"value\"", "type Tag =", Some("\"value\"")),
-            ("[(1, 2)]", "[(1, 2)]", None),
+            ("{x: <1} \"ok\"", "{x: <1}", Some("\"ok\"")),
+            ("def = \"value\"", "def =", Some("\"value\"")),
+            ("{x: (1, 2)}", "{x: (1, 2)}", None),
             ("<1, 2 3", "<1, 2 3", None),
         ] {
             let cst = checked(source);
@@ -537,6 +835,7 @@ mod tests {
                 diagnostic.kind,
                 DiagnosticKind::ExpectedSyntax { .. }
                     | DiagnosticKind::TypeNestingLimitExceeded { .. }
+                    | DiagnosticKind::ExpressionNestingLimitExceeded { .. }
             )));
             let expression = cst.node(cst.root()).unwrap().children()[0];
             let literal = cst.node(expression).unwrap().children()[0];
@@ -550,10 +849,11 @@ mod tests {
     #[test]
     fn unsupported_or_extra_input_is_diagnosed_not_wrapped_as_opaque_expressions() {
         for source in [
-            "value",
             "f(x)",
-            "(42)",
-            "[]",
+            "foo[bar]",
+            "foo.bar",
+            "(,)",
+            "[,]",
             "{x: 42}",
             "| = ->",
             "@",
@@ -619,8 +919,8 @@ mod tests {
             "",
             " /*only trivia*/ ",
             "name = //missing",
-            "value",
-            "(42)",
+            "def",
+            "{value: 42}",
             "@",
         ] {
             let cst = group(lex(source));

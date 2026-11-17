@@ -30,9 +30,9 @@ both libraries. `parse_type`, `parse_type_definition`, and `parse_type_annotatio
 group lexical output and recognize one type, definition, or optionally parameterized
 annotation. Types include unions, intersections, tuples, collections, records,
 functions, and literal types for strings and numbers. These parsers add
-grammar nodes and recover locally. `parse_expression` recognizes string and numeric
-literal values. Other type and expression forms and whole programs are not
-implemented.
+grammar nodes and recover locally. `parse_expression` recognizes literals,
+identifiers, grouping, tuples, and collections. Other type and expression forms
+and whole programs are not implemented.
 `parse_definition` and `parse_let_binding` recognize value declaration headers,
 using full type annotations and the same expression grammar for initializers.
 
@@ -295,37 +295,62 @@ policies around these strict helpers.
 ## Expressions
 
 `parse_expression(lexed)` uses the same grouping and event-construction pipeline
-as type parsing. Its rule in `parser/expressions.rs` recognizes one scalar literal:
+as type parsing. Its rule in `parser/expressions.rs` recognizes primary expressions:
 
 ```text
-Expression = StringLiteral | NumericLiteral
+Expression     = StringLiteral | NumericLiteral | Identifier
+               | Grouping | Tuple | Collection
+Grouping       = "(" Expression ")"
+Tuple          = "(" ")" | "(" Expression "," [ ExpressionList ] ")"
+Collection     = "[" [ ExpressionList ] "]"
+ExpressionList = Expression { "," Expression } [ "," ]
 ```
 
-An `Expression` wraps a `StringLiteralExpression` or `NumericLiteralExpression`,
-distinct from singleton-type nodes using the same tokens. The literal node keeps
-one original token and any consumed leading trivia; trailing trivia remains with
-the enclosing scope. The expression wrapper and literal node have matching spans.
+An `Expression` wraps one recognized form and any attached trivia. Literal and
+identifier nodes keep one original token and consumed leading trivia; names are
+not resolved. Value nodes remain distinct from type nodes using the same tokens.
 Numeric tokens already distinguish integers, decimals, and rationals, so
 expression nodes do not duplicate that classification. Recognition does not
 decode strings, convert numbers, reduce rationals, or validate values.
 Malformed string tokens keep their expression shape and lexical diagnostics.
 
+Grouping, tuples, and collections retain their original fixed group as the sole
+child of `ParenthesizedExpression`, `TupleExpression`, or `CollectionExpression`.
+The wrapper and group have matching spans, with preceding trivia outside them.
+Full expression elements, punctuation, trivia, and recovery errors stay inside
+the group. Trailing trivia stays with the enclosing scope.
+
+Parentheses with an empty significant interior or a real direct comma are tuples;
+other parentheses are grouping. Thus `()`, `(x,)`, and `(x, y,)` are tuples, while
+`(x)` groups `x`. This differs from singleton tuple types, which express grouping
+even with a trailing comma. The lossless CST never normalizes either value form
+away. Classification scans only direct original children, so nested commas cannot
+change the outer kind, and recovery cannot invent a tuple by retaining extra
+elements without a comma. Collections keep order and duplicates without choosing
+list or set semantics.
+
 The rule consumes a prefix, leaving punctuation and later input to its caller.
-It fails without consumption or events unless a string or numeric token starts
-the expression. Empty or trivia-only input therefore produces no placeholder
+It fails without consumption or events unless a primary expression starts at
+the cursor. Empty or trivia-only input therefore produces no placeholder
 node. Shared scope recovery reports `expected expression`, retains skipped text
-under `Error`, and can resume at a later literal. Additional significant input
-after that expression produces an end-of-input error, not another expression
+under `Error`, and can resume at a later expression start. Additional significant
+input after that expression produces an end-of-input error, not another expression
 or declaration. Newlines remain trivia; no program-level separation occurs.
-Recovery tracks angle nesting iteratively so literals inside skipped angle text
-cannot become resumption points. A recovered literal node does not imply an
+Recovery tracks angle nesting iteratively so expression starts inside skipped
+angle text cannot become resumption points. A recovered expression node does not imply an
 error-free parse.
 
-Literal recognition neither enters fixed groups nor uses the recursive type
-budget. Unsupported groups remain intact under error nodes, preserving their
-IDs, child edges, spans, and completion metadata. Brackets in expression input
-are not collection types. The same expression rule supplies value initializers;
-there is no fallback accepting arbitrary input as an expression.
+Grouping uses single-expression scope recovery; tuples and collections share the
+group-local comma-list recovery used by type groups. The group helper enters
+recognized value groups under `MAX_EXPRESSION_NESTING`, independently of the type
+budget. At 64 active expression groups, it retains the next group intact under
+`Error`, highlighting its opener without entering or classifying its interior.
+Following elements recover their budget. Unsupported groups, including record
+values, likewise remain intact when skipped. This preserves group IDs, spans,
+delimiters, and completion metadata; parsed groups replace only interior edges.
+The same expression rule supplies value initializers. There is no fallback
+accepting arbitrary input as an expression. Projections, calls, indexing, and
+record values are not implemented.
 
 ## Value declaration headers
 

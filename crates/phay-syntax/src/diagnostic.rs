@@ -88,9 +88,10 @@ pub struct Diagnostic {
 ///
 /// [`crate::lex`] emits only the character, escape, string, and comment variants.
 /// [`crate::group`] emits the delimiter variants during recovery.
-/// Grammar entry points emit [`Self::ExpectedSyntax`]; those recognizing types
-/// can also emit [`Self::TypeNestingLimitExceeded`]. See the relevant entry point
-/// for supported syntax and recovery behavior.
+/// Grammar entry points emit [`Self::ExpectedSyntax`] and can report type or
+/// expression nesting limits through [`Self::TypeNestingLimitExceeded`] or
+/// [`Self::ExpressionNestingLimitExceeded`]. See the relevant entry point for
+/// supported syntax and recovery behavior.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiagnosticKind {
     /// A character outside any recognized token category.
@@ -141,6 +142,12 @@ pub enum DiagnosticKind {
         /// definition bodies, and function return types combined.
         limit: usize,
     },
+    /// An expression group would exceed the supported recursive-descent depth.
+    ExpressionNestingLimitExceeded {
+        /// Maximum active grouping, tuple-value, and collection-value interiors
+        /// combined, independent of the type nesting budget.
+        limit: usize,
+    },
 }
 
 impl fmt::Display for Diagnostic {
@@ -175,6 +182,9 @@ impl fmt::Display for Diagnostic {
             DiagnosticKind::ExpectedSyntax { expected } => write!(f, "expected {expected}"),
             DiagnosticKind::TypeNestingLimitExceeded { limit } => {
                 write!(f, "type nesting exceeds limit of {limit}")
+            }
+            DiagnosticKind::ExpressionNestingLimitExceeded { limit } => {
+                write!(f, "expression nesting exceeds limit of {limit}")
             }
         }
     }
@@ -254,6 +264,10 @@ mod tests {
             (
                 DiagnosticKind::TypeNestingLimitExceeded { limit: 64 },
                 "type nesting exceeds limit of 64",
+            ),
+            (
+                DiagnosticKind::ExpressionNestingLimitExceeded { limit: 64 },
+                "expression nesting exceeds limit of 64",
             ),
             (
                 DiagnosticKind::ExpectedSyntax {

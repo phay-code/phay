@@ -3,7 +3,7 @@
 //! Recognition only borrows the grouped CST. Events identify raw child ranges;
 //! the sink allocates nodes later, after every cursor has dropped.
 
-use super::{Cursor, Expected, MAX_TYPE_NESTING, ParseError, parse_scope};
+use super::{Cursor, Expected, MAX_EXPRESSION_NESTING, MAX_TYPE_NESTING, ParseError, parse_scope};
 use crate::cst::CstKind;
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::token::{Delimiter, Token};
@@ -22,6 +22,14 @@ pub(super) enum GrammarKind {
     StringLiteralExpression,
     /// One original numeric token used as a value expression, with leading trivia.
     NumericLiteralExpression,
+    /// One identifier token used as a value, without resolving its name.
+    IdentifierExpression,
+    /// Grouping around one expression, retaining its original parenthesis group.
+    ParenthesizedExpression,
+    /// A tuple value around its original parenthesis group, including empty tuples.
+    TupleExpression,
+    /// A collection value around its original bracket group.
+    CollectionExpression,
     /// One `type` declaration, possibly incomplete after recovery.
     TypeDefinition,
     /// An optional parameter prefix followed by a full type, possibly incomplete.
@@ -58,7 +66,7 @@ pub(super) enum GrammarKind {
     Error,
 }
 
-/// Per-parse diagnostics and active recursive type nesting. Monotone cursor
+/// Per-parse diagnostics and separate active type/expression nesting. Monotone cursor
 /// movement keeps primary error positions nondecreasing, including on recovery.
 #[derive(Default)]
 pub(super) struct Recovery {
@@ -67,6 +75,9 @@ pub(super) struct Recovery {
     /// Active argument lists, tuple/collection/record interiors, definition bodies,
     /// and function returns.
     pub(super) depth: usize,
+    /// Active grouping, tuple-value, and collection-value interiors. Independent
+    /// of type nesting, including when an initializer follows an annotation.
+    pub(super) expression_depth: usize,
 }
 
 impl Recovery {
@@ -140,10 +151,13 @@ pub(super) fn can_descend(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool 
     false
 }
 
-/// Wraps a real group in a grammar node and parses its interior. `kind` must be
-/// Tuple for parentheses, Collection for brackets, or Record for braces at the cursor.
+/// Wraps a real group in a grammar node and parses its interior. `kind` determines
+/// both the delimiter and whether the type or expression nesting budget applies.
+/// Parenthesized/tuple expressions and tuple types require parentheses; collections
+/// require brackets and record types require braces.
 /// The wrapper starts at the opener, leaving preceding trivia with its parent.
-/// The callback recognizes a list or one standalone definition with its comma.
+/// The callback recognizes a list, a grouped expression, or one standalone
+/// definition with its optional comma.
 /// Scope events retain group identity and delimiters. Beyond the recursion limit
 /// the whole group stays under Error, with no wrapper or recursive descent.
 pub(super) fn parse_group(
@@ -155,16 +169,39 @@ pub(super) fn parse_group(
     starts: impl Fn(&Cursor<'_>) -> bool,
 ) -> Result<(), ParseError> {
     let delimiter = match kind {
-        GrammarKind::Tuple => Delimiter::Parenthesis,
-        GrammarKind::Collection => Delimiter::Bracket,
+        GrammarKind::Tuple
+        | GrammarKind::TupleExpression
+        | GrammarKind::ParenthesizedExpression => Delimiter::Parenthesis,
+        GrammarKind::Collection | GrammarKind::CollectionExpression => Delimiter::Bracket,
         GrammarKind::Record => Delimiter::Brace,
-        _ => unreachable!("only tuple, collection, and record groups have parsed interiors"),
+        _ => unreachable!("only fixed-group grammar forms have parsed interiors"),
     };
+    let expression = matches!(
+        kind,
+        GrammarKind::ParenthesizedExpression
+            | GrammarKind::TupleExpression
+            | GrammarKind::CollectionExpression
+    );
     debug_assert!(at_group(cursor, delimiter));
     let position = cursor.significant_index().unwrap();
     let start = cursor.position();
     let id = cursor.peek().unwrap();
-    if !can_descend(cursor, recovery) {
+    let can_enter = if expression {
+        if recovery.expression_depth < MAX_EXPRESSION_NESTING {
+            true
+        } else {
+            recovery.diagnostics.push(Diagnostic {
+                kind: DiagnosticKind::ExpressionNestingLimitExceeded {
+                    limit: MAX_EXPRESSION_NESTING,
+                },
+                span: cursor.error(Expected::Item("expression")).span,
+            });
+            false
+        }
+    } else {
+        can_descend(cursor, recovery)
+    };
+    if !can_enter {
         cursor.bump();
         record_error(cursor, events, start);
         return Ok(());
@@ -173,9 +210,17 @@ pub(super) fn parse_group(
     cursor.bump();
     events.push(Event::GroupStart { position });
     let mut inner = Cursor::new(cursor.cst, id).unwrap();
-    recovery.depth += 1;
+    if expression {
+        recovery.expression_depth += 1;
+    } else {
+        recovery.depth += 1;
+    }
     parse_scope(&mut inner, events, recovery, parse, starts);
-    recovery.depth -= 1;
+    if expression {
+        recovery.expression_depth -= 1;
+    } else {
+        recovery.depth -= 1;
+    }
     events.push(Event::GroupEnd);
     events.push(Event::Finish {
         position: cursor.position(),

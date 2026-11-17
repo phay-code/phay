@@ -13,8 +13,8 @@ input. Errors are reported separately so callers can inspect incomplete input.
 - **Parse types:** recognize individual types, type definitions, and annotations.
   Types include references, unions, intersections, tuples, collections, records,
   functions, and types defined by individual string or numeric literals.
-- **Parse values:** recognize string and numeric literal expressions, and `def`
-  and `let` declarations with optional type annotations and literal initializers.
+- **Parse values:** recognize literals, identifiers, grouping, tuples, and
+  collections, and `def`/`let` declarations with optional type annotations.
 - **Inspect source:** read tree structure, source locations, and structured
   diagnostics; reconstruct source from token leaves or format a tree view.
 
@@ -37,12 +37,12 @@ assert_eq!(reconstructed, source); // Includes the comment and line ending.
 ## Limits
 
 - Parsers handle individual constructs, not complete programs. Expressions,
-  including value initializers, currently support only strings, integers,
-  decimals, and rationals. Other expression forms are not implemented.
+  including value initializers, do not yet support projections, calls, indexing,
+  operators, or record values.
 - Name resolution, type checking, and semantic validation are not provided.
   This crate is specific to phay syntax and independent of `phay-typing`.
-- Recursive type nesting is bounded by `MAX_TYPE_NESTING`; see its Rustdoc
-  for the shared limit and recovery behavior.
+- Recursive types and expressions have separate limits, `MAX_TYPE_NESTING`
+  and `MAX_EXPRESSION_NESTING`; see their Rustdoc for recovery behavior.
 - Diagnostics provide source spans and short messages, not source excerpts,
   line/column conversion, or terminal/editor rendering.
 
