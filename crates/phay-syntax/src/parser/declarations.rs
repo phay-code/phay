@@ -137,6 +137,10 @@ mod tests {
                 ": A | B & C",
                 ": ()",
                 ": (A, B,)",
+                ": []",
+                ": [A, [B, C], (A) -> [B],]",
+                ": <T> [T]",
+                ": [type Alias = A | B]",
                 ": { value: A, .. }",
                 ": \"ok\"",
                 ": -1/0",
@@ -343,6 +347,42 @@ mod tests {
     }
 
     #[test]
+    fn collection_annotations_end_at_their_bracket_and_initializers_remain_opaque() {
+        for keyword in ["def", "let"] {
+            for (annotation, errors) in [
+                ("[type Alias = A | B, C]", 0),
+                ("<T> [type Alias = T, [T]]", 0),
+                ("<T [T]", 1),
+            ] {
+                let source = format!("{keyword} x: {annotation} = [value] //tail\n");
+                let cst = checked(&source, keyword);
+                assert_eq!(cst.diagnostics().len(), errors, "{source:?}");
+                if errors != 0 {
+                    assert_eq!(expectations(&cst), [Expected::Token(&Token::GreaterThan)]);
+                }
+                let declaration = declaration(&cst, keyword);
+                let annotation_id = child(&cst, declaration, CstKind::TypeAnnotation).unwrap();
+                assert_eq!(
+                    cst.source().slice(annotation_id),
+                    Some(format!(" {annotation}").as_str())
+                );
+                let ty = child(&cst, annotation_id, CstKind::Type).unwrap();
+                child(&cst, ty, CstKind::Collection).unwrap();
+                let initializer = child(&cst, declaration, CstKind::Expression).unwrap();
+                assert_eq!(cst.source().slice(initializer), Some(" [value] //tail\n"));
+                let brackets = child(
+                    &cst,
+                    initializer,
+                    CstKind::Group(crate::token::Delimiter::Bracket),
+                )
+                .unwrap();
+                assert_eq!(cst.source().slice(brackets), Some("[value]"));
+                assert!(child(&cst, initializer, CstKind::Collection).is_none());
+            }
+        }
+    }
+
+    #[test]
     fn initializers_are_opaque_and_do_not_separate_or_semantically_validate_declarations() {
         for keyword in ["def", "let"] {
             for suffix in [
@@ -472,6 +512,7 @@ mod tests {
             for suffix in [
                 " /*é🦀*/ map: <A, B,> (List<A>, (A) -> B) -> List<B> = f([x]) //tail\n",
                 " x: (type Alias<T> = {value: T, ..}) = \"é\\q\"",
+                " x: <T> [type Alias = T | [T], (T) -> [T],] = [value] //é\n",
                 " <Bad : <T (T) -> T = ([)]",
                 " x: A | = value",
                 " x: Box<A = value",
@@ -494,8 +535,9 @@ mod tests {
             annotation in prop::option::of(prop::sample::select(vec![
                 "A", "Box<A,>", "(A) -> B | C", "<T, T,> (T) -> T", "<> A",
                 "{value: -1/0, ..}", "(type Alias = A)",
+                "[]", "[A, [B, C],]", "<T> [T]", "[type Alias = A | B]",
             ])),
-            expression in prop::sample::select(vec!["value", "f(x, [y])", "| = ->", "def a = x\nlet b = y", "\"é\""]),
+            expression in prop::sample::select(vec!["value", "[value]", "f(x, [y])", "| = ->", "def a = x\nlet b = y", "\"é\""]),
         ) {
             let prefix = annotation.map(|annotation| format!(" /*colon*/ : /*type*/ {annotation}")).unwrap_or_default();
             let source = format!(" /*lead*/ {keyword} {name}{prefix} /*equals*/ = /*body*/ {expression} //tail\n");

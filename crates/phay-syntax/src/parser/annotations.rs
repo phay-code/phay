@@ -138,6 +138,9 @@ mod tests {
             "A | B & C",
             "()",
             "(A, B,)",
+            "[]",
+            "[T]",
+            "[T, (T) -> [U], type Alias = [T, U],]",
             "{ value: T, .. }",
             r#""ok""#,
             "-001.0200",
@@ -158,6 +161,7 @@ mod tests {
             "<Box<T>> T",
             "<42> T",
             "<(A) -> B> T",
+            "<[T]> T",
             "<def> T",
             "<,> A",
             "<T,,> T",
@@ -240,6 +244,8 @@ mod tests {
             ("<T,,U> A", Expected::Item("identifier")),
             ("<T (T) -> T", Expected::Token(&Token::GreaterThan)),
             ("<T [T]", Expected::Token(&Token::GreaterThan)),
+            ("<T, [T]", Expected::Token(&Token::GreaterThan)),
+            ("<T<Bad [T]", Expected::Token(&Token::Comma)),
             ("<T {x: T}", Expected::Token(&Token::GreaterThan)),
             ("<T \"ok\"", Expected::Token(&Token::GreaterThan)),
             ("<T -1/2", Expected::Token(&Token::GreaterThan)),
@@ -269,6 +275,8 @@ mod tests {
         for (source, kind) in [
             ("<T (T) -> T", CstKind::FunctionType),
             ("<T [T]", CstKind::Collection),
+            ("<T, [T]", CstKind::Collection),
+            ("<T<Bad [T]", CstKind::Collection),
             ("<T {x: T}", CstKind::Record),
             ("<T \"ok\"", CstKind::StringLiteralType),
             ("<T -1/2", CstKind::NumericLiteralType),
@@ -283,6 +291,7 @@ mod tests {
     fn immutable_prefix_recognition_preserves_equals_and_type_definition_body_rules() {
         for (source, boundary, errors) in [
             ("<T> (T) -> T = remaining", Token::Equals, 0),
+            ("<T> [type Alias = T, [T]] = remaining", Token::Equals, 0),
             ("<T> (type Alias) = remaining", Token::Equals, 0),
             ("<T> = remaining", Token::Equals, 1),
             ("<T>, A", Token::Comma, 1),
@@ -343,7 +352,7 @@ mod tests {
             .len(),
             4096
         );
-        for (prefix, suffix) in [("Box<", ">"), ("(", ")"), ("(A) -> ", "")] {
+        for (prefix, suffix) in [("Box<", ">"), ("(", ")"), ("[", "]"), ("(A) -> ", "")] {
             for depth in [MAX_TYPE_NESTING, MAX_TYPE_NESTING + 1] {
                 let cst = checked(&format!(
                     "<T,> {}A{}",
@@ -367,6 +376,7 @@ mod tests {
         for source in [
             " /*é🦀*/ <T, U,> (Box<T>, (T) -> U) -> {value: U, ..} //tail",
             "<T> type Alias<U> = (T, U) -> \"ok\" | -1/0",
+            "<T> [type Alias = T | [T], \"é\\q\", (T) -> [T],] //tail",
             "<T: Box<A>> [Bad] (T) -> U",
         ] {
             for end in 0..=source.len() {
@@ -382,7 +392,7 @@ mod tests {
         fn generated_annotation_prefixes_preserve_names_and_full_types(
             parameters in prop::option::of(prop::collection::vec(prop::sample::select(vec!["T", "U", "_X", "forall"]), 0..8)),
             trailing in any::<bool>(),
-            body in prop::sample::select(vec!["A", "module::Box<T>", "A | B & C", "()", "(A, B,)", "{value: T, ..}", "\"ok\"", "-1/0", "(T) -> T | U", "type Alias<U> = Box<T, U>"]),
+            body in prop::sample::select(vec!["A", "module::Box<T>", "A | B & C", "()", "(A, B,)", "[]", "[T]", "[T, (T) -> [U], type Alias = [T, U],]", "{value: T, ..}", "\"ok\"", "-1/0", "(T) -> T | U", "type Alias<U> = Box<T, U>"]),
         ) {
             let prefix = parameters.as_ref().map(|names|
                 format!("< /*params*/ {}{} > ", names.join(" /*sep*/ , "), if trailing && !names.is_empty() { "," } else { "" })
