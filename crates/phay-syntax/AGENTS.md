@@ -1,7 +1,7 @@
 # phay-syntax
 
 The phay language's tokenizer, delimiter grouper, type/annotation/declaration
-parsers, including primary/postfix expressions, unary negation, and binary operators.
+parsers, including blocks, postfix expressions, unary negation, and binary operators.
 Grouping and parsing build lossless concrete syntax trees (CSTs), including
 malformed input. Other expression and type forms and whole programs are not
 implemented.
@@ -32,6 +32,7 @@ Do not expose implementation modules to create documentation namespaces.
 | `src/parser/functions.rs` | Tuple-prefixed function types, full return types, and local recovery. |
 | `src/parser/records.rs` | Record atoms, identifier properties with full type values, open markers, and local recovery. |
 | `src/parser/record_expressions.rs` | Record values with identifier fields, full expressions, and record-aware recovery within each brace group. |
+| `src/parser/blocks.rs` | Brace disambiguation, block statements, and optional terminators. |
 | `src/parser/definitions.rs` | Type-definition headers, optional bodies, and declaration recovery. |
 | `src/parser/declarations.rs` | Shared `def`/`let` headers, optional annotations, expression initializers, and local recovery. |
 | `src/parser/annotations.rs` | Optional parameter prefixes followed by full types, with annotation-local recovery. |
@@ -137,6 +138,10 @@ Do not expose implementation modules to create documentation namespaces.
   Recover at visible `name:` starts and bare colons without allowing a missing
   value or projection name to consume a later field. Keep these boundaries local
   to the current brace scope; nested groups use their own rules.
+- For value braces, choose a record only for an empty interior or an opening
+  `name:`. Otherwise choose a block. Keep `{;}` as the empty block. Block
+  statements and standalone value constructs allow one optional `;`; nested
+  expression slots do not. Keep terminators with the enclosing group or root.
 - Keep postfix chains flat under `PostfixExpression`, with one primary followed
   by `ProjectionSuffix`, `CallSuffix`, and `IndexSuffix` nodes in source order.
   Suffixes apply to the accumulated prefix, not a direct receiver child. Reserve
@@ -157,7 +162,7 @@ Do not expose implementation modules to create documentation namespaces.
   including empty lists and one trailing comma. Do not validate receiver support
   or index arity, or conflate multiple indices with one tuple/collection index.
 - Check `MAX_EXPRESSION_NESTING` before entering grouping,
-  tuple/collection/record-value, call-argument, or index interiors. Restore its
+  tuple, collection, record, block, call-argument, or index interiors. Restore its
   budget for following elements and suffixes; flat chains themselves consume no
   depth, nor do operator chains. Keep the type budget separate; retain rejected
   groups atomically under `Error` without interior lookahead.

@@ -1178,7 +1178,9 @@ mod tests {
                 let id = definition.source().id(index).unwrap();
                 let left = definition.node(id).unwrap();
                 let right = binding.node(id).unwrap();
-                prop_assert_eq!(left.kind(), if right.kind() == CstKind::LetBinding { CstKind::Definition } else { right.kind() });
+                // Only the root declaration changes kind. Declarations nested
+                // in the common initializer must stay identical.
+                prop_assert_eq!(left.kind(), if id == declaration(&binding, "let") { CstKind::Definition } else { right.kind() });
                 prop_assert_eq!(left.children(), right.children());
                 prop_assert_eq!(definition.source().span(id), binding.source().span(id));
             }

@@ -14,7 +14,7 @@ input. Errors are reported separately so callers can inspect incomplete input.
   Types include references, unions, intersections, tuples, collections, records,
   functions, and singleton types for individual strings or numbers.
 - **Parse values:** recognize literals, identifiers, grouping, tuples, collections,
-  records, projection/call/index chains, unary negation, and binary operators.
+  records, blocks, projection/call/index chains, unary negation, and binary operators.
   Parse `def`/`let` declarations with optional type annotations and expression
   initializers.
 - **Inspect source:** read tree structure, source locations, and structured

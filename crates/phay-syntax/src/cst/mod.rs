@@ -112,6 +112,12 @@ pub enum CstKind {
     /// accessors belong to the child group, not this wrapper.
     /// See [`crate::parse_expression`] for field inspection and recovery examples.
     RecordExpression,
+    /// A block whose sole child is its original brace group.
+    /// The group contains `Definition`, `LetBinding`, and `Expression` nodes
+    /// in source order, alongside real semicolons, trivia, and any errors.
+    /// `{;}` is an empty block; `{}` is an empty record.
+    /// The span matches the group; delimiter accessors belong to that group.
+    BlockExpression,
     /// An identifier field name, real `:`, and full `Expression` value in a record.
     /// The name and colon are direct token children; the name is not an
     /// `IdentifierExpression`. The field includes consumed leading trivia, and
@@ -268,7 +274,7 @@ impl CstNode {
     }
 
     /// Returns the real opener for a fixed group, generic argument list, or type
-    /// parameter list. Other node kinds return `None`; for record values and
+    /// parameter list. Other node kinds return `None`; for record values, blocks, and
     /// call/index suffixes, inspect their child group instead.
     pub fn opening_delimiter(&self) -> Option<CstId> {
         match self.kind {
@@ -280,7 +286,7 @@ impl CstNode {
     }
 
     /// Returns a fixed group's, generic argument list's, or type parameter list's
-    /// real closer. Record values and call/index suffixes expose their delimiters
+    /// real closer. Record values, blocks, and call/index suffixes expose their delimiters
     /// on the child group.
     /// Incomplete groups/lists and other node kinds return `None`.
     /// Inspect [`Self::kind`] to distinguish those cases.

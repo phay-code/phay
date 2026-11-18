@@ -24,6 +24,7 @@ use crate::source::{CstId, Span};
 use crate::token::Token;
 
 mod annotations;
+mod blocks;
 mod build;
 mod declarations;
 mod definitions;
@@ -46,7 +47,7 @@ pub const MAX_TYPE_NESTING: usize = 64;
 
 /// Maximum simultaneously active recursive expression groups accepted by the parsers.
 ///
-/// Grouping, tuple, collection, record, call-argument, and index interiors share
+/// Grouping, tuple, collection, record, block, call-argument, and index interiors share
 /// this budget, independently of [`MAX_TYPE_NESTING`]. Literals, identifiers, and
 /// successive postfix operations and operator chains do not themselves consume it.
 /// The parser retains a rejected group under an error node without entering its
@@ -447,11 +448,12 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
     )
 }
 
-/// Parses one complete expression into a lossless CST.
+/// Parses one complete expression into a lossless CST, allowing one trailing `;`.
 ///
 /// Consumes lexical output and groups fixed delimiters before recognizing:
 ///
 /// ```text
+/// Standalone     = Expression [ ";" ]
 /// Expression     = Or
 /// Or             = And { "||" And }
 /// And            = Equality { "&&" Equality }
@@ -463,7 +465,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// Power          = Postfix [ "^" Negation ]
 /// Postfix        = Primary { Projection | Call | Index }
 /// Primary        = StringLiteral | NumericLiteral | Identifier
-///                | Grouping | Tuple | Collection | Record
+///                | Grouping | Tuple | Collection | Record | Block
 /// Projection     = "." Identifier
 /// Call           = "(" [ ExpressionList ] ")"
 /// Index          = "[" [ ExpressionList ] "]"
@@ -472,6 +474,8 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// Collection     = "[" [ ExpressionList ] "]"
 /// Record         = "{" [ RecordField { "," RecordField } [ "," ] ] "}"
 /// RecordField    = Identifier ":" Expression
+/// Block          = "{" ( ";" | Statement { Statement } ) "}"
+/// Statement      = ( Definition | LetBinding | Expression ) [ ";" ]
 /// ExpressionList = Expression { "," Expression } [ "," ]
 /// ```
 ///
@@ -516,10 +520,22 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// allowed. Duplicate fields remain in source order; their validity and meaning
 /// belong to later stages.
 /// Shorthand, quoted/computed names, spreading, and the record-type openness
-/// marker `..` are not supported. Braces form records, not blocks.
+/// marker `..` are not supported.
 /// A [`CstKind::RecordExpression`] retains its original brace group, containing
 /// [`CstKind::RecordField`] nodes with identifier tokens, colons, and value
 /// expressions. Commas belong to the brace group, not to individual fields.
+///
+/// Empty braces select a record. Nonempty braces select a record only if their
+/// first two significant direct children are an identifier and `:`. Other
+/// brace expressions are blocks, including `{;}` for an empty block.
+///
+/// A block holds `def`, `let`, and expression statements. Each statement may end
+/// with one `;`. Otherwise the expression or initializer continues as far as
+/// its grammar permits: `{f (x)}` is one call, but `{f; (x)}` is two statements.
+/// Newlines are trivia. Semicolons do not terminate nested expression slots:
+/// `f(x;)` is invalid, while `f({x;})` is valid. The terminator is a token in the
+/// enclosing brace group or root, not part of the statement node.
+/// The parser does not decide a block's value or evaluate its statements.
 ///
 /// # Postfix operations
 ///
@@ -590,7 +606,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// If the expression cannot start, recovery reports `expected expression`,
 /// retains skipped source under [`CstKind::Error`], and can resume at a later
 /// start outside skipped groups or angle-delimited text. Grouping,
-/// tuple, collection, record, call, and index interiors recover within their own
+/// tuple, collection, record, block, call, and index interiors recover within their own
 /// delimiter scope. Missing projection names produce an identifier expectation,
 /// preserving binary operators, later suffixes, and enclosing list separators
 /// where possible.
@@ -608,7 +624,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// operands nor operator tokens are synthesized.
 ///
 /// Extra significant input after the expression produces an end-of-input error,
-/// not a second expression or declaration. Newlines are trivia, not separators.
+/// not a second root expression or declaration. Newlines are trivia, not separators.
 ///
 /// Record-field recovery may omit a name, colon, or value without synthesizing
 /// tokens. A bare `:` retains a nameless field. A visible `name:` in the same
@@ -639,7 +655,8 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///     let form = cst.node(expression).unwrap().children()[0];
 ///     assert_eq!(cst.node(form).unwrap().kind(), expected);
 /// }
-/// assert!(!parse_expression(lex("{value}")).diagnostics().is_empty());
+/// assert!(parse_expression(lex("{value;}")).diagnostics().is_empty());
+/// assert!(!parse_expression(lex("f(value;)")).diagnostics().is_empty());
 /// ```
 ///
 /// Inspect fields inside the original brace group. Duplicate names remain
@@ -770,7 +787,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// assert_eq!(cst.source().slice(literal), Some(r#""bad\q""#));
 /// ```
 pub fn parse_expression(lexed: crate::Lexed) -> Cst {
-    parse_complete(
+    parse_value_complete(
         lexed,
         expressions::parse_expression,
         expressions::starts_expression,
@@ -790,6 +807,8 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// groups, IDs, spans, and lexical/grouping diagnostics remain available.
 /// [`parse_definition`] uses identical syntax except for `def` and its distinct
 /// CST kind. Neither entry point accepts parentheses around a whole declaration.
+/// Both standalone entry points also accept one trailing `;`, which stays in
+/// the root outside the declaration node.
 ///
 /// # Annotations and initializer boundaries
 ///
@@ -898,7 +917,7 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// assert!(parse_let_binding(lex(r#"let x: Int = "hello""#)).diagnostics().is_empty());
 /// ```
 pub fn parse_let_binding(lexed: crate::Lexed) -> Cst {
-    parse_complete(
+    parse_value_complete(
         lexed,
         |cursor, events, recovery| {
             declarations::parse_declaration(cursor, events, recovery, &Token::Let)
@@ -935,12 +954,35 @@ pub fn parse_let_binding(lexed: crate::Lexed) -> Cst {
 /// assert!(!parse_definition(lex("def answer =")).diagnostics().is_empty());
 /// ```
 pub fn parse_definition(lexed: crate::Lexed) -> Cst {
-    parse_complete(
+    parse_value_complete(
         lexed,
         |cursor, events, recovery| {
             declarations::parse_declaration(cursor, events, recovery, &Token::Def)
         },
         |cursor| cursor.at(&Token::Def),
+    )
+}
+
+/// Recognizes an optional real terminator after the standalone value construct.
+/// Keeping it outside the inner rule leaves it in the root, not the expression
+/// or declaration node, and keeps it out of nested expression slots.
+fn parse_value_complete(
+    lexed: crate::Lexed,
+    parse: impl Fn(
+        &mut Cursor<'_>,
+        &mut Vec<grammar::Event>,
+        &mut grammar::Recovery,
+    ) -> Result<(), ParseError>,
+    starts: impl Fn(&Cursor<'_>) -> bool,
+) -> Cst {
+    parse_complete(
+        lexed,
+        |cursor, events, recovery| {
+            parse(cursor, events, recovery)?;
+            cursor.eat(&Token::Semicolon);
+            Ok(())
+        },
+        starts,
     )
 }
 
@@ -1451,6 +1493,7 @@ mod tests {
                             | CstKind::TupleExpression
                             | CstKind::CollectionExpression
                             | CstKind::RecordExpression
+                            | CstKind::BlockExpression
                             | CstKind::PostfixExpression
                             | CstKind::UnaryExpression
                             | CstKind::BinaryExpression
@@ -1534,6 +1577,7 @@ mod tests {
                             | CstKind::TupleExpression
                             | CstKind::CollectionExpression
                             | CstKind::RecordExpression
+                            | CstKind::BlockExpression
                             | CstKind::Error
                     ));
                     assert!(forms[1..].iter().all(|kind| matches!(
@@ -1553,6 +1597,7 @@ mod tests {
                         | CstKind::TupleExpression
                         | CstKind::CollectionExpression
                         | CstKind::RecordExpression
+                        | CstKind::BlockExpression
                         | CstKind::CallSuffix
                         | CstKind::IndexSuffix
                 ) {
@@ -1568,8 +1613,9 @@ mod tests {
                             CstKind::Collection
                             | CstKind::CollectionExpression
                             | CstKind::IndexSuffix => crate::token::Delimiter::Bracket,
-                            CstKind::Record | CstKind::RecordExpression =>
-                                crate::token::Delimiter::Brace,
+                            CstKind::Record
+                            | CstKind::RecordExpression
+                            | CstKind::BlockExpression => crate::token::Delimiter::Brace,
                             _ => unreachable!(),
                         })
                     );

@@ -16,7 +16,7 @@ Language features must remain useful outside mathematics, geometry, and CAD.
   collections, records, function types, and singleton types for strings and numbers),
   standalone type annotations with optional identifier-only parameters, `def`/`let`
   declarations with expression initializers, primary expression parsing (literals,
-  identifiers, grouping, tuples, collections, and records) with projection/call/index
+  identifiers, grouping, tuples, collections, records, and blocks) with projection/call/index
   chains, unary negation, binary operators, source-location storage, and syntax
   diagnostics. Other expression and type forms and whole programs are not
   implemented.

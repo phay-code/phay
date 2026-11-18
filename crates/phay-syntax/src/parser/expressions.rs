@@ -1,7 +1,7 @@
 //! Operator, primary, and postfix recognition within one cursor scope.
 //!
 //! Literals and identifiers retain original tokens. Grouping, tuples,
-//! collections, records, calls, and indices enter groups under one expression-only
+//! collections, records, blocks, calls, and indices enter groups under one expression-only
 //! depth budget. Postfix suffixes form a flat, left-to-right chain without recursive
 //! descent per suffix or shifting already-emitted events.
 //! Prefix/infix operations use an explicit stack and completed-operand wrap events;
@@ -11,7 +11,7 @@ use super::grammar::{
     Event, GrammarKind, Recovery, at_group, at_parentheses, parse_group, parse_group_items,
     parse_node, record_error, skip_to,
 };
-use super::{Cursor, Expected, ParseError, record_expressions};
+use super::{Cursor, Expected, ParseError, blocks};
 use crate::token::{Delimiter, Token};
 
 /// Parses one expression, including leading trivia. Trailing trivia stays
@@ -41,7 +41,13 @@ pub(super) fn parse_expression_until(
     let at_boundary = |cursor: &Cursor<'_>| {
         matches!(
             cursor.peek_token(),
-            Some(Token::Comma | Token::CloseParen | Token::CloseBracket | Token::CloseBrace)
+            Some(
+                Token::Comma
+                    | Token::Semicolon
+                    | Token::CloseParen
+                    | Token::CloseBracket
+                    | Token::CloseBrace
+            )
         ) || boundary(cursor)
     };
     if at_boundary(cursor) || !starts_expression(cursor) {
@@ -220,7 +226,7 @@ fn parse_primary(
         return parse_parentheses(cursor, events, recovery);
     }
     if at_group(cursor, Delimiter::Brace) {
-        return record_expressions::parse_record(cursor, events, recovery);
+        return blocks::parse_braced_expression(cursor, events, recovery);
     }
     if at_group(cursor, Delimiter::Bracket) {
         return parse_group(
@@ -623,10 +629,19 @@ mod tests {
             .filter(|token| !matches!(token, Token::Trivia(_)))
             .collect();
         let mut position = 0;
-        let accepted = reference_expression(&significant, &mut position, 0)
-            && position == significant.len()
-            && grouped.diagnostics().is_empty();
-        assert_eq!(cst.diagnostics().is_empty(), accepted, "{source:?}");
+        // The flat reference checks expression syntax and unannotated statements,
+        // not the separate type-annotation grammar.
+        if !significant.windows(3).any(|tokens| {
+            matches!(
+                tokens,
+                [Token::Def | Token::Let, Token::Identifier(_), Token::Colon]
+            )
+        }) {
+            let accepted = reference_expression(&significant, &mut position, 0)
+                && matches!(&significant[position..], [] | [Token::Semicolon])
+                && grouped.diagnostics().is_empty();
+            assert_eq!(cst.diagnostics().is_empty(), accepted, "{source:?}");
+        }
         for index in grouped.tokens().len()..grouped.source().span_count() {
             let id = grouped.source().id(index).unwrap();
             let original = grouped.node(id).unwrap();
@@ -673,8 +688,8 @@ mod tests {
     /// Independent recognizer over flat tokens, without CST or recovery.
     /// Precedence affects shape, not acceptance of complete operand sequences.
     /// Parentheses and brackets have the same acceptance rule at this layer;
-    /// braces require `name:` before each value. CST-shape tests separately
-    /// distinguish grouping and tuples.
+    /// braces select a record or statement sequence. CST-shape tests
+    /// separately distinguish grouping and tuples.
     fn reference_expression(tokens: &[&Token], position: &mut usize, depth: usize) -> bool {
         loop {
             while matches!(tokens.get(*position), Some(Token::Minus)) {
@@ -737,6 +752,15 @@ mod tests {
             return false;
         }
         *position += 1;
+        if record
+            && tokens.get(*position) != Some(&close)
+            && !matches!(
+                tokens.get(*position..*position + 2),
+                Some([Token::Identifier(_), Token::Colon])
+            )
+        {
+            return reference_block(tokens, position, depth + 1);
+        }
         if tokens.get(*position) != Some(&close) {
             loop {
                 if record {
@@ -762,6 +786,39 @@ mod tests {
             }
         }
         if tokens.get(*position) != Some(&close) {
+            return false;
+        }
+        *position += 1;
+        true
+    }
+
+    /// Checks the brace contents after the opener, with unannotated declarations.
+    fn reference_block(tokens: &[&Token], position: &mut usize, depth: usize) -> bool {
+        if tokens.get(*position) == Some(&&Token::Semicolon) {
+            *position += 1;
+        } else {
+            loop {
+                if matches!(tokens.get(*position), Some(Token::Def | Token::Let)) {
+                    if !matches!(
+                        tokens.get(*position + 1..*position + 3),
+                        Some([Token::Identifier(_), Token::Equals])
+                    ) {
+                        return false;
+                    }
+                    *position += 3;
+                }
+                if !reference_expression(tokens, position, depth) {
+                    return false;
+                }
+                if tokens.get(*position) == Some(&&Token::Semicolon) {
+                    *position += 1;
+                }
+                if tokens.get(*position) == Some(&&Token::CloseBrace) {
+                    break;
+                }
+            }
+        }
+        if tokens.get(*position) != Some(&&Token::CloseBrace) {
             return false;
         }
         *position += 1;
@@ -2529,7 +2586,7 @@ mod tests {
             "foo.0",
             "(,)",
             "[,]",
-            "{x}",
+            "{x: 1;}",
             "| = ->",
             "@",
             "([)]",
@@ -2790,13 +2847,13 @@ mod tests {
             let a = first.render("/*é*/", true);
             let b = second.render("//gap\r\n", false);
             let (source, expected_error) = match defect {
-                0 => (format!("{{first: {a} /*missing comma*/ second: {b}}}"),
+                0 => (format!("{{anchor: 0, first: {a} /*missing comma*/ second: {b}}}"),
                     Expected::Token(&Token::Comma)),
-                1 => (format!("{{first: {a},, second: {b}}}"),
+                1 => (format!("{{anchor: 0, first: {a},, second: {b}}}"),
                     Expected::Item("record field")),
-                2 => (format!("{{first {a}, second: {b}}}"),
+                2 => (format!("{{anchor: 0, first {a}, second: {b}}}"),
                     Expected::Token(&Token::Colon)),
-                _ => (format!("{{: {a}, second: {b}}}"),
+                _ => (format!("{{anchor: 0, : {a}, second: {b}}}"),
                     Expected::Item("identifier")),
             };
             let cst = checked(&source);
@@ -2807,7 +2864,7 @@ mod tests {
             let record = child(&cst, expression, CstKind::RecordExpression).unwrap();
             let group = cst.node(record).unwrap().children()[0];
             let fields: Vec<_> = node_children(&cst, group).into_iter()
-                .filter(|id| cst.node(*id).unwrap().kind() == CstKind::RecordField).collect();
+                .filter(|id| cst.node(*id).unwrap().kind() == CstKind::RecordField).skip(1).collect();
             prop_assert_eq!(fields.len(), 2);
             for (index, expected) in [first, second].into_iter().enumerate() {
                 let value = child(&cst, fields[index], CstKind::Expression).unwrap();
@@ -2821,7 +2878,9 @@ mod tests {
             }).collect();
             prop_assert_eq!(names, [if defect == 3 { None } else { Some("first") }, Some("second")]);
             if defect == 3 {
-                prop_assert_eq!(cst.token(cst.node(fields[0]).unwrap().children()[0]), Some(&Token::Colon));
+                let leading = cst.node(fields[0]).unwrap().children().iter()
+                    .filter_map(|id| cst.token(*id)).find(|token| !matches!(token, Token::Trivia(_)));
+                prop_assert_eq!(leading, Some(&Token::Colon));
             }
         }
 
@@ -2835,7 +2894,7 @@ mod tests {
             ]),
             trivia in prop::sample::select(vec![" ", "/*é🦀*/", "//gap\r\n"]),
         ) {
-            let source = format!("{{{prefix}{trivia}good: {},}}.good()[]",
+            let source = format!("{{anchor: 0, {prefix}{trivia}good: {},}}.good()[]",
                 expected.render(trivia, true));
             let cst = checked(&source);
             prop_assert!(!cst.diagnostics().is_empty());

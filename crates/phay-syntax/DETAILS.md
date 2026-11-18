@@ -31,7 +31,7 @@ group lexical output and recognize one type, definition, or optionally parameter
 annotation. Types include unions, intersections, tuples, collections, records,
 functions, and literal types for strings and numbers. These parsers add
 grammar nodes and recover locally. `parse_expression` recognizes literals,
-identifiers, grouping, tuples, collections, records, postfix chains, unary negation,
+identifiers, grouping, tuples, collections, records, blocks, postfix chains, unary negation,
 and binary operators. Other
 type and expression forms and whole programs are not implemented.
 `parse_definition` and `parse_let_binding` recognize value declaration headers,
@@ -329,6 +329,17 @@ remain in source order without assigning them meaning. Types and values share
 group/list infrastructure, but their field grammars and nesting budgets stay
 separate. Record-type openness markers do not construct or spread record values.
 
+In value syntax, empty braces and braces starting with `name:` select records.
+All other brace interiors select blocks. This lookahead uses only the first
+significant direct children, so nested groups and later errors cannot change the
+choice. `{;}` denotes an empty block without changing the meaning of `{}`.
+
+Block interiors loop over `def`, `let`, and expression statements. They reuse
+value declaration and expression recognition, then consume an optional `;` per
+statement. This preserves greedy postfix and operator attachment without making
+newlines significant. Semicolons are children of the brace group, or the root
+for standalone value constructs, rather than children of statements.
+
 Field recognition commits on a real name or colon, so recovery can retain
 incomplete and nameless fields without synthetic tokens. Two significant direct
 children, an identifier and `:`, identify a later field rather than a missing
@@ -358,11 +369,11 @@ indices remain distinct from one tuple/collection-valued index, just as call
 arguments remain distinct from tuple arguments. Receiver support and index arity
 are semantic questions, not syntax restrictions.
 
-Grouping, tuples, collections, and records retain their original fixed group as
+Grouping, tuples, collections, records, and blocks retain their original fixed group as
 the sole child of `ParenthesizedExpression`, `TupleExpression`,
-`CollectionExpression`, or `RecordExpression`.
+`CollectionExpression`, `RecordExpression`, or `BlockExpression`.
 The wrapper and group have matching spans, with preceding trivia outside them.
-Expression elements or record fields, punctuation, trivia, and recovery errors
+Expression elements, record fields, block statements, punctuation, trivia, and recovery errors
 stay inside the group. Call and index wrappers follow the same group-preserving
 convention.
 Unconsumed trailing trivia stays with the enclosing scope; recovery through EOF
@@ -383,7 +394,8 @@ the cursor. Empty or trivia-only input therefore produces no placeholder
 node. Shared scope recovery reports `expected expression`, retains skipped text
 under `Error`, and can resume at a later expression start. Additional significant
 input after that expression produces an end-of-input error, not another expression
-or declaration. Newlines remain trivia; no program-level separation occurs.
+or declaration. Only a block parses successive statements; standalone value
+entry points also allow one final semicolon. Newlines remain trivia.
 Recovery before an expression starts tracks angle nesting, so expression starts
 inside skipped angle text cannot become resumption points. Once a real operator
 commits, recovery instead treats angles as comparison punctuation. Thus `a < < b`
@@ -393,6 +405,7 @@ The parser retains the operator token even if no operand can be recovered.
 
 Grouping uses single-expression scope recovery; tuples, collections, records,
 calls, and indices share the group-local comma-list recovery used by type groups.
+Blocks use a statement loop rather than the comma-list helper.
 The helper enters recognized value groups under `MAX_EXPRESSION_NESTING`,
 independently of the type budget. At 64 active expression groups, it retains the
 next group intact under `Error`, highlighting its opener without entering or

@@ -15,10 +15,15 @@ Add the remaining type grammar beyond references, unions, intersections,
 definitions, tuples, collections, records, function types, and string and numeric
 singleton types and standalone annotations with optional type parameters.
 Expression parsing recognizes scalar literals, identifiers, grouping, tuples,
-collections, and records with left-to-right projection, call, and index chains,
+collections, records, and blocks with left-to-right projection, call, and index chains,
 unary negation, and arithmetic/comparison/equality/boolean binary operators,
 including in `def`/`let` initializers. Other expression forms and a program-level
-parser remain.
+parser remain. Harden block recovery so malformed statements preserve later
+declarations and statement terminators.
+Block evaluation, including `def` hoisting, unit for `let` statements and
+blocks containing no value-producing statements, and selection of the final
+expression or `let` result, belongs to later stages. Semicolons do not discard
+statement results.
 Keep recovery local as more grammatical contexts become available; the standalone
 type, type-definition, annotation, expression, and value-declaration entry points
 reject additional significant input rather than parsing another construct.
@@ -62,7 +67,8 @@ types share the budget. Supporting deeper valid types requires revisiting that
 limit or replacing recursive recognition; rejected text is retained and skipped
 iteratively.
 Expression grouping, tuple/collection/record interiors, call arguments, and indices
-share a separate 64-level limit; rejected groups remain intact under error nodes.
+share a separate 64-level limit with block interiors; rejected groups remain
+intact under error nodes.
 Postfix and operator chains do not consume recursive depth.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 

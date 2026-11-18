@@ -66,6 +66,8 @@ pub enum Token {
     Pipe,
     /// `,`.
     Comma,
+    /// `;`.
+    Semicolon,
     /// `(`.
     OpenParen,
     /// `)`.
@@ -155,6 +157,7 @@ pub const OPERATORS: &[(&str, Token)] = &[
     ("&", Token::Ampersand),
     ("|", Token::Pipe),
     (",", Token::Comma),
+    (";", Token::Semicolon),
     ("(", Token::OpenParen),
     (")", Token::CloseParen),
     ("{", Token::OpenBrace),
@@ -420,6 +423,7 @@ mod tests {
                 | Token::Ampersand
                 | Token::Pipe
                 | Token::Comma
+                | Token::Semicolon
                 | Token::OpenParen
                 | Token::CloseParen
                 | Token::OpenBrace
@@ -473,6 +477,7 @@ mod tests {
             ("&", Token::Ampersand),
             ("|", Token::Pipe),
             (",", Token::Comma),
+            (";", Token::Semicolon),
             ("(", Token::OpenParen),
             (")", Token::CloseParen),
             ("{", Token::OpenBrace),

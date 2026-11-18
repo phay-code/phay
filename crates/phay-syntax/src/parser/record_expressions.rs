@@ -12,6 +12,12 @@ use super::grammar::{
 use super::{Cursor, Expected, ParseError};
 use crate::token::Token;
 
+/// Empty braces or an opening `name:` select a record, even if later fields
+/// are malformed. This looks only at the direct children of the brace group.
+pub(super) fn starts_record(interior: &Cursor<'_>) -> bool {
+    interior.peek().is_none() || at_field(interior)
+}
+
 /// Parses one recognized brace group without changing its identity or delimiters.
 /// Record interiors consume expression depth, never type depth.
 pub(super) fn parse_record(
@@ -276,18 +282,17 @@ mod tests {
     #[test]
     fn unsupported_record_forms_and_missing_parts_report_errors_losslessly() {
         for source in [
-            "{,}",
-            "{x}",
             "{x:}",
-            "{x 1}",
+            "{x: 0, y}",
+            "{x: 0, y 1}",
             "{x: 1,, y: 2}",
             "{x: 1 y: 2}",
-            "{: 1}",
-            "{\"x\": 1}",
-            "{[x]: 1}",
-            "{..}",
-            "{..other}",
-            "{def: 1}",
+            "{x: 0, : 1}",
+            "{x: 0, \"y\": 1}",
+            "{x: 0, [y]: 1}",
+            "{x: 0, ..}",
+            "{x: 0, ..other}",
+            "{x: 0, def: 1}",
         ] {
             let cst = checked(source);
             assert!(!cst.diagnostics().is_empty(), "{source:?}");
@@ -319,14 +324,22 @@ mod tests {
     fn field_recovery_preserves_real_values_and_following_fields() {
         for (source, errors, fields) in [
             (
-                "{: 1, good: 2}",
+                "{first: 0, : 1, good: 2}",
                 vec![(Expected::Item("identifier"), ":")],
-                vec![(None, Some("1")), (Some("good"), Some("2"))],
+                vec![
+                    (Some("first"), Some("0")),
+                    (None, Some("1")),
+                    (Some("good"), Some("2")),
+                ],
             ),
             (
-                "{bad 1, good: 2}",
+                "{first: 0, bad 1, good: 2}",
                 vec![(Expected::Token(&Token::Colon), "1")],
-                vec![(Some("bad"), Some("1")), (Some("good"), Some("2"))],
+                vec![
+                    (Some("first"), Some("0")),
+                    (Some("bad"), Some("1")),
+                    (Some("good"), Some("2")),
+                ],
             ),
             (
                 "{bad: , good: 2}",
@@ -339,9 +352,13 @@ mod tests {
                 vec![(Some("bad"), None), (Some("good"), Some("2"))],
             ),
             (
-                "{bad good: 2}",
+                "{first: 0, bad good: 2}",
                 vec![(Expected::Token(&Token::Colon), "good")],
-                vec![(Some("bad"), None), (Some("good"), Some("2"))],
+                vec![
+                    (Some("first"), Some("0")),
+                    (Some("bad"), None),
+                    (Some("good"), Some("2")),
+                ],
             ),
             (
                 "{bad: 1 good: 2}",
@@ -357,9 +374,13 @@ mod tests {
                 vec![(Some("bad"), None), (Some("good"), Some("2"))],
             ),
             (
-                "{bad | & : f()[i], good: 2}",
+                "{first: 0, bad | & : f()[i], good: 2}",
                 vec![(Expected::Token(&Token::Colon), "|")],
-                vec![(Some("bad"), Some("f()[i]")), (Some("good"), Some("2"))],
+                vec![
+                    (Some("first"), Some("0")),
+                    (Some("bad"), Some("f()[i]")),
+                    (Some("good"), Some("2")),
+                ],
             ),
             (
                 "{bad: @ f()[i], good: 2}",
@@ -367,9 +388,9 @@ mod tests {
                 vec![(Some("bad"), Some("f()[i]")), (Some("good"), Some("2"))],
             ),
             (
-                "{, good: 2}",
+                "{first: 0,, good: 2}",
                 vec![(Expected::Item("record field"), ",")],
-                vec![(Some("good"), Some("2"))],
+                vec![(Some("first"), Some("0")), (Some("good"), Some("2"))],
             ),
             (
                 "{bad: 1,, good: 2}",
@@ -831,7 +852,7 @@ mod tests {
             "x = 1",
             "x: 1; y: 2",
         ] {
-            let source = format!("{{{prefix}, good: 2}}");
+            let source = format!("{{first: 0, {prefix}, good: 2}}");
             let cst = checked(&source);
             assert!(!cst.diagnostics().is_empty(), "{source:?}");
             assert_eq!(
@@ -884,7 +905,7 @@ mod tests {
             field_parts(&cst, group),
             [(Some("bad"), Some("\"é\\q\"")), (Some("missing"), None)]
         );
-        let cst = checked("{:}");
+        let cst = checked("{first: 0, :}");
         assert_eq!(
             grammar_errors(&cst),
             [
@@ -893,13 +914,32 @@ mod tests {
             ]
         );
         let group = record_group(&cst);
-        assert_eq!(field_parts(&cst, group), [(None, None)]);
-        assert!(cst.node(group).unwrap().closing_delimiter().is_some());
-        let field = child(&cst, group, CstKind::RecordField);
-        assert_eq!(cst.node(field).unwrap().children().len(), 1);
         assert_eq!(
-            cst.token(cst.node(field).unwrap().children()[0]),
-            Some(&Token::Colon)
+            field_parts(&cst, group),
+            [(Some("first"), Some("0")), (None, None)]
+        );
+        assert!(cst.node(group).unwrap().closing_delimiter().is_some());
+        let field = cst
+            .node(group)
+            .unwrap()
+            .children()
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| {
+                cst.node(*id)
+                    .is_some_and(|node| node.kind() == CstKind::RecordField)
+            })
+            .unwrap();
+        assert_eq!(
+            cst.node(field)
+                .unwrap()
+                .children()
+                .iter()
+                .map(|id| cst.token(*id).unwrap())
+                .filter(|token| !matches!(token, Token::Trivia(_)))
+                .collect::<Vec<_>>(),
+            [&Token::Colon]
         );
     }
 

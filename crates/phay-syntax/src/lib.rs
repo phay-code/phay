@@ -14,7 +14,7 @@
 //!   collections, records, functions, and types defined by individual string or
 //!   numeric literals.
 //! - **Parse values:** [`parse_expression`] recognizes literals, identifiers,
-//!   grouping, tuples, collections, records, projection/call/index chains,
+//!   grouping, tuples, collections, records, blocks, projection/call/index chains,
 //!   unary negation, and binary operators.
 //!   [`parse_definition`] and [`parse_let_binding`] recognize `def` and `let`
 //!   declarations with optional type annotations and expression initializers.
