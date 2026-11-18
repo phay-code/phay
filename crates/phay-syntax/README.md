@@ -50,7 +50,7 @@ assert_eq!(reconstructed, source); // Includes the comment and line ending.
 
 ## Further reading
 
-- API reference: [`lex`](src/lexer.rs), [`group`](src/cst/group.rs),
+- API reference: [`lex`](src/lexer/mod.rs), [`group`](src/cst/group/mod.rs),
   [parsing entry points](src/parser/mod.rs), and [`Cst`](src/cst/mod.rs)
   document supported syntax, recovery, and tree access. Run
   `cargo doc -p phay-syntax --open` from the workspace root for rendered Rustdoc.

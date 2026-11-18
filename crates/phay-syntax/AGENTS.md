@@ -19,25 +19,25 @@ Do not expose implementation modules to create documentation namespaces.
 
 | Module | Responsibility |
 | --- | --- |
-| `src/token.rs` | Token and delimiter definitions; static vocabulary and delimiter-pair tables. |
-| `src/source.rs` | Immutable source text, UTF-8 byte spans, and append-only CST ID allocation. |
+| `src/token/mod.rs` | Token and delimiter definitions; static vocabulary and delimiter-pair tables. |
+| `src/source/mod.rs` | Immutable source text, UTF-8 byte spans, and append-only CST ID allocation. |
 | `src/cst/mod.rs` | Arena-backed node storage, grammar-node allocation, and read-only access. |
-| `src/cst/group.rs` | Iterative, bottom-up grouping and delimiter recovery. |
-| `src/cst/leaves.rs` | Lazy, source-ordered token-ID traversal for whole trees, subtrees, or single tokens. |
-| `src/cst/tree.rs` | Borrowed, streaming tree rendering with escaped token text and missing-closer annotations. |
-| `src/diagnostic.rs` | Lexical/grouping/grammar diagnostic data, short messages, and stable merging. |
-| `src/lexer.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
-| `src/parser/mod.rs` | Public single-construct entry points, private cursor/list helpers, and shared end-to-end verification. |
-| `src/parser/types.rs` | Union/intersection/reference/tuple/collection/literal rules, permissive definition operands, and local recovery. |
-| `src/parser/functions.rs` | Tuple-prefixed function types, full return types, and local recovery. |
-| `src/parser/records.rs` | Record atoms, identifier properties with full type values, open markers, and local recovery. |
-| `src/parser/record_expressions.rs` | Record values with identifier fields, full expressions, and record-aware recovery within each brace group. |
-| `src/parser/blocks.rs` | Brace disambiguation, block statements, and optional terminators. |
-| `src/parser/definitions.rs` | Type-definition headers, optional bodies, and declaration recovery. |
-| `src/parser/declarations.rs` | Shared `def`/`let` headers, optional annotations, expression initializers, and local recovery. |
-| `src/parser/annotations.rs` | Optional parameter prefixes followed by full types, with annotation-local recovery. |
-| `src/parser/parameters.rs` | Shared possibly empty identifier-only parameter lists and caller-selected recovery boundaries. |
-| `src/parser/expressions.rs` | Primary/postfix expressions, iterative operator recognition, and local recovery under the expression nesting budget. |
+| `src/cst/group/mod.rs` | Iterative, bottom-up grouping and delimiter recovery. |
+| `src/cst/leaves/mod.rs` | Lazy, source-ordered token-ID traversal for whole trees, subtrees, or single tokens. |
+| `src/cst/tree/mod.rs` | Borrowed, streaming tree rendering with escaped token text and missing-closer annotations. |
+| `src/diagnostic/mod.rs` | Lexical/grouping/grammar diagnostic data, short messages, and stable merging. |
+| `src/lexer/mod.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
+| `src/parser/mod.rs` | Public single-construct entry points and private cursor/list helpers. |
+| `src/parser/types/mod.rs` | Union/intersection/reference/tuple/collection/literal rules, permissive definition operands, and local recovery. |
+| `src/parser/functions/mod.rs` | Tuple-prefixed function types, full return types, and local recovery. |
+| `src/parser/records/mod.rs` | Record atoms, identifier properties with full type values, open markers, and local recovery. |
+| `src/parser/record_expressions/mod.rs` | Record values with identifier fields, full expressions, and record-aware recovery within each brace group. |
+| `src/parser/blocks/mod.rs` | Brace disambiguation, block statements, and optional terminators. |
+| `src/parser/definitions/mod.rs` | Type-definition headers, optional bodies, and declaration recovery. |
+| `src/parser/declarations/mod.rs` | Shared `def`/`let` headers, optional annotations, expression initializers, and local recovery. |
+| `src/parser/annotations/mod.rs` | Optional parameter prefixes followed by full types, with annotation-local recovery. |
+| `src/parser/parameters/mod.rs` | Shared possibly empty identifier-only parameter lists and caller-selected recovery boundaries. |
+| `src/parser/expressions/mod.rs` | Primary/postfix expressions, iterative operator recognition, and local recovery under the expression nesting budget. |
 | `src/parser/grammar.rs` | Shared grammar events, recovery state, and iterative synchronization helpers. |
 | `src/parser/build.rs` | Iterative grammar-node construction from balanced boundaries and completed-operand wrap events. |
 
@@ -52,7 +52,7 @@ Do not expose implementation modules to create documentation namespaces.
   Types combine `["-"] (Decimal | Integer ["/" Integer])` under one numeric
   singleton node; values use operator nodes. Do not convert numbers or validate
   rational denominators.
-- Add fixed token variants and spelling entries in `src/token.rs`. Keep
+- Add fixed token variants and spelling entries in `src/token/mod.rs`. Keep
   operators longest-first and keywords alphabetical; preserve table invariant
   tests and update the exhaustive test category match for new variants.
 - Preserve exact source text, including trivia and malformed input. Every scan
@@ -264,8 +264,23 @@ Do not expose implementation modules to create documentation namespaces.
   points inside numeric tokens.
 - Update the renderer's exhaustive token-label match when changing vocabulary;
   take spellings from source slices, not a second spelling table.
-- Follow the workspace rules for inline unit tests and module directories.
 - Keep implemented capabilities distinct from planned work in documentation.
+
+## Test layout
+
+Put unit tests, including macro-generated tests, and their helpers, fixtures,
+and generators in the `tests.rs` child module beside the implementation's
+`mod.rs`. Gate the child with `#[cfg(test)] mod tests;` in `mod.rs`. Tests can
+access private items through `super`; do not widen visibility for testing.
+Shared parser test helpers live in `src/parser/tests.rs`. Reserve the crate's
+top-level `tests/` directory for public-API integration tests and their support.
+Keep runnable Rustdoc examples beside the APIs they document.
+
+Proptest stores and replays regression seeds in `proptest-regressions/`,
+mirroring test source paths below `src/` with a `.txt` extension. For example,
+`src/parser/expressions/tests.rs` uses
+`proptest-regressions/parser/expressions/tests.txt`. Move the corresponding
+seed file when moving a property test module so replay continues to find it.
 
 ## Documentation ownership
 
@@ -279,10 +294,10 @@ Use these authoritative homes when consolidating or extending documentation:
 
 | Topic | Public Rustdoc owner |
 | --- | --- |
-| Lexical rules, literal spellings, trivia, and lexical recovery | `lex` in `src/lexer.rs`. |
-| Tokenization-result ownership, access, and transfer | `Lexed` and its methods in `src/lexer.rs`. |
-| Token representations and fixed vocabulary | `Token`, `NumericLiteral`, `Delimiter`, and vocabulary constants in `src/token.rs`. |
-| Delimiter grouping and its recovery | `group` in `src/cst/group.rs`. |
+| Lexical rules, literal spellings, trivia, and lexical recovery | `lex` in `src/lexer/mod.rs`. |
+| Tokenization-result ownership, access, and transfer | `Lexed` and its methods in `src/lexer/mod.rs`. |
+| Token representations and fixed vocabulary | `Token`, `NumericLiteral`, `Delimiter`, and vocabulary constants in `src/token/mod.rs`. |
+| Delimiter grouping and its recovery | `group` in `src/cst/group/mod.rs`. |
 | Supported type forms, precedence, and grouping | `parse_type` in `src/parser/mod.rs`. |
 | Type-definition syntax, shared identifier-only parameter lists, body association, and singleton wrappers | `parse_type_definition` in `src/parser/mod.rs`. |
 | Optional parameter prefixes and annotation boundaries | `parse_type_annotation` in `src/parser/mod.rs`; link to shared type and parameter-list rules. |
@@ -294,8 +309,8 @@ Use these authoritative homes when consolidating or extending documentation:
 | Losslessness, tree structure, child shapes, and delimiter access | `Cst`, `CstNode`, `CstKind`, and their items in `src/cst/mod.rs`. |
 | Leaf traversal and source reconstruction | `Cst::leaves` in `src/cst/mod.rs`; `Leaves` documents iterator-specific guarantees. |
 | Tree inspection and output layout | `Cst::tree` in `src/cst/mod.rs`; `RenderedTree` links to it. |
-| Source-local identities, UTF-8 spans, and source access | `Source`, `CstId`, `Span`, and their methods in `src/source.rs`. |
-| Error categories, locations, and message/presentation boundaries | `Diagnostic`, `DiagnosticKind`, and `ExpectedSyntax` in `src/diagnostic.rs`. |
+| Source-local identities, UTF-8 spans, and source access | `Source`, `CstId`, `Span`, and their methods in `src/source/mod.rs`. |
+| Error categories, locations, and message/presentation boundaries | `Diagnostic`, `DiagnosticKind`, and `ExpectedSyntax` in `src/diagnostic/mod.rs`. |
 | Diagnostic availability and ordering in results | `Lexed::diagnostics` and `Cst::diagnostics` for their respective stages. |
 
 Link to shared explanations rather than repeating complete rules or examples.

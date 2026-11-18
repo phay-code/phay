@@ -195,7 +195,7 @@ storage fields in `cst/mod.rs`.
 
 ## Group construction
 
-`cst/group.rs` makes one iterative pass with a stack of open groups. Each stack
+`cst/group/mod.rs` makes one iterative pass with a stack of open groups. Each stack
 entry, or frame, accumulates child IDs until its closer arrives. Completing a
 group allocates its node and attaches the new ID to its parent. Children are
 therefore allocated before parents, with the root last, even for empty input.
@@ -231,7 +231,7 @@ without depending on grammar or formatting conventions.
 ## Leaf traversal
 
 `Cst::leaves(id)` creates a lazy, source-ordered iterator, `Leaves`, implemented
-in `cst/leaves.rs`. It borrows the tree and keeps one iterator over child IDs
+in `cst/leaves/mod.rs`. It borrows the tree and keeps one iterator over child IDs
 per active nesting level. These iterators remember where to resume after a
 nested group instead of copying all unvisited sibling IDs onto a stack.
 
@@ -254,7 +254,7 @@ spellings and escape control characters. Incomplete groups carry a missing-close
 annotation, not a synthetic token. This also applies to incomplete generic
 argument and type parameter lists in a grammar-parsed CST.
 
-The renderer in `cst/tree.rs` streams directly to the formatter with a stack of
+The renderer in `cst/tree/mod.rs` streams directly to the formatter with a stack of
 borrowed child iterators. It neither clones tokens nor allocates syntax IDs or an
 intermediate output string. Traversal state follows nesting depth; formatting
 work follows output size, including indentation. Deeply nested input can therefore
@@ -289,7 +289,7 @@ policies around these strict helpers.
 ## Expressions
 
 `parse_expression(lexed)` uses the same grouping and event-construction pipeline
-as type parsing. Its rule in `parser/expressions.rs` combines primary/postfix
+as type parsing. Its rule in `parser/expressions/mod.rs` combines primary/postfix
 operands with unary negation and binary operators. The public
 [`parse_expression` Rustdoc](src/parser/mod.rs) documents the supported grammar,
 caller-visible tree shapes, and recovery behavior.
@@ -321,16 +321,17 @@ CSTs are deep. They do not consume the expression group budget.
 
 ### Brace expressions
 
-`parser/blocks.rs` chooses the grammar before entering a value brace group.
+`parser/blocks/mod.rs` chooses the grammar before entering a value brace group.
 An empty interior or an opening `name:` selects a record; other interiors
 select a block. The parser ignores trivia and examines only direct children,
 so it neither enters nested groups to classify the outer braces nor
 backtracks after an error. The lone `;` in `{;}` marks an empty block without
 changing the meaning of `{}`.
 
-Record values use `record_expressions.rs`, separately from record types in
-`records.rs`. A `RecordExpression` retains its original brace group; that group
-contains source-ordered `RecordField` nodes, punctuation, trivia, and any errors.
+Record values use `parser/record_expressions/mod.rs`, separately from record
+types in `parser/records/mod.rs`. A `RecordExpression` retains its original
+brace group, containing source-ordered `RecordField` nodes, punctuation,
+trivia, and any errors.
 Complete fields retain an identifier name token, a real colon, and a full
 `Expression` value; commas belong to the brace group. Keeping names as tokens
 distinguishes field labels from evaluated identifier expressions. Duplicate names
@@ -438,7 +439,7 @@ Definition = "def" Identifier [ ":" TypeAnnotation ] "=" Expression
 LetBinding = "let" Identifier [ ":" TypeAnnotation ] "=" Expression
 ```
 
-Both use `parser/declarations.rs`; only the leading keyword and resulting CST
+Both use `parser/declarations/mod.rs`; only the leading keyword and resulting CST
 kind differ. A declaration retains its keyword, identifier name, optional
 `TypeAnnotation`, real colon and equals tokens, and an `Expression`, with trivia
 in source order. The annotation excludes the colon. The initializer includes
@@ -619,11 +620,12 @@ declarations from ordinary nested types without imposing semantic restrictions
 on polymorphism. Parameter constraints are not supported; duplicate-name checks
 and parameter binding belong to later stages.
 
-Type rules have separate recursive-descent functions in `parser/types.rs`;
-record and function rules live in `parser/records.rs` and `parser/functions.rs`.
-Definition and annotation rules live in `parser/definitions.rs` and
-`parser/annotations.rs`; both use identifier-only lists in `parser/parameters.rs`. The
-type-reference, union, and intersection parsers loop over siblings rather than
+Type rules have separate recursive-descent functions in `parser/types/mod.rs`;
+record and function rules live in `parser/records/mod.rs` and
+`parser/functions/mod.rs`. Definition and annotation rules live in
+`parser/definitions/mod.rs` and `parser/annotations/mod.rs`; both use
+identifier-only lists in `parser/parameters/mod.rs`. The type-reference,
+union, and intersection parsers loop over siblings rather than
 building binary trees. Generic arguments, tuple/collection elements, record
 property values, definition bodies, and function returns call back into the type
 parser. Lists own their angle delimiters, while tuple, collection, and record
