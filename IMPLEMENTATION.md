@@ -18,8 +18,7 @@ Expression parsing recognizes scalar literals, identifiers, grouping, tuples,
 collections, records, and blocks with left-to-right projection, call, and index chains,
 unary negation, and arithmetic/comparison/equality/boolean binary operators,
 including in `def`/`let` initializers. Other expression forms and a program-level
-parser remain. Harden block recovery so malformed statements preserve later
-declarations and statement terminators.
+parser remain.
 Block evaluation, including `def` hoisting, unit for `let` statements and
 blocks containing no value-producing statements, and selection of the final
 expression or `let` result, belongs to later stages. Semicolons do not discard

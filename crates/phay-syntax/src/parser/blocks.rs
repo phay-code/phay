@@ -1,7 +1,7 @@
 //! Brace disambiguation and sequences of value statements.
 
-use super::expressions::{parse_expression, starts_expression};
-use super::grammar::{Event, GrammarKind, Recovery, parse_group, record_error};
+use super::expressions::{parse_expression_until, starts_expression};
+use super::grammar::{Event, GrammarKind, Recovery, parse_group, record_error, skip_to};
 use super::{
     Cursor, Expected, MAX_EXPRESSION_NESTING, ParseError, declarations, record_expressions,
 };
@@ -35,6 +35,15 @@ fn starts_statement(cursor: &Cursor<'_>) -> bool {
     starts_expression(cursor) || matches!(cursor.peek_token(), Some(Token::Def | Token::Let))
 }
 
+/// Ends a statement at this block's depth, even during skipped angle text.
+pub(super) fn statement_marker(token: &Token) -> bool {
+    matches!(token, Token::Semicolon | Token::Def | Token::Let)
+}
+
+fn at_statement_marker(cursor: &Cursor<'_>) -> bool {
+    cursor.peek_token().is_some_and(statement_marker)
+}
+
 /// Runs in one brace scope. Normal expression parsing decides how far a
 /// statement extends; punctuation or a token that cannot continue it ends it.
 /// A single semicolon may follow a statement, or stand alone as the empty
@@ -44,30 +53,41 @@ fn parse_statements(
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
-    if cursor.at(&Token::Semicolon) {
-        let start = cursor.position();
-        let error = cursor.error(Expected::Item("statement"));
+    // A lone semicolon denotes an empty block. All other leading or repeated
+    // semicolons are diagnosed by the statement loop.
+    if cursor.at(&Token::Semicolon)
+        && cursor
+            .remaining()
+            .iter()
+            .filter(|id| !matches!(cursor.cst.token(**id), Some(Token::Trivia(_))))
+            .take(2)
+            .count()
+            == 1
+    {
         cursor.bump();
-        if cursor.peek().is_none() {
-            return Ok(());
-        }
-        recovery.report_once(error);
-        record_error(cursor, events, start);
+        return Ok(());
     }
     while cursor.peek().is_some() {
         match cursor.peek_token() {
             Some(Token::Def) => {
-                declarations::parse_declaration(cursor, events, recovery, &Token::Def)?;
+                declarations::parse_block_declaration(cursor, events, recovery, &Token::Def)?;
             }
             Some(Token::Let) => {
-                declarations::parse_declaration(cursor, events, recovery, &Token::Let)?;
+                declarations::parse_block_declaration(cursor, events, recovery, &Token::Let)?;
             }
-            _ if starts_expression(cursor) => parse_expression(cursor, events, recovery)?,
+            _ if starts_expression(cursor) => {
+                parse_expression_until(cursor, events, recovery, at_statement_marker)?;
+            }
             _ => {
                 recovery.report_once(cursor.error(Expected::Item("statement")));
-                let start = cursor.position();
-                cursor.bump();
-                record_error(cursor, events, start);
+                if cursor.at(&Token::Semicolon) {
+                    let start = cursor.position();
+                    cursor.bump();
+                    record_error(cursor, events, start);
+                } else {
+                    skip_to(cursor, events, starts_statement, at_statement_marker);
+                    cursor.eat(&Token::Semicolon);
+                }
                 continue;
             }
         }
@@ -79,6 +99,7 @@ fn parse_statements(
 #[cfg(test)]
 mod tests {
     use crate::cst::{Cst, CstKind};
+    use crate::diagnostic::{DiagnosticKind, ExpectedSyntax};
     use crate::parser::tests::assert_parse_with;
     use crate::source::CstId;
     use crate::token::{Delimiter, Token};
@@ -249,5 +270,256 @@ mod tests {
             let cst = assert_parse_with(&source, parse_expression);
             assert_eq!(cst.diagnostics().len(), usize::from(depth > limit));
         }
+    }
+
+    #[test]
+    fn incomplete_expressions_preserve_direct_statement_markers() {
+        for (source, error, focus, expected) in [
+            (
+                "{ f. let x = 1; x }",
+                ExpectedSyntax::Item("identifier"),
+                "let",
+                vec![
+                    (CstKind::Expression, "f."),
+                    (CstKind::LetBinding, "let x = 1"),
+                    (CstKind::Expression, "x"),
+                ],
+            ),
+            (
+                "{ x + * def f = 1 }",
+                ExpectedSyntax::Item("expression"),
+                "*",
+                vec![
+                    (CstKind::Expression, "x + *"),
+                    (CstKind::Definition, "def f = 1"),
+                ],
+            ),
+            (
+                "{ x + /*é*/ ; -y }",
+                ExpectedSyntax::Item("expression"),
+                ";",
+                vec![(CstKind::Expression, "x +"), (CstKind::Expression, "-y")],
+            ),
+        ] {
+            let cst = assert_parse_with(source, parse_expression);
+            assert_eq!(statements(&cst), expected, "{source:?}");
+            let [diagnostic] = cst.diagnostics() else {
+                panic!("{source:?}: {:?}", cst.diagnostics())
+            };
+            assert_eq!(
+                diagnostic.kind,
+                DiagnosticKind::ExpectedSyntax { expected: error }
+            );
+            assert_eq!(&source[diagnostic.span.range()], focus);
+        }
+    }
+
+    #[test]
+    fn malformed_declarations_leave_terminators_and_later_statements() {
+        for (first, next, expected_error) in [
+            ("let", "let y = 2", ExpectedSyntax::Item("identifier")),
+            (
+                "def = <bad",
+                "let y = 2",
+                ExpectedSyntax::Item("identifier"),
+            ),
+            ("let x =", "; y", ExpectedSyntax::Item("expression")),
+            (
+                "let x = f.",
+                "def y = 2",
+                ExpectedSyntax::Item("identifier"),
+            ),
+            ("let x = <bad", "; y", ExpectedSyntax::Item("expression")),
+            (
+                "let x: Box<A",
+                "def y = 2",
+                ExpectedSyntax::Token(&Token::GreaterThan),
+            ),
+            (
+                "let x: <T",
+                "let y = 2",
+                ExpectedSyntax::Token(&Token::GreaterThan),
+            ),
+            ("def x: A | <Bad", "; y", ExpectedSyntax::Item("type")),
+            ("let x: [A] |", "; y", ExpectedSyntax::Item("type")),
+        ] {
+            let source = format!("{{ {first} /* gap */ {next} }}");
+            let cst = assert_parse_with(&source, parse_expression);
+            let expected = match next {
+                "; y" => (CstKind::Expression, "y"),
+                "let y = 2" => (CstKind::LetBinding, next),
+                "def y = 2" => (CstKind::Definition, next),
+                _ => unreachable!(),
+            };
+            let items = statements(&cst);
+            assert_eq!(items.len(), 2, "{source:?}");
+            let (kind, prefix) = items[0];
+            assert_eq!(
+                kind,
+                if first.starts_with("def") {
+                    CstKind::Definition
+                } else {
+                    CstKind::LetBinding
+                }
+            );
+            assert_eq!(
+                prefix.strip_suffix(" /* gap */").unwrap_or(prefix),
+                first,
+                "{source:?}"
+            );
+            let (kind, text) = items[1];
+            assert_eq!(
+                (kind, text.strip_prefix("/* gap */ ").unwrap_or(text)),
+                expected,
+                "{source:?}",
+            );
+            assert_eq!(
+                cst.diagnostics()[0].kind,
+                DiagnosticKind::ExpectedSyntax {
+                    expected: expected_error
+                },
+                "{source:?}",
+            );
+            if next.starts_with(';') {
+                let group = cst.node(form(&cst)).unwrap().children()[0];
+                assert!(
+                    cst.node(group)
+                        .unwrap()
+                        .children()
+                        .iter()
+                        .any(|id| { cst.token(*id) == Some(&Token::Semicolon) }),
+                    "{source:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn block_recovery_skips_angle_text_but_stops_at_visible_statement_markers() {
+        for (source, expected) in [
+            (
+                "{ <hidden, [nested]> next }",
+                vec![
+                    (CstKind::Error, "<hidden, [nested]>"),
+                    (CstKind::Expression, "next"),
+                ],
+            ),
+            (
+                "{ <hidden; next }",
+                vec![(CstKind::Error, "<hidden"), (CstKind::Expression, "next")],
+            ),
+            (
+                "{ <hidden def x = 2 }",
+                vec![
+                    (CstKind::Error, "<hidden"),
+                    (CstKind::Definition, "def x = 2"),
+                ],
+            ),
+        ] {
+            let cst = assert_parse_with(source, parse_expression);
+            assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
+            assert_eq!(statements(&cst), expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn inner_statement_markers_and_errors_stay_in_their_groups() {
+        let source = "{ let x: Box<A> = f({let y = ; def z = 1; z}) ; def after = 2; x }";
+        let cst = assert_parse_with(source, parse_expression);
+        assert_eq!(
+            statements(&cst),
+            [
+                (
+                    CstKind::LetBinding,
+                    "let x: Box<A> = f({let y = ; def z = 1; z})"
+                ),
+                (CstKind::Definition, "def after = 2"),
+                (CstKind::Expression, "x"),
+            ],
+        );
+        assert_eq!(cst.diagnostics().len(), 1);
+        let position = source.find("; def z").unwrap();
+        assert_eq!(cst.diagnostics()[0].span.range(), position..position);
+    }
+
+    #[test]
+    fn standalone_declarations_keep_block_initializers_and_outer_terminators() {
+        for (start, parse) in [
+            ("def", parse_definition as fn(crate::Lexed) -> Cst),
+            ("let", parse_let_binding),
+        ] {
+            let initializer = "{ def f: Box<N> = {x: 1}; let x = f.x; x + 1 }";
+            let source = format!("{start} answer: N = {initializer};");
+            let cst = assert_parse_with(&source, parse);
+            assert!(cst.diagnostics().is_empty(), "{source:?}");
+            let root = cst.node(cst.root()).unwrap();
+            assert_eq!(
+                cst.token(*root.children().last().unwrap()),
+                Some(&Token::Semicolon)
+            );
+            let declaration = cst.node(root.children()[0]).unwrap();
+            let expr = declaration
+                .children()
+                .iter()
+                .find_map(|id| {
+                    cst.node(*id)
+                        .filter(|node| node.kind() == CstKind::Expression)
+                })
+                .unwrap();
+            let block = expr
+                .children()
+                .iter()
+                .find(|id| {
+                    cst.node(**id)
+                        .is_some_and(|node| node.kind() == CstKind::BlockExpression)
+                })
+                .unwrap();
+            assert_eq!(cst.source().slice(*block), Some(initializer));
+
+            let source = format!("{start} answer = /* gap */;");
+            let cst = assert_parse_with(&source, parse);
+            let root = cst.node(cst.root()).unwrap();
+            assert_eq!(cst.diagnostics().len(), 1);
+            assert_eq!(
+                cst.token(*root.children().last().unwrap()),
+                Some(&Token::Semicolon)
+            );
+            assert_eq!(
+                cst.source().slice(root.children()[0]),
+                Some(format!("{start} answer =").as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn rejected_blocks_preserve_groups_and_leave_depth_for_a_sibling_statement() {
+        let limit = crate::MAX_EXPRESSION_NESTING;
+        let rejected = "{let bad = ; def broken;}";
+        let source = format!(
+            "{{ {}{rejected}{}; {{let good = 1; good}} }}",
+            "(".repeat(limit - 1),
+            ")".repeat(limit - 1),
+        );
+        let before = group(lex(&source));
+        let cst = assert_parse_with(&source, parse_expression);
+        let [diagnostic] = cst.diagnostics() else {
+            panic!("{:?}", cst.diagnostics())
+        };
+        assert_eq!(
+            diagnostic.kind,
+            DiagnosticKind::ExpressionNestingLimitExceeded { limit }
+        );
+        let id = (before.tokens().len()..before.source().span_count())
+            .filter_map(|index| before.source().id(index))
+            .find(|id| before.source().slice(*id) == Some(rejected))
+            .unwrap();
+        assert_eq!(
+            cst.node(id).unwrap().children(),
+            before.node(id).unwrap().children()
+        );
+        assert_eq!(
+            statements(&cst)[1],
+            (CstKind::Expression, "{let good = 1; good}")
+        );
     }
 }

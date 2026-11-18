@@ -142,6 +142,9 @@ Do not expose implementation modules to create documentation namespaces.
   `name:`. Otherwise choose a block. Keep `{;}` as the empty block. Block
   statements and standalone value constructs allow one optional `;`; nested
   expression slots do not. Keep terminators with the enclosing group or root.
+  Stop block recovery at direct `;`, `def`, and `let` tokens, including inside
+  skipped angle text. Keep declaration annotations and initializers within those
+  bounds, without treating markers inside fixed groups as outer boundaries.
 - Keep postfix chains flat under `PostfixExpression`, with one primary followed
   by `ProjectionSuffix`, `CallSuffix`, and `IndexSuffix` nodes in source order.
   Suffixes apply to the accumulated prefix, not a direct receiver child. Reserve

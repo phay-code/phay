@@ -632,6 +632,12 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// operand, or projection name. For example, `{bad: a + good: 2}` retains both
 /// fields. Nested groups use their own recovery rules.
 ///
+/// In a block, a direct `;`, `def`, or `let` stops recovery in the current
+/// statement, including recovery in annotations and initializers. For example,
+/// `{ let x: Box<A; let y = 2; y }` retains both bindings and the final
+/// expression despite the missing `>` and initializer. Markers inside a nested
+/// group do not end the outer statement.
+///
 /// [`Cst::diagnostics`] also retains lexical and grouping errors. Malformed
 /// strings keep their literal-expression shape and lexical diagnostics without
 /// repeating spelling checks or synthesizing missing quotes.
@@ -888,6 +894,8 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// supported initializer can still be recognized. Unsupported input is skipped
 /// under [`CstKind::Error`], resuming at a later expression start if possible;
 /// an empty or trivia-only remainder produces no expression node.
+/// Recovery leaves a direct `;` for the enclosing root or block. Inside a block
+/// it also leaves the next direct `def` or `let` for the statement loop.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_let_binding, token::Token};
@@ -1110,6 +1118,34 @@ impl<'a> Cursor<'a> {
             position: 0,
             boundary,
         })
+    }
+
+    /// Runs a rule with a temporary end before the next matching direct token.
+    /// Nested groups remain atomic. Keeping the same start of `children` lets
+    /// events use the original raw offsets, so only the consumed position needs
+    /// to transfer back. The rule sees a zero-width end before the marker.
+    fn parse_before<T>(
+        &mut self,
+        stop: impl Fn(&Token) -> bool,
+        parse: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let Some(offset) = self
+            .remaining()
+            .iter()
+            .position(|id| self.cst.token(*id).is_some_and(&stop))
+        else {
+            return parse(self);
+        };
+        let end = self.position + offset;
+        let mut prefix = Self {
+            cst: self.cst,
+            children: &self.children[..end],
+            position: self.position,
+            boundary: self.cst.source().span(self.children[end]).unwrap().start,
+        };
+        let result = parse(&mut prefix);
+        self.position = prefix.position;
+        result
     }
 
     /// Returns the next non-trivia child's raw index, without descending into

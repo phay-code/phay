@@ -339,6 +339,12 @@ value declaration and expression recognition, then consume an optional `;` per
 statement. This preserves greedy postfix and operator attachment without making
 newlines significant. Semicolons are children of the brace group, or the root
 for standalone value constructs, rather than children of statements.
+During block recovery, direct `;`, `def`, and `let` end the current statement
+even if angle text is unbalanced. For declarations, a temporary cursor end
+before the next marker keeps annotation and initializer recovery from
+consuming it. The cursor retains original event offsets and treats nested
+groups as single items. This does not change type-local recovery before the
+marker, which can still consume a malformed annotation's `=`.
 
 Field recognition commits on a real name or colon, so recovery can retain
 incomplete and nameless fields without synthetic tokens. Two significant direct
