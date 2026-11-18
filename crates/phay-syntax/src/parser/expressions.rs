@@ -890,6 +890,14 @@ mod tests {
         Tuple(Vec<ExpressionRecipe>),
         Collection(Vec<ExpressionRecipe>),
         Record(Vec<(String, ExpressionRecipe)>),
+        Block(Vec<BlockStatementRecipe>),
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct BlockStatementRecipe {
+        declaration: Option<(Token, String)>,
+        value: ExpressionRecipe,
+        terminated: bool,
     }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1000,6 +1008,34 @@ mod tests {
                     }
                     format!("{{{trivia}{body}{trivia}}}")
                 }
+                PrimaryRecipe::Block(statements) => {
+                    let mut body = format!("{{{trivia}");
+                    if statements.is_empty() {
+                        body.push(';');
+                        body.push_str(trivia);
+                    }
+                    for statement in statements {
+                        if let Some((keyword, name)) = &statement.declaration {
+                            let keyword = match keyword {
+                                Token::Def => "def",
+                                Token::Let => "let",
+                                _ => unreachable!("block recipes use value declarations"),
+                            };
+                            body.push_str(&format!("{keyword} {name}{trivia}={trivia}"));
+                        }
+                        body.push_str(&statement.value.render(trivia, trailing));
+                        if statement.terminated {
+                            body.push(';');
+                        } else if trivia.is_empty() {
+                            // Keep a following declaration keyword from merging
+                            // with the last identifier or number.
+                            body.push(' ');
+                        }
+                        body.push_str(trivia);
+                    }
+                    body.push('}');
+                    body
+                }
             };
             for suffix in suffixes {
                 source.push_str(trivia);
@@ -1097,6 +1133,7 @@ mod tests {
                         .collect(),
                 )
             }
+            CstKind::BlockExpression => PrimaryRecipe::Block(block_shape(cst, forms[0])),
             kind => panic!("unexpected primary {kind:?}"),
         };
         let suffixes = forms[1..]
@@ -1136,6 +1173,66 @@ mod tests {
             .collect()
     }
 
+    /// Reads statement nodes and their following terminators in direct-child order.
+    fn block_shape(cst: &Cst, wrapper: CstId) -> Vec<BlockStatementRecipe> {
+        let group = cst.node(cst.node(wrapper).unwrap().children()[0]).unwrap();
+        assert_eq!(group.kind(), CstKind::Group(Delimiter::Brace));
+        let contents = &group.children()[1..group.children().len() - 1];
+        let mut items = contents
+            .iter()
+            .copied()
+            .filter(|id| !matches!(cst.token(*id), Some(Token::Trivia(_))))
+            .peekable();
+        if items
+            .peek()
+            .is_some_and(|id| cst.token(*id) == Some(&Token::Semicolon))
+        {
+            items.next();
+            assert!(items.next().is_none(), "empty block has only its marker");
+            return Vec::new();
+        }
+        let mut statements = Vec::new();
+        while let Some(id) = items.next() {
+            let node = cst.node(id).expect("expected a block statement");
+            let (declaration, value) = match node.kind() {
+                CstKind::Expression => (None, id),
+                CstKind::Definition | CstKind::LetBinding => {
+                    let parts: Vec<_> = node
+                        .children()
+                        .iter()
+                        .copied()
+                        .filter(|id| !matches!(cst.token(*id), Some(Token::Trivia(_))))
+                        .collect();
+                    let [keyword, name, equals, value] = parts.as_slice() else {
+                        panic!("expected an unannotated declaration");
+                    };
+                    let expected = if node.kind() == CstKind::Definition {
+                        Token::Def
+                    } else {
+                        Token::Let
+                    };
+                    assert_eq!(cst.token(*keyword), Some(&expected));
+                    let Some(Token::Identifier(name)) = cst.token(*name) else {
+                        panic!("expected a declaration name");
+                    };
+                    assert_eq!(cst.token(*equals), Some(&Token::Equals));
+                    (Some((expected, name.clone())), *value)
+                }
+                kind => panic!("unexpected block item {kind:?}"),
+            };
+            let terminated = items
+                .next_if(|id| cst.token(*id) == Some(&Token::Semicolon))
+                .is_some();
+            statements.push(BlockStatementRecipe {
+                declaration,
+                value: expression_shape(cst, value),
+                terminated,
+            });
+        }
+        assert!(!statements.is_empty(), "empty block requires a marker");
+        statements
+    }
+
     /// Lowers a complete field without reconstructing its label or value from text.
     fn field_shape(cst: &Cst, field: CstId) -> (String, ExpressionRecipe) {
         let node = cst.node(field).unwrap();
@@ -1164,6 +1261,33 @@ mod tests {
         .boxed()
     }
 
+    fn block_recipes(
+        values: impl Strategy<Value = ExpressionRecipe>,
+    ) -> impl Strategy<Value = PrimaryRecipe> {
+        let declaration = prop::option::of((
+            prop::sample::select(vec![Token::Def, Token::Let]),
+            prop::sample::select(vec!["x", "_value", "f"]).prop_map(str::to_owned),
+        ));
+        prop::collection::vec((declaration, values, any::<bool>()), 0..4).prop_map(|items| {
+            let mut statements = Vec::<BlockStatementRecipe>::new();
+            for (declaration, value, terminated) in items {
+                // Only adjacent expression starts can extend the previous
+                // value. Encode that boundary explicitly in these recipes.
+                if declaration.is_none()
+                    && let Some(previous) = statements.last_mut()
+                {
+                    previous.terminated = true;
+                }
+                statements.push(BlockStatementRecipe {
+                    declaration,
+                    value,
+                    terminated,
+                });
+            }
+            PrimaryRecipe::Block(statements)
+        })
+    }
+
     fn expression_recipes() -> BoxedStrategy<ExpressionRecipe> {
         let empty_suffix = prop_oneof![
             Just(SuffixRecipe::Projection("field".into())),
@@ -1181,6 +1305,7 @@ mod tests {
                     .prop_map(|item| PrimaryRecipe::Grouping(Box::new(item))),
                 items.clone().prop_map(PrimaryRecipe::Tuple),
                 items.clone().prop_map(PrimaryRecipe::Collection),
+                block_recipes(inner.clone()),
                 prop::collection::vec(
                     (
                         prop::sample::select(vec!["x", "_field2", "forall"]),
@@ -1931,6 +2056,23 @@ mod tests {
                     })
                     .collect();
                 checked(&parts.join(" "));
+            }
+        }
+    }
+
+    #[test]
+    fn bounded_block_streams_match_independent_expression_recognition() {
+        let alphabet = ["x", "let", "def", "=", ";", ":", "(x)", "{;}"];
+        for length in 0..=4 {
+            for mut code in 0..alphabet.len().pow(length) {
+                let items: Vec<_> = (0..length)
+                    .map(|_| {
+                        let text = alphabet[code % alphabet.len()];
+                        code /= alphabet.len();
+                        text
+                    })
+                    .collect();
+                checked(&format!("{{{}}}", items.join(" ")));
             }
         }
     }
@@ -2755,6 +2897,50 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn ambiguous_block_boundaries_preserve_the_actual_statement_shapes(
+            left in prop::sample::select(vec!["f", "x", "_value"]),
+            right in prop::sample::select(vec!["arg", "y", "_item"]),
+            variant in 0..3,
+            terminated in any::<bool>(),
+            trivia in prop::sample::select(vec![" ", "\n", "/*é*/", "//gap\r\n"]),
+        ) {
+            let lhs = ExpressionRecipe::name(left);
+            let rhs = ExpressionRecipe::name(right);
+            let (suffix, second, joined) = match variant {
+                0 => (
+                    format!("({right})"),
+                    ExpressionRecipe::primary(PrimaryRecipe::Grouping(Box::new(rhs.clone()))),
+                    ExpressionRecipe::Postfix(PrimaryRecipe::Atom(Token::Identifier(left.into())),
+                        vec![SuffixRecipe::Call(vec![rhs])]),
+                ),
+                1 => (
+                    format!("[{right}]"),
+                    ExpressionRecipe::primary(PrimaryRecipe::Collection(vec![rhs.clone()])),
+                    ExpressionRecipe::Postfix(PrimaryRecipe::Atom(Token::Identifier(left.into())),
+                        vec![SuffixRecipe::Index(vec![rhs])]),
+                ),
+                _ => (
+                    format!("-{right}"),
+                    ExpressionRecipe::negate(rhs.clone()),
+                    ExpressionRecipe::binary(lhs.clone(), Token::Minus, rhs),
+                ),
+            };
+            let semicolon = if terminated { ";" } else { "" };
+            let source = format!("{{{left}{semicolon}{trivia}{suffix}}}");
+            let cst = checked(&source);
+            prop_assert!(cst.diagnostics().is_empty());
+            let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+            let block = child(&cst, expression, CstKind::BlockExpression).unwrap();
+            let statement = |value, terminated| BlockStatementRecipe { declaration: None, value, terminated };
+            let expected = if terminated {
+                vec![statement(lhs, true), statement(second, false)]
+            } else {
+                vec![statement(joined, false)]
+            };
+            prop_assert_eq!(block_shape(&cst, block), expected, "{:?}", source);
+        }
+
         #[test]
         fn generated_flat_chains_match_the_independent_precedence_model(
             first in 0usize..4,
