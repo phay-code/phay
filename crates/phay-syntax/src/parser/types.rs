@@ -1323,7 +1323,7 @@ mod tests {
                 cst.token(token),
                 Some(&Token::NumericLiteral(expected.clone()))
             );
-            assert_eq!(lowered(&cst, ty), Shape::NumericLiteral(spelling.into()));
+            assert_eq!(lowered(&cst, ty), numeric_shape(spelling));
         }
         let cst = checked(" /*é*/ -001/000 /*tail*/");
         assert_eq!(
@@ -1361,7 +1361,7 @@ mod tests {
 
     #[test]
     fn numeric_literal_operands_follow_precedence_and_definition_body_association() {
-        let numeric = |text: &str| Shape::NumericLiteral(text.into());
+        let numeric = numeric_shape;
         for (source, expected) in [
             (
                 "0 | -1.5 & A",
@@ -1452,6 +1452,7 @@ mod tests {
             r#" /*é🦀*/ type Code = -42 | -001.0200 & Number | -1/0"#,
             r#"Box<-001/002, {code: 200}, (-42, "tag",)>"#,
             "Box<1.2.3, {code: --1}, 1 / 2>",
+            "Box<- /*é*/ 001 / /*🦀*/ 002, {code: - /*é*/, next: 7 / /*🦀*/ }>",
         ] {
             for end in 0..=source.len() {
                 if source.is_char_boundary(end) {
@@ -2399,12 +2400,13 @@ mod tests {
             }
         }
         fn atom(tokens: &[&str], position: &mut usize) -> bool {
-            if eat(tokens, position, "\"s\"")
-                || eat(tokens, position, "0")
-                || eat(tokens, position, "-1.5")
-                || eat(tokens, position, "-1/2")
-            {
+            if eat(tokens, position, "\"s\"") {
                 true
+            } else if matches!(tokens.get(*position), Some(&("-" | "0" | "2" | "1.5"))) {
+                eat(tokens, position, "-");
+                eat(tokens, position, "1.5")
+                    || (integer(tokens, position)
+                        && (!eat(tokens, position, "/") || integer(tokens, position)))
             } else if eat(tokens, position, "A") {
                 tokens.get(*position) != Some(&"(") || tuple(tokens, position)
             } else if eat(tokens, position, "type") {
@@ -2418,6 +2420,9 @@ mod tests {
             } else {
                 tuple(tokens, position) && (!eat(tokens, position, "->") || ty(tokens, position))
             }
+        }
+        fn integer(tokens: &[&str], position: &mut usize) -> bool {
+            eat(tokens, position, "0") || eat(tokens, position, "2")
         }
         fn record(tokens: &[&str], position: &mut usize) -> bool {
             if !eat(tokens, position, "{") {
@@ -2498,7 +2503,7 @@ mod tests {
             ["A", "|", "&", "type", "=", "(", ")", ","],
             ["A", "{", "}", ":", "..", ",", "type", "="],
             ["0", "\"s\"", "|", "&", "(", ")", ",", "="],
-            ["A", "-1.5", "-1/2", "{", "}", ":", ",", ".."],
+            ["A", "-", "1.5", "0", "2", "/", ",", "&"],
             ["A", "(", ")", "->", "|", "&", ",", "type"],
             ["A", "[", "]", ",", "type", "=", "|", "&"],
             ["A", "[", "]", "(", ")", "->", ",", "type"],
@@ -2531,8 +2536,7 @@ mod tests {
     enum Shape {
         /// Exact literal spelling, not its decoded string value.
         StringLiteral(String),
-        /// Composite numeric singleton spelling, excluding trivia and interpretation.
-        NumericLiteral(String),
+        NumericLiteral(NumericSingleton),
         Ref(Vec<Shape>),
         RefWithTuple(Vec<Shape>, Vec<Shape>),
         Union(Vec<Shape>),
@@ -2544,6 +2548,91 @@ mod tests {
         Function(Vec<Shape>, Box<Shape>),
         /// None is a `..` item; Some is a property's type, preserving item order.
         Record(Vec<Option<Shape>>),
+    }
+
+    /// Numeric singleton recipes model significant token kinds, not decoded values.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct NumericSingleton {
+        negative: bool,
+        magnitude: Magnitude,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Magnitude {
+        Integer(String),
+        Decimal(String),
+        Rational(String, String),
+    }
+
+    impl NumericSingleton {
+        fn source(&self, trivia: &str) -> String {
+            let sign = if self.negative {
+                format!("-{trivia}")
+            } else {
+                String::new()
+            };
+            match &self.magnitude {
+                Magnitude::Integer(text) | Magnitude::Decimal(text) => format!("{sign}{text}"),
+                Magnitude::Rational(numerator, denominator) => {
+                    // A separating space prevents `/` from merging with a comment opener.
+                    let gap = if trivia.starts_with('/') { " " } else { "" };
+                    format!("{sign}{numerator}{trivia}/{gap}{trivia}{denominator}")
+                }
+            }
+        }
+
+        fn from_node(cst: &Cst, id: crate::source::CstId) -> Self {
+            let tokens: Vec<_> = cst
+                .node(id)
+                .unwrap()
+                .children()
+                .iter()
+                .map(|id| {
+                    cst.token(*id)
+                        .expect("numeric singleton children must be tokens")
+                })
+                .filter(|token| !matches!(token, Token::Trivia(_)))
+                .collect();
+            let (negative, unsigned) = if let [Token::Minus, rest @ ..] = tokens.as_slice() {
+                (true, rest)
+            } else {
+                (false, tokens.as_slice())
+            };
+            let magnitude = match unsigned {
+                [Token::NumericLiteral(NumericLiteral::Integer(text))] => {
+                    Magnitude::Integer(text.clone())
+                }
+                [Token::NumericLiteral(NumericLiteral::Decimal(text))] => {
+                    Magnitude::Decimal(text.clone())
+                }
+                [
+                    Token::NumericLiteral(NumericLiteral::Integer(numerator)),
+                    Token::Slash,
+                    Token::NumericLiteral(NumericLiteral::Integer(denominator)),
+                ] => Magnitude::Rational(numerator.clone(), denominator.clone()),
+                _ => panic!("unexpected complete numeric singleton: {tokens:?}"),
+            };
+            Self {
+                negative,
+                magnitude,
+            }
+        }
+    }
+
+    /// Keeps static fixtures compact; property generators construct components directly.
+    fn numeric_shape(text: &str) -> Shape {
+        let unsigned = text.strip_prefix('-').unwrap_or(text);
+        let magnitude = if let Some((numerator, denominator)) = unsigned.split_once('/') {
+            Magnitude::Rational(numerator.into(), denominator.into())
+        } else if unsigned.contains('.') {
+            Magnitude::Decimal(unsigned.into())
+        } else {
+            Magnitude::Integer(unsigned.into())
+        };
+        Shape::NumericLiteral(NumericSingleton {
+            negative: unsigned != text,
+            magnitude,
+        })
     }
 
     impl Shape {
@@ -2567,7 +2656,7 @@ mod tests {
             };
             match self {
                 Self::StringLiteral(spelling) => spelling.clone(),
-                Self::NumericLiteral(spelling) => spelling.clone(),
+                Self::NumericLiteral(number) => number.source(if trailing { "/*é*/" } else { "" }),
                 Self::Ref(arguments) if arguments.is_empty() => "A".into(),
                 Self::Ref(arguments) => format!("A<{}>", list(arguments)),
                 Self::RefWithTuple(arguments, elements) => format!(
@@ -2697,17 +2786,9 @@ mod tests {
                     .collect(),
                 Box::new(lowered(cst, child(cst, id, CstKind::Type))),
             ),
-            CstKind::NumericLiteralType => Shape::NumericLiteral(
-                node.children()
-                    .iter()
-                    .filter_map(|id| match cst.token(*id) {
-                        Some(Token::NumericLiteral(_) | Token::Minus | Token::Slash) => {
-                            cst.source().slice(*id)
-                        }
-                        _ => None,
-                    })
-                    .collect(),
-            ),
+            CstKind::NumericLiteralType => {
+                Shape::NumericLiteral(NumericSingleton::from_node(cst, id))
+            }
             CstKind::StringLiteralType => Shape::StringLiteral(
                 node.children()
                     .iter()
@@ -2829,6 +2910,25 @@ mod tests {
         }
     }
 
+    fn numeric_singletons() -> impl Strategy<Value = NumericSingleton> {
+        (
+            any::<bool>(),
+            prop_oneof![
+                "[0-9]{1,40}".prop_map(Magnitude::Integer),
+                ("[0-9]{1,40}", "[0-9]{1,40}").prop_map(|(whole, fraction)| Magnitude::Decimal(
+                    format!("{whole}.{fraction}")
+                )),
+                ("[0-9]{1,40}", "[0-9]{1,40}").prop_map(|(numerator, denominator)| {
+                    Magnitude::Rational(numerator, denominator)
+                }),
+            ],
+        )
+            .prop_map(|(negative, magnitude)| NumericSingleton {
+                negative,
+                magnitude,
+            })
+    }
+
     fn shapes() -> BoxedStrategy<Shape> {
         prop_oneof![
             Just(Shape::Ref(Vec::new())),
@@ -2841,14 +2941,7 @@ mod tests {
                 r#""|&,:..{}[]()<>""#
             ])
             .prop_map(|spelling| Shape::StringLiteral(spelling.to_owned())),
-            prop_oneof![
-                "-?[0-9]{1,40}",
-                ("-?[0-9]{1,40}", "[0-9]{1,40}")
-                    .prop_map(|(whole, fraction)| { format!("{whole}.{fraction}") }),
-                ("-?[0-9]{1,40}", "[0-9]{1,40}")
-                    .prop_map(|(numerator, denominator)| { format!("{numerator}/{denominator}") }),
-            ]
-            .prop_map(Shape::NumericLiteral),
+            numeric_singletons().prop_map(Shape::NumericLiteral),
         ]
         .prop_recursive(4, 48, 6, |inner| {
             prop_oneof![
@@ -2884,10 +2977,110 @@ mod tests {
 
     proptest! {
         #[test]
+        fn incomplete_singletons_leave_real_separators_and_later_type_arguments(
+            digits in "[0-9]{1,40}",
+            sign_only in any::<bool>(),
+            later in numeric_singletons(),
+            trivia in prop::sample::select(vec!["", " ", " /*é🦀*/ ", " //gap\r\n "]),
+        ) {
+            let (partial, error) = if sign_only {
+                ("-".to_owned(), Expected::Item("number"))
+            } else {
+                (format!("-{trivia}{digits}{trivia}/"), Expected::Item("integer"))
+            };
+            let source = format!("Box<{partial}{trivia},{trivia}{}>", later.source(trivia));
+            let cst = checked(&source);
+            prop_assert_eq!(cst.diagnostics().len(), 1, "{:?}", source);
+            let diagnostic = &cst.diagnostics()[0];
+            prop_assert_eq!(diagnostic.kind, crate::diagnostic::DiagnosticKind::ExpectedSyntax { expected: error });
+            prop_assert_eq!(&source[diagnostic.span.range()], ",");
+            let ty = child(&cst, cst.root(), CstKind::Type);
+            let reference = child(&cst, ty, CstKind::TypeRef);
+            let segment = child(&cst, reference, CstKind::TypeSegment);
+            let list = child(&cst, segment, CstKind::GenericArguments);
+            let arguments = operands(&cst, list);
+            prop_assert_eq!(arguments.len(), 2);
+            let incomplete = child(&cst, arguments[0], CstKind::NumericLiteralType);
+            prop_assert_eq!(cst.source().slice(incomplete), Some(partial.as_str()));
+            prop_assert_eq!(lowered(&cst, arguments[1]), Shape::NumericLiteral(later));
+            let list = cst.node(list).unwrap();
+            prop_assert!(list.children().iter().any(|id| cst.token(*id) == Some(&Token::Comma)));
+            prop_assert!(list.closing_delimiter().is_some());
+        }
+
+        #[test]
+        fn generated_singletons_share_source_tokens_with_distinct_value_forms(
+            number in numeric_singletons(),
+            trivia in prop::sample::select(vec!["", " \t", "/*é🦀*/", "//gap\r\n"]),
+        ) {
+            let source = number.source(trivia);
+            let ty = checked(&source);
+            let value = assert_parse_with(&source, crate::parse_expression);
+            prop_assert!(ty.diagnostics().is_empty(), "{:?}", source);
+            prop_assert!(value.diagnostics().is_empty(), "{:?}", source);
+            let type_node = child(&ty, ty.root(), CstKind::Type);
+            let singleton = child(&ty, type_node, CstKind::NumericLiteralType);
+            prop_assert_eq!(NumericSingleton::from_node(&ty, singleton), number.clone());
+
+            let expression = child(&value, value.root(), CstKind::Expression);
+            let mut operand = value.node(expression).unwrap().children()[0];
+            let significant = |id| {
+                value.node(id).unwrap().children().iter().copied()
+                    .filter(|id| !matches!(value.token(*id), Some(Token::Trivia(_))))
+                    .collect::<Vec<_>>()
+            };
+            if let Magnitude::Rational(_, denominator) = &number.magnitude {
+                prop_assert_eq!(value.node(operand).unwrap().kind(), CstKind::BinaryExpression);
+                let parts = significant(operand);
+                prop_assert_eq!(parts.len(), 3);
+                prop_assert_eq!(value.token(parts[1]), Some(&Token::Slash));
+                prop_assert_eq!(value.node(parts[2]).unwrap().kind(), CstKind::NumericLiteralExpression);
+                prop_assert_eq!(value.token(significant(parts[2])[0]),
+                    Some(&Token::NumericLiteral(NumericLiteral::Integer(denominator.clone()))));
+                operand = parts[0];
+            }
+            if number.negative {
+                prop_assert_eq!(value.node(operand).unwrap().kind(), CstKind::UnaryExpression);
+                let parts = significant(operand);
+                prop_assert_eq!(parts.len(), 2);
+                prop_assert_eq!(value.token(parts[0]), Some(&Token::Minus));
+                operand = parts[1];
+            }
+            prop_assert_eq!(value.node(operand).unwrap().kind(), CstKind::NumericLiteralExpression);
+            let expected = match number.magnitude {
+                Magnitude::Integer(text) | Magnitude::Rational(text, _) => NumericLiteral::Integer(text),
+                Magnitude::Decimal(text) => NumericLiteral::Decimal(text),
+            };
+            prop_assert_eq!(value.token(significant(operand)[0]), Some(&Token::NumericLiteral(expected)));
+            prop_assert_eq!(ty.leaves(singleton).unwrap().collect::<Vec<_>>(),
+                value.leaves(expression).unwrap().collect::<Vec<_>>());
+        }
+
+        #[test]
+        fn generated_value_operators_do_not_extend_numeric_singleton_syntax(
+            digits in "[0-9]{1,40}",
+            denominator in "[0-9]{1,40}",
+            trivia in prop::sample::select(vec![" ", " /*é*/ ", " //gap\r\n "]),
+        ) {
+            for source in [
+                format!("-{trivia}-{digits}"),
+                format!("{digits}{trivia}/{trivia}-{denominator}"),
+                format!("{digits}{trivia}/{trivia}{denominator}.0"),
+                format!("{digits}.0{trivia}/{trivia}{denominator}"),
+                format!("{digits}/{denominator}{trivia}/{trivia}0"),
+                format!("{digits}{trivia}+{trivia}{denominator}"),
+            ] {
+                prop_assert!(!checked(&source).diagnostics().is_empty(), "{:?}", source);
+                prop_assert!(assert_parse_with(&source, crate::parse_expression).diagnostics().is_empty(),
+                    "{:?}", source);
+            }
+        }
+
+        #[test]
         fn generated_type_sequences_match_an_independent_recognizer(
             tokens in prop::collection::vec(prop::sample::select(vec![
                 "A", "|", "&", "type", "=", "(", ")", ",", "{", "}", ":",
-                "..", "\"s\"", "0", "-1.5", "-1/2", "->", "[", "]",
+                "..", "\"s\"", "0", "2", "1.5", "-", "/", "->", "[", "]",
             ]), 0..=64),
         ) {
             let source = tokens.join(" ");

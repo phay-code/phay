@@ -47,7 +47,7 @@ compiler stages.
 Operator operand types, exact-division semantics, negative remainder behavior,
 short-circuit evaluation, and comparison/equality-chain diagnostics likewise
 belong to later stages. Unary `+`, logical `!`, and bitwise operators remain
-unimplemented. Extend recursive shape and stress tests for operator combinations.
+unimplemented.
 Receiver support for projection, calling, and indexing, and argument/index arity
 checks likewise belong to later stages; syntax accepts empty index lists.
 Collection syntax preserves element order and duplicates; collection-type

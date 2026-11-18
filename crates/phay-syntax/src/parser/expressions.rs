@@ -637,7 +637,39 @@ mod tests {
         cst
     }
 
-    /// Independent bounded recognizer over flat tokens, without CST or recovery.
+    /// Test grammar's binary levels, from weakest to strongest.
+    const BINARY_LEVELS: &[&[(&str, Token)]] = &[
+        &[("||", Token::PipePipe)],
+        &[("&&", Token::AmpersandAmpersand)],
+        &[("==", Token::EqualsEquals), ("!=", Token::BangEquals)],
+        &[
+            ("<", Token::LessThan),
+            ("<=", Token::LessThanEquals),
+            (">", Token::GreaterThan),
+            (">=", Token::GreaterThanEquals),
+        ],
+        &[("+", Token::Plus), ("-", Token::Minus)],
+        &[
+            ("*", Token::Star),
+            ("/", Token::Slash),
+            ("%", Token::Percent),
+        ],
+        &[("^", Token::Caret)],
+    ];
+
+    fn reference_operator(token: &Token) -> Option<(usize, &'static str)> {
+        BINARY_LEVELS
+            .iter()
+            .enumerate()
+            .find_map(|(level, operators)| {
+                operators
+                    .iter()
+                    .find_map(|(text, op)| (op == token).then_some((level, *text)))
+            })
+    }
+
+    /// Independent recognizer over flat tokens, without CST or recovery.
+    /// Precedence affects shape, not acceptance of complete operand sequences.
     /// Parentheses and brackets have the same acceptance rule at this layer;
     /// braces require `name:` before each value. CST-shape tests separately
     /// distinguish grouping and tuples.
@@ -649,25 +681,11 @@ mod tests {
             if !reference_postfix(tokens, position, depth) {
                 return false;
             }
-            if !matches!(
-                tokens.get(*position),
-                Some(
-                    Token::Plus
-                        | Token::Minus
-                        | Token::Star
-                        | Token::Slash
-                        | Token::Percent
-                        | Token::Caret
-                        | Token::AmpersandAmpersand
-                        | Token::PipePipe
-                        | Token::EqualsEquals
-                        | Token::BangEquals
-                        | Token::LessThan
-                        | Token::GreaterThan
-                        | Token::LessThanEquals
-                        | Token::GreaterThanEquals
-                )
-            ) {
+            if tokens
+                .get(*position)
+                .and_then(|op| reference_operator(op))
+                .is_none()
+            {
                 return true;
             }
             *position += 1;
@@ -800,9 +818,10 @@ mod tests {
 
     /// A bounded source recipe and expected expression shape, independent of events.
     #[derive(Clone, Debug, PartialEq, Eq)]
-    struct ExpressionRecipe {
-        primary: PrimaryRecipe,
-        suffixes: Vec<SuffixRecipe>,
+    enum ExpressionRecipe {
+        Postfix(PrimaryRecipe, Vec<SuffixRecipe>),
+        Negation(Box<Self>),
+        Binary(Box<Self>, Token, Box<Self>),
     }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -823,18 +842,71 @@ mod tests {
 
     impl ExpressionRecipe {
         fn primary(primary: PrimaryRecipe) -> Self {
-            Self {
-                primary,
-                suffixes: Vec::new(),
-            }
+            Self::Postfix(primary, Vec::new())
         }
 
         fn name(name: &str) -> Self {
             Self::primary(PrimaryRecipe::Atom(Token::Identifier(name.into())))
         }
 
+        /// Inserts only the explicit groups needed to render the requested tree.
+        fn binary(left: Self, op: Token, right: Self) -> Self {
+            let level = reference_operator(&op).unwrap().0;
+            let power = op == Token::Caret;
+            let left = left.group_if(|item| match item {
+                Self::Binary(_, child, _) => {
+                    let child = reference_operator(child).unwrap().0;
+                    child < level || power && child == level
+                }
+                Self::Negation(_) => power,
+                Self::Postfix(..) => false,
+            });
+            let right = right.group_if(|item| match item {
+                Self::Binary(_, child, _) => {
+                    let child = reference_operator(child).unwrap().0;
+                    child < level || !power && child == level
+                }
+                _ => false,
+            });
+            Self::Binary(Box::new(left), op, Box::new(right))
+        }
+
+        fn negate(item: Self) -> Self {
+            Self::Negation(Box::new(item.group_if(
+                |item| matches!(item, Self::Binary(_, op, _) if *op != Token::Caret),
+            )))
+        }
+
+        fn group_if(self, needs_group: impl FnOnce(&Self) -> bool) -> Self {
+            if needs_group(&self) {
+                Self::primary(PrimaryRecipe::Grouping(Box::new(self)))
+            } else {
+                self
+            }
+        }
+
         /// Renders optional trivia and list commas without consulting the lexer.
         fn render(&self, trivia: &str, trailing: bool) -> String {
+            let (primary, suffixes) = match self {
+                Self::Postfix(primary, suffixes) => (primary, suffixes),
+                Self::Negation(item) => {
+                    return format!("-{trivia}{}", item.render(trivia, trailing));
+                }
+                Self::Binary(left, op, right) => {
+                    let (_, symbol) = reference_operator(op).unwrap();
+                    // A slash directly before a comment would start another token.
+                    let gap = if symbol == "/" && trivia.starts_with('/') {
+                        " "
+                    } else {
+                        ""
+                    };
+                    return format!(
+                        "{}{trivia}{symbol}{gap}{trivia}{}",
+                        left.render(trivia, trailing),
+                        right.render(trivia, trailing)
+                    );
+                }
+            };
             let list = |items: &[Self], open, close, tuple| {
                 let separator = format!(",{trivia}");
                 let mut body = items
@@ -847,7 +919,7 @@ mod tests {
                 }
                 format!("{open}{trivia}{body}{trivia}{close}")
             };
-            let mut source = match &self.primary {
+            let mut source = match primary {
                 PrimaryRecipe::Atom(Token::Identifier(name)) => name.clone(),
                 PrimaryRecipe::Atom(token) => spelling(token).into(),
                 PrimaryRecipe::Grouping(item) => {
@@ -870,7 +942,7 @@ mod tests {
                     format!("{{{trivia}{body}{trivia}}}")
                 }
             };
-            for suffix in &self.suffixes {
+            for suffix in suffixes {
                 source.push_str(trivia);
                 source.push_str(&match suffix {
                     SuffixRecipe::Projection(name) => format!(".{trivia}{name}"),
@@ -897,12 +969,42 @@ mod tests {
         assert_eq!(cst.node(expression).unwrap().kind(), CstKind::Expression);
         let forms = node_children(cst, expression);
         assert_eq!(forms.len(), 1);
-        let forms = if cst.node(forms[0]).unwrap().kind() == CstKind::PostfixExpression {
-            let chain = node_children(cst, forms[0]);
-            assert!(chain.len() >= 2);
-            chain
-        } else {
-            forms
+        form_shape(cst, forms[0])
+    }
+
+    fn form_shape(cst: &Cst, id: CstId) -> ExpressionRecipe {
+        let node = cst.node(id).unwrap();
+        let forms = match node.kind() {
+            CstKind::UnaryExpression | CstKind::BinaryExpression => {
+                let parts: Vec<_> = node
+                    .children()
+                    .iter()
+                    .copied()
+                    .filter(|id| !matches!(cst.token(*id), Some(Token::Trivia(_))))
+                    .collect();
+                match parts.as_slice() {
+                    [op, operand] if node.kind() == CstKind::UnaryExpression => {
+                        assert_eq!(cst.token(*op), Some(&Token::Minus));
+                        return ExpressionRecipe::Negation(Box::new(form_shape(cst, *operand)));
+                    }
+                    [left, op, right] if node.kind() == CstKind::BinaryExpression => {
+                        let op = cst.token(*op).unwrap();
+                        assert!(reference_operator(op).is_some());
+                        return ExpressionRecipe::Binary(
+                            Box::new(form_shape(cst, *left)),
+                            op.clone(),
+                            Box::new(form_shape(cst, *right)),
+                        );
+                    }
+                    _ => panic!("unexpected operator children: {parts:?}"),
+                }
+            }
+            CstKind::PostfixExpression => {
+                let chain = node_children(cst, id);
+                assert!(chain.len() >= 2);
+                chain
+            }
+            _ => vec![id],
         };
         let primary = match cst.node(forms[0]).unwrap().kind() {
             CstKind::IdentifierExpression
@@ -964,7 +1066,7 @@ mod tests {
                 kind => panic!("unexpected suffix {kind:?}"),
             })
             .collect();
-        ExpressionRecipe { primary, suffixes }
+        ExpressionRecipe::Postfix(primary, suffixes)
     }
 
     fn group_shapes(cst: &Cst, wrapper: CstId) -> Vec<ExpressionRecipe> {
@@ -1010,7 +1112,7 @@ mod tests {
             Just(SuffixRecipe::Index(Vec::new())),
         ];
         let leaf = (recipe_atoms(), prop::collection::vec(empty_suffix, 0..4))
-            .prop_map(|(primary, suffixes)| ExpressionRecipe { primary, suffixes });
+            .prop_map(|(primary, suffixes)| ExpressionRecipe::Postfix(primary, suffixes));
         leaf.prop_recursive(4, 96, 8, |inner| {
             let items = prop::collection::vec(inner.clone(), 0..4);
             let primary = prop_oneof![
@@ -1021,7 +1123,10 @@ mod tests {
                 items.clone().prop_map(PrimaryRecipe::Tuple),
                 items.clone().prop_map(PrimaryRecipe::Collection),
                 prop::collection::vec(
-                    (prop::sample::select(vec!["x", "_field2", "forall"]), inner),
+                    (
+                        prop::sample::select(vec!["x", "_field2", "forall"]),
+                        inner.clone()
+                    ),
                     0..4,
                 )
                 .prop_map(|fields| PrimaryRecipe::Record(
@@ -1037,10 +1142,60 @@ mod tests {
                 items.clone().prop_map(SuffixRecipe::Call),
                 items.prop_map(SuffixRecipe::Index),
             ];
-            (primary, prop::collection::vec(suffix, 0..4))
-                .prop_map(|(primary, suffixes)| ExpressionRecipe { primary, suffixes })
+            prop_oneof![
+                (primary, prop::collection::vec(suffix, 0..4))
+                    .prop_map(|(primary, suffixes)| ExpressionRecipe::Postfix(primary, suffixes)),
+                inner.clone().prop_map(ExpressionRecipe::negate),
+                (inner.clone(), binary_operators(), inner)
+                    .prop_map(|(left, op, right)| ExpressionRecipe::binary(left, op, right)),
+            ]
         })
         .boxed()
+    }
+
+    fn binary_operators() -> impl Strategy<Value = Token> {
+        prop::sample::select(
+            BINARY_LEVELS
+                .iter()
+                .flat_map(|operators| operators.iter().map(|(_, token)| token.clone()))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// A bounded, unparenthesized chain oracle. Split at the rightmost weakest
+    /// infix, except in a power-only segment, where leading minus wraps the
+    /// whole segment and the first power splits off its base.
+    fn flat_chain_shape(
+        operands: &[(usize, ExpressionRecipe)],
+        operators: &[Token],
+    ) -> ExpressionRecipe {
+        let split = operators
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, op)| **op != Token::Caret)
+            .min_by_key(|(_, op)| reference_operator(op).unwrap().0);
+        if let Some((index, op)) = split {
+            return ExpressionRecipe::Binary(
+                Box::new(flat_chain_shape(&operands[..=index], &operators[..index])),
+                op.clone(),
+                Box::new(flat_chain_shape(
+                    &operands[index + 1..],
+                    &operators[index + 1..],
+                )),
+            );
+        }
+        let (minuses, base) = &operands[0];
+        let form = if operators.is_empty() {
+            base.clone()
+        } else {
+            ExpressionRecipe::Binary(
+                Box::new(base.clone()),
+                Token::Caret,
+                Box::new(flat_chain_shape(&operands[1..], &operators[1..])),
+            )
+        };
+        (0..*minuses).fold(form, |form, _| ExpressionRecipe::Negation(Box::new(form)))
     }
 
     #[test]
@@ -1271,8 +1426,10 @@ mod tests {
             let cst = checked(source);
             assert!(cst.diagnostics().is_empty(), "{source:?}");
             let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
-            let mut expected = ExpressionRecipe::name("foo");
-            expected.suffixes = suffixes;
+            let expected = ExpressionRecipe::Postfix(
+                PrimaryRecipe::Atom(Token::Identifier("foo".into())),
+                suffixes,
+            );
             assert_eq!(expression_shape(&cst, expression), expected, "{source:?}");
         }
     }
@@ -1605,6 +1762,44 @@ mod tests {
             }
             assert_eq!(cst.node(id).unwrap().kind(), CstKind::IdentifierExpression);
         }
+    }
+
+    #[test]
+    fn long_powers_with_negated_exponents_preserve_a_late_missing_operand() {
+        let count = 4096;
+        let inner = format!("x{}^ *", "^-x".repeat(count));
+        let source = mixed_groups(crate::MAX_EXPRESSION_NESTING, &inner);
+        let cst = checked(&source);
+        let errors = grammar_errors(&cst);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].0, Expected::Item("expression"));
+        assert_eq!(&source[errors[0].1.range()], "*");
+        assert_eq!(cst.diagnostics().len(), 1);
+        let powers = (cst.tokens().len()..cst.source().span_count())
+            .filter_map(|index| cst.source().id(index))
+            .filter(|id| cst.node(*id).unwrap().kind() == CstKind::BinaryExpression)
+            .count();
+        assert_eq!(powers, count + 1);
+    }
+
+    #[test]
+    fn excluded_operators_keep_their_tokens_without_forming_valid_expressions() {
+        for (source, focus, token) in [
+            ("+x", "+", Token::Plus),
+            ("!x", "!", Token::Bang),
+            ("x & y", "&", Token::Ampersand),
+            ("x | y", "|", Token::Pipe),
+            ("x << y", "<", Token::LessThan),
+            ("x >> y", ">", Token::GreaterThan),
+            ("~x", "~", Token::Invalid("~".into())),
+        ] {
+            let cst = checked(source);
+            let errors = grammar_errors(&cst);
+            assert_eq!(errors.len(), 1, "{source:?}");
+            assert_eq!(&source[errors[0].1.range()], focus);
+            assert!(cst.tokens().contains(&token));
+        }
+        assert!(checked("a ^ b").diagnostics().is_empty()); // Power, not XOR.
     }
 
     #[test]
@@ -2458,6 +2653,8 @@ mod tests {
             "foo /*é*/ . /*🦀*/ 0 recovered([x,],).next[, y]",
             " /*é🦀*/ {x: \"é\\\"🦀\", nested: {y: f()[{i: 0}]}, x: (a,b,),}.nested //tail\r\n",
             "{bad: f. /*é🦀*/ good: {value: \"é\\q\"}, : [x,,y],}.good()[]",
+            " /*é*/ -f(\"🦀\", -2^2)[i + 1] ^ -3 / /*🦀*/ 4 >= x && y != z",
+            "{bad: -(\"é\" ^ /), following: a. >= /*🦀*/ b, final: x + < }",
         ] {
             for end in 0..=source.len() {
                 if source.is_char_boundary(end) {
@@ -2500,6 +2697,69 @@ mod tests {
 
     proptest! {
         #[test]
+        fn generated_flat_chains_match_the_independent_precedence_model(
+            first in 0usize..4,
+            rest in prop::collection::vec((binary_operators(), 0usize..4), 1..18),
+            trivia in prop::sample::select(vec!["", " ", "/*é*/", "//🦀\r\n"]),
+        ) {
+            let operators: Vec<_> = rest.iter().map(|(op, _)| op.clone()).collect();
+            let operands: Vec<_> = std::iter::once(first)
+                .chain(rest.iter().map(|(_, minuses)| *minuses))
+                .enumerate()
+                .map(|(index, minuses)| (minuses, ExpressionRecipe::name(&format!("x{index}"))))
+                .collect();
+            let operand_text = |(minuses, form): &(usize, ExpressionRecipe)| {
+                format!("{}{}", format!("-{trivia}").repeat(*minuses), form.render(trivia, false))
+            };
+            let mut source = operand_text(&operands[0]);
+            for (op, operand) in operators.iter().zip(&operands[1..]) {
+                let text = reference_operator(op).unwrap().1;
+                let gap = if text == "/" && trivia.starts_with('/') { " " } else { "" };
+                source.push_str(&format!("{trivia}{text}{gap}{trivia}{}", operand_text(operand)));
+            }
+            let cst = checked(&source);
+            prop_assert!(cst.diagnostics().is_empty(), "{source:?}");
+            let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+            prop_assert_eq!(expression_shape(&cst, expression), flat_chain_shape(&operands, &operators),
+                "{:?}", source);
+        }
+
+        #[test]
+        fn generated_bad_operands_retain_both_operands_and_the_following_argument(
+            lhs in expression_recipes(), rhs in expression_recipes(), op in binary_operators(),
+            junk in prop::sample::select(vec!["*", "<", "&&", "!", "->", "..", "def"]),
+            trivia in prop::sample::select(vec![" ", " /*é*/ ", " //🦀\r\n "]),
+        ) {
+            // Grouping fixes the outer operator shape without relying on the recipe
+            // constructor's precedence rules. The junk is always a distinct token.
+            let left = lhs.render(trivia, true);
+            let right = rhs.render(trivia, false);
+            let operator = reference_operator(&op).unwrap().1;
+            let source = format!("f(({left}){trivia}{operator}{trivia}{junk}{trivia}({right}), next)[i]");
+            let cst = checked(&source);
+            let errors = grammar_errors(&cst);
+            prop_assert_eq!(errors.len(), 1, "{:?}", source);
+            prop_assert_eq!(errors[0].0, Expected::Item("expression"));
+            prop_assert_eq!(&source[errors[0].1.range()], junk);
+            let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+            let chain = child(&cst, expression, CstKind::PostfixExpression).unwrap();
+            let call = child(&cst, chain, CstKind::CallSuffix).unwrap();
+            let args = node_children(&cst, cst.node(call).unwrap().children()[0]);
+            prop_assert_eq!(args.len(), 2);
+            prop_assert_eq!(expression_shape(&cst, args[1]), ExpressionRecipe::name("next"));
+            let binary = child(&cst, args[0], CstKind::BinaryExpression).unwrap();
+            let parts: Vec<_> = cst.node(binary).unwrap().children().iter().copied()
+                .filter(|id| !matches!(cst.token(*id), Some(Token::Trivia(_)))).collect();
+            prop_assert_eq!(parts.len(), 4);
+            prop_assert_eq!(cst.token(parts[1]), Some(&op));
+            prop_assert_eq!(cst.node(parts[2]).unwrap().kind(), CstKind::Error);
+            prop_assert_eq!(cst.source().slice(parts[2]).unwrap().trim_end().strip_prefix(trivia), Some(junk));
+            for (id, body) in [(parts[0], lhs), (parts[3], rhs)] {
+                prop_assert_eq!(form_shape(&cst, id), ExpressionRecipe::primary(PrimaryRecipe::Grouping(Box::new(body))));
+            }
+        }
+
+        #[test]
         fn generated_record_recipes_keep_duplicate_labels_and_full_value_shapes(
             first in expression_recipes(),
             second in expression_recipes(),
@@ -2507,11 +2767,11 @@ mod tests {
             trivia in prop::sample::select(vec!["", " ", "/*é🦀 , : {}*/", "//gap\r\n"]),
             trailing in any::<bool>(),
         ) {
-            let expected = ExpressionRecipe {
-                primary: PrimaryRecipe::Record(vec![(name.into(), first), (name.into(), second)]),
-                suffixes: vec![SuffixRecipe::Projection(name.into()),
+            let expected = ExpressionRecipe::Postfix(
+                PrimaryRecipe::Record(vec![(name.into(), first), (name.into(), second)]),
+                vec![SuffixRecipe::Projection(name.into()),
                     SuffixRecipe::Call(vec![]), SuffixRecipe::Index(vec![])],
-            };
+            );
             let source = expected.render(trivia, trailing);
             let cst = checked(&source);
             prop_assert!(cst.diagnostics().is_empty(), "{source:?}");
@@ -2569,6 +2829,7 @@ mod tests {
             prefix in prop::sample::select(vec![
                 "bad:", "bad: f.", ": 1,", "bad 1,", "bad: <hidden: 1>,",
                 "bad: 1,,", "\"bad\": 1,", "[key]: 1,", "..,", "..source,",
+                "bad: -", "bad: a + *", "bad: f. <", "bad: a ^ < +",
             ]),
             trivia in prop::sample::select(vec![" ", "/*é🦀*/", "//gap\r\n"]),
         ) {
@@ -2596,7 +2857,7 @@ mod tests {
         ) {
             let forms = [("(", ")"), ("(", ",)"), ("[", "]"),
                 ("f(", ")"), ("f[", "]"), ("{field:", "}")];
-            let source = (0..depth).rev().fold("x.field".into(), |body, index| {
+            let source = (0..depth).rev().fold("-x.field^-2 * y".into(), |body, index| {
                 let (open, close) = forms[(index + offset) % forms.len()];
                 format!("{open}{body}{close}")
             });
@@ -2610,7 +2871,7 @@ mod tests {
         }
 
         #[test]
-        fn recursive_expression_recipes_preserve_exact_primary_and_suffix_shapes(
+        fn recursive_expression_recipes_preserve_exact_expression_shapes(
             expected in expression_recipes(),
             trivia in prop::sample::select(vec!["", " ", "/*é🦀*/", "//gap\r\n"]),
             trailing in any::<bool>(),
@@ -2708,6 +2969,7 @@ mod tests {
                 "0", "-42", "001.0200", "-0/0", "1e3", "1 / 2", "\"unterminated\n",
                 ".", "f(x)[i].field", ".0", "()[].next", "(a,,b)", "[(x,)]",
                 "{x: f()[i],}", "{bad: good: 2}", "{bad: f. good: 2}", "{..other}",
+                "+", "-", "*", "/", "%", "^", "&&", "||", "==", "!=", "<=", ">=", "!", "~",
             ]), 0..100),
         ) {
             checked(&parts.join(" "));
