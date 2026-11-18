@@ -105,7 +105,8 @@ fn at_field(cursor: &Cursor<'_>) -> bool {
     ) && significant.next().and_then(|id| cursor.cst.token(id)) == Some(&Token::Colon)
 }
 
-/// A following field belongs to the list, even after an incomplete projection.
+/// A following field belongs to the list, even after an incomplete projection
+/// or operator.
 fn field_boundary(cursor: &Cursor<'_>) -> bool {
     cursor.at(&Token::Colon) || at_field(cursor)
 }
@@ -418,20 +419,70 @@ mod tests {
                 vec![(Some("bad"), Some("f.0")), (Some("good"), Some("2"))],
             ),
             (
-                "{bad: f.<hidden: 1> good: 2}",
+                "{bad: f.< good: 2}",
                 vec![
                     (Expected::Item("identifier"), "<"),
-                    (Expected::Token(&Token::Comma), "good"),
+                    (Expected::Item("expression"), "good"),
                 ],
-                vec![
-                    (Some("bad"), Some("f.<hidden: 1>")),
-                    (Some("good"), Some("2")),
-                ],
+                vec![(Some("bad"), Some("f.<")), (Some("good"), Some("2"))],
             ),
         ] {
             let cst = checked(source);
             assert_eq!(grammar_errors(&cst), errors, "{source:?}");
             assert_eq!(field_parts(&cst, record_group(&cst)), fields, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn operator_recovery_stays_within_its_field_and_nested_scope() {
+        for (source, errors, fields) in [
+            (
+                "{bad: a + * /*é*/ next: 2, last: 3}",
+                vec![
+                    (Expected::Item("expression"), "*"),
+                    (Expected::Token(&Token::Comma), "next"),
+                ],
+                vec![
+                    (Some("bad"), Some("a + *")),
+                    (Some("next"), Some("2")),
+                    (Some("last"), Some("3")),
+                ],
+            ),
+            (
+                "{bad: - : 1, next: 2}",
+                vec![(Expected::Item("expression"), ":")],
+                vec![
+                    (Some("bad"), Some("-")),
+                    (None, Some("1")),
+                    (Some("next"), Some("2")),
+                ],
+            ),
+            (
+                "{bad: a < <, next: x + {inside: y + * z}, last: -q}",
+                vec![
+                    (Expected::Item("expression"), "<"),
+                    (Expected::Item("expression"), "*"),
+                ],
+                vec![
+                    (Some("bad"), Some("a < <")),
+                    (Some("next"), Some("x + {inside: y + * z}")),
+                    (Some("last"), Some("-q")),
+                ],
+            ),
+            (
+                "{bad: a ^ < + next: 2}",
+                vec![
+                    (Expected::Item("expression"), "<"),
+                    (Expected::Token(&Token::Comma), "next"),
+                ],
+                vec![(Some("bad"), Some("a ^ < +")), (Some("next"), Some("2"))],
+            ),
+        ] {
+            let cst = checked(source);
+            assert_eq!(grammar_errors(&cst), errors, "{source:?}");
+            let group = record_group(&cst);
+            assert_eq!(field_parts(&cst, group), fields, "{source:?}");
+            assert!(cst.node(group).unwrap().closing_delimiter().is_some());
         }
     }
 

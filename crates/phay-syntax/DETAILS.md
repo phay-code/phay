@@ -331,10 +331,9 @@ Field recognition commits on a real name or colon, so recovery can retain
 incomplete and nameless fields without synthetic tokens. Two significant direct
 children, an identifier and `:`, identify a later field rather than a missing
 value. Record values pass that boundary to expression recognition, including
-projection-name recovery, so an incomplete `f.` cannot consume the next field's
-label. The boundary applies only within the current brace scope; nested grouping,
-call, and index interiors use their own rules. Skipped angle text remains atomic
-for synchronization, rather than exposing its internal names as fields.
+operand and projection-name recovery. An incomplete `f.` or `f +` cannot consume
+the next field's label. The boundary applies only within the current brace scope;
+nested groups use their own rules.
 
 Postfix recognition loops after one primary. The first suffix activates a
 provisional `PostfixExpression` event reserved before that primary; otherwise no
@@ -349,8 +348,8 @@ operation's receiver is already represented by the accumulated prefix.
 
 Projection suffixes retain a real dot and an identifier name token, not an
 independently evaluated identifier expression. Missing names recover at another
-identifier, a later suffix, or list punctuation; the dot still commits an
-incomplete suffix. Call and index suffixes retain their original parenthesis or
+identifier, a later suffix, a binary operator, or list punctuation; the dot still
+commits an incomplete suffix. Call and index suffixes retain their original parenthesis or
 bracket group, containing full expression arguments and local comma-list recovery.
 Both may be empty and accept one trailing comma after an argument. Multiple
 indices remain distinct from one tuple/collection-valued index, just as call
@@ -383,9 +382,12 @@ node. Shared scope recovery reports `expected expression`, retains skipped text
 under `Error`, and can resume at a later expression start. Additional significant
 input after that expression produces an end-of-input error, not another expression
 or declaration. Newlines remain trivia; no program-level separation occurs.
-Recovery tracks angle nesting iteratively so expression starts inside skipped
-angle text cannot become resumption points. A recovered expression node does not
-imply an error-free parse.
+Recovery before an expression starts tracks angle nesting, so expression starts
+inside skipped angle text cannot become resumption points. Once a real operator
+commits, recovery instead treats angles as comparison punctuation. Thus `a < < b`
+retains the second `<` under `Error` and resumes at `b`. A comma, closing
+delimiter, or caller-supplied boundary ends operand recovery; an incomplete
+operator still retains its real token.
 
 Grouping uses single-expression scope recovery; tuples, collections, records,
 calls, and indices share the group-local comma-list recovery used by type groups.

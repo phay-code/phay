@@ -571,22 +571,25 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// expression start outside skipped groups or angle-delimited text. Grouping,
 /// tuple, collection, record, call, and index interiors recover within their own
 /// delimiter scope. Missing projection names produce an identifier expectation,
-/// preserving later suffixes and enclosing list separators where possible.
+/// preserving binary operators, later suffixes, and enclosing list separators
+/// where possible.
 /// Primary parentheses with empty significant interiors or real direct commas
 /// retain tuple shape even during recovery; other primary parentheses retain
 /// grouping shape. Call parentheses are not classified as grouping or tuple values.
 /// Unsupported or depth-rejected groups stay intact under error nodes.
-/// After an operator commits within an expression, a missing operand produces an
-/// expression expectation and an incomplete operator node, without synthetic tokens.
+/// When an operator lacks an operand, the parser reports `expected expression`.
+/// It keeps unexpected tokens under [`CstKind::Error`] and resumes at the next
+/// operand start when possible, as in `a + * b`. At a comma, closing delimiter,
+/// or record-field boundary, recovery stops and retains the incomplete operator.
+/// It never synthesizes an operator or operand.
 /// Extra significant input after the expression produces an end-of-input error,
 /// not a second expression or declaration. Newlines are trivia, not separators.
 ///
 /// Record-field recovery may omit a name, colon, or value without synthesizing
 /// tokens. A bare `:` retains a nameless field. A visible `name:` in the same
-/// brace scope starts a later field rather than supplying a missing value or
-/// projection name: `{bad: good: 2}` and `{bad: f. good: 2}` retain both fields.
-/// Nested groups use their own recovery rules; names inside skipped angle text
-/// are not treated as later fields.
+/// brace scope starts a later field rather than supplying a missing value,
+/// operand, or projection name. For example, `{bad: a + good: 2}` retains both
+/// fields. Nested groups use their own recovery rules.
 ///
 /// [`Cst::diagnostics`] also retains lexical and grouping errors. Malformed
 /// strings keep their literal-expression shape and lexical diagnostics without

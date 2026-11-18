@@ -9,7 +9,7 @@
 
 use super::grammar::{
     Event, GrammarKind, Recovery, at_group, at_parentheses, parse_group, parse_group_items,
-    parse_node, skip_to,
+    parse_node, record_error, skip_to,
 };
 use super::{Cursor, Expected, ParseError, record_expressions};
 use crate::token::{Delimiter, Token};
@@ -28,8 +28,9 @@ pub(super) fn parse_expression(
 }
 
 /// Recognizes an expression without consuming a caller-owned boundary.
-/// The boundary applies to this scope's operands, operators, suffix starts, and projection
-/// names, including during recovery. Nested groups use their own expression rules.
+/// The caller can add boundaries to the current scope's commas and closers.
+/// Boundaries apply during operand and projection recovery as well as recognition.
+/// Nested groups use their own expression rules.
 /// Initial failure leaves the cursor, events, and recovery unchanged.
 pub(super) fn parse_expression_until(
     cursor: &mut Cursor<'_>,
@@ -37,27 +38,37 @@ pub(super) fn parse_expression_until(
     recovery: &mut Recovery,
     boundary: impl Fn(&Cursor<'_>) -> bool,
 ) -> Result<(), ParseError> {
-    if boundary(cursor) || !starts_expression(cursor) {
+    let at_boundary = |cursor: &Cursor<'_>| {
+        matches!(
+            cursor.peek_token(),
+            Some(Token::Comma | Token::CloseParen | Token::CloseBracket | Token::CloseBrace)
+        ) || boundary(cursor)
+    };
+    if at_boundary(cursor) || !starts_expression(cursor) {
         return Err(cursor.error(Expected::Item("expression")));
     }
     parse_node(GrammarKind::Expression, cursor, events, |cursor, events| {
         let mut operators: Vec<Operator> = Vec::new();
         loop {
-            while !boundary(cursor) && cursor.at(&Token::Minus) {
+            while !at_boundary(cursor) && cursor.at(&Token::Minus) {
                 operators.push(Operator {
                     kind: GrammarKind::UnaryExpression,
-                    precedence: 8,
+                    precedence: NEGATION_PRECEDENCE,
                     start: cursor.position(),
                 });
                 cursor.bump();
             }
-            let mut start = cursor.position();
-            if boundary(cursor) || !starts_primary(cursor) {
+            if at_boundary(cursor) || !starts_primary(cursor) {
                 recovery.report_once(cursor.error(Expected::Item("expression")));
+                if recover_operand(cursor, events, &at_boundary) {
+                    // Retry at a real operand, including any new prefix minuses.
+                    continue;
+                }
                 break;
             }
-            parse_postfix(cursor, events, recovery, &boundary)?;
-            if boundary(cursor) {
+            let mut start = cursor.position();
+            parse_postfix(cursor, events, recovery, &at_boundary)?;
+            if at_boundary(cursor) {
                 break;
             }
             let Some((precedence, right)) = binary_precedence(cursor.peek_token()) else {
@@ -67,6 +78,7 @@ pub(super) fn parse_expression_until(
                 op.precedence > precedence || (op.precedence == precedence && !right)
             }) {
                 let op = operators.pop().unwrap();
+                // The completed operation becomes the next operator's left operand.
                 start = op.start;
                 op.finish(cursor, events);
             }
@@ -82,6 +94,31 @@ pub(super) fn parse_expression_until(
         }
         Ok(())
     })
+}
+
+/// After a real operator, keep unexpected input under Error until the next
+/// operand start or boundary. Fixed groups are single cursor items. Angle
+/// tokens are comparison punctuation here, not delimiters: an extra `<`
+/// must not hide a following operand or a later list item or field.
+fn recover_operand(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    boundary: &impl Fn(&Cursor<'_>) -> bool,
+) -> bool {
+    let start = cursor.position();
+    let found_operand = loop {
+        if cursor.peek().is_none() || boundary(cursor) {
+            break false;
+        }
+        if starts_expression(cursor) {
+            break true;
+        }
+        cursor.bump();
+    };
+    if cursor.position() != start {
+        record_error(cursor, events, start);
+    }
+    found_operand
 }
 
 /// A pending prefix/infix operation; explicit stacks keep chains nonrecursive.
@@ -102,8 +139,10 @@ impl Operator {
     }
 }
 
-/// Returns precedence and right-associativity; higher numbers bind tighter.
 /// Unary minus sits between power and multiplication.
+const NEGATION_PRECEDENCE: u8 = 7;
+
+/// Returns precedence and right-associativity; higher numbers bind tighter.
 fn binary_precedence(token: Option<&Token>) -> Option<(u8, bool)> {
     Some((
         match token? {
@@ -116,7 +155,7 @@ fn binary_precedence(token: Option<&Token>) -> Option<(u8, bool)> {
             | Token::GreaterThanEquals => 4,
             Token::Plus | Token::Minus => 5,
             Token::Star | Token::Slash | Token::Percent => 6,
-            Token::Caret => return Some((9, true)),
+            Token::Caret => return Some((8, true)),
             _ => return None,
         },
         false,
@@ -210,7 +249,7 @@ fn starts_suffix(cursor: &Cursor<'_>) -> bool {
 }
 
 /// A dot commits to projection. Missing names recover at identifiers or later
-/// suffixes, leaving list separators and caller-owned boundaries for their owners.
+/// suffixes, leaving binary operators and scope boundaries for their owners.
 /// Names remain plain tokens rather than independently evaluated expressions.
 fn parse_projection(
     cursor: &mut Cursor<'_>,
@@ -233,10 +272,7 @@ fn parse_projection(
                         boundary(cursor)
                             || matches!(cursor.peek_token(), Some(Token::Identifier(_)))
                             || starts_suffix(cursor)
-                            || matches!(
-                                cursor.peek_token(),
-                                Some(Token::Comma | Token::GreaterThan)
-                            )
+                            || binary_precedence(cursor.peek_token()).is_some()
                     },
                     |_| false,
                 );
@@ -413,6 +449,116 @@ mod tests {
             assert!(cst.diagnostics().is_empty(), "{source:?}");
             let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
             assert_eq!(operator_shape(&cst, expression), expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn malformed_operands_keep_skipped_tokens_and_resume_at_real_operands() {
+        for (source, focus, kind, skipped, operand) in [
+            (
+                "a + * b[i].value",
+                "*",
+                CstKind::BinaryExpression,
+                " *",
+                " b[i].value",
+            ),
+            ("a < < b", "<", CstKind::BinaryExpression, " <", " b"),
+            ("- ! (a,)", "!", CstKind::UnaryExpression, " !", "(a,)"),
+            ("a ^ / -b", "/", CstKind::BinaryExpression, " /", " -b"),
+            ("a ^ /", "/", CstKind::BinaryExpression, " /", ""),
+        ] {
+            let cst = checked(source);
+            let errors = grammar_errors(&cst);
+            assert_eq!(errors.len(), 1, "{source:?}");
+            assert_eq!(errors[0].0, Expected::Item("expression"), "{source:?}");
+            assert_eq!(&source[errors[0].1.range()], focus, "{source:?}");
+            let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+            let form = child(&cst, expression, kind).unwrap();
+            let error = child(&cst, form, CstKind::Error).unwrap();
+            assert_eq!(cst.source().slice(error), Some(skipped), "{source:?}");
+            let children = node_children(&cst, form);
+            let after_error = children.iter().position(|id| *id == error).unwrap() + 1;
+            assert_eq!(
+                children
+                    .get(after_error)
+                    .and_then(|id| cst.source().slice(*id)),
+                (!operand.is_empty()).then_some(operand),
+                "{source:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn missing_operands_leave_list_separators_and_closers_to_their_groups() {
+        for (prefix, closer, kind) in [
+            ("(", ')', CstKind::TupleExpression),
+            ("[", ']', CstKind::CollectionExpression),
+            ("f(", ')', CstKind::CallSuffix),
+            ("f[", ']', CstKind::IndexSuffix),
+        ] {
+            let source = format!("{prefix}a + * /*gap*/, b, -{closer}");
+            let cst = checked(&source);
+            let errors = grammar_errors(&cst);
+            assert_eq!(errors.len(), 2, "{source:?}");
+            assert_eq!(errors[0].0, Expected::Item("expression"));
+            assert_eq!(&source[errors[0].1.range()], "*");
+            assert_eq!(errors[1].0, Expected::Item("expression"));
+            assert_eq!(errors[1].1.range(), source.len() - 1..source.len() - 1);
+            let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+            let parent = child(&cst, expression, CstKind::PostfixExpression).unwrap_or(expression);
+            let form = child(&cst, parent, kind).unwrap();
+            let group = cst.node(form).unwrap().children()[0];
+            let items = node_children(&cst, group);
+            assert_eq!(
+                items
+                    .iter()
+                    .map(|id| cst.source().slice(*id).unwrap())
+                    .collect::<Vec<_>>(),
+                ["a + *", " b", " -"],
+                "{source:?}",
+            );
+            assert_eq!(
+                cst.node(group)
+                    .unwrap()
+                    .children()
+                    .iter()
+                    .filter(|id| cst.token(**id) == Some(&Token::Comma))
+                    .count(),
+                2,
+            );
+            let closer_id = cst.node(group).unwrap().closing_delimiter().unwrap();
+            assert_eq!(
+                cst.source().span(closer_id).unwrap().range(),
+                source.len() - 1..source.len(),
+            );
+        }
+        let cst = checked("(a +).tail");
+        assert_eq!(grammar_errors(&cst).len(), 1);
+        let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+        let chain = child(&cst, expression, CstKind::PostfixExpression).unwrap();
+        let projection = child(&cst, chain, CstKind::ProjectionSuffix).unwrap();
+        assert_eq!(cst.source().slice(projection), Some(".tail"));
+    }
+
+    #[test]
+    fn incomplete_projection_leaves_binary_operators_and_their_operands() {
+        for (operator, right) in [("+", "b"), ("<", "b"), (">=", "b"), ("^", "-b"), ("/", "b")] {
+            let source = format!("a. {operator} {right}");
+            let cst = checked(&source);
+            let errors = grammar_errors(&cst);
+            assert_eq!(errors.len(), 1, "{source:?}");
+            assert_eq!(errors[0].0, Expected::Item("identifier"));
+            assert_eq!(&source[errors[0].1.range()], operator);
+            let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+            let binary = child(&cst, expression, CstKind::BinaryExpression).unwrap();
+            let lhs = child(&cst, binary, CstKind::PostfixExpression).unwrap();
+            let projection = child(&cst, lhs, CstKind::ProjectionSuffix).unwrap();
+            assert_eq!(cst.source().slice(projection), Some("."));
+            assert_eq!(
+                cst.source()
+                    .slice(*node_children(&cst, binary).last().unwrap()),
+                Some(format!(" {right}").as_str()),
+            );
         }
     }
 
@@ -1226,7 +1372,6 @@ mod tests {
     fn malformed_projection_recovery_retains_names_suffixes_and_scope_boundaries() {
         for (source, focus, suffixes) in [
             ("foo. /*é*/ 0 recovered(x)[y]", "0", 3),
-            ("foo.<hidden, <inner>> recovered[]", "<", 2),
             ("foo..bar", "..", 0),
             ("foo. .next()[i]", ".", 4),
             ("foo.(x)[i].next", "(", 4),
@@ -1427,6 +1572,79 @@ mod tests {
                 "{kind:?} {text:?}"
             );
         }
+    }
+
+    #[test]
+    fn long_operator_chains_parse_and_build_without_recursive_depth_per_operator() {
+        let count = 16_384;
+        for (source, kind, spine_index) in [
+            (
+                format!("{}x", "x+".repeat(count)),
+                CstKind::BinaryExpression,
+                0,
+            ),
+            (
+                format!("{}x", "x^".repeat(count)),
+                CstKind::BinaryExpression,
+                2,
+            ),
+            (
+                format!("{}x", "-".repeat(count)),
+                CstKind::UnaryExpression,
+                1,
+            ),
+        ] {
+            let cst = checked(&source);
+            assert!(cst.diagnostics().is_empty());
+            let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+            let mut id = cst.node(expression).unwrap().children()[0];
+            for _ in 0..count {
+                let node = cst.node(id).unwrap();
+                assert_eq!(node.kind(), kind);
+                id = node.children()[spine_index];
+            }
+            assert_eq!(cst.node(id).unwrap().kind(), CstKind::IdentifierExpression);
+        }
+    }
+
+    #[test]
+    fn operator_operands_share_the_existing_group_budget_and_restore_it_for_siblings() {
+        let limit = crate::MAX_EXPRESSION_NESTING;
+        for (depth, errors) in [(limit - 2, 0), (limit, 1)] {
+            let source = mixed_groups(depth, "-f^({x: -value}) + next");
+            let cst = checked(&source);
+            assert_eq!(cst.diagnostics().len(), errors);
+            if errors > 0 {
+                assert_eq!(
+                    cst.diagnostics()[0].kind,
+                    DiagnosticKind::ExpressionNestingLimitExceeded { limit },
+                );
+                let grouped = group(lex(&source));
+                let rejected = (grouped.tokens().len()..grouped.source().span_count())
+                    .filter_map(|index| grouped.source().id(index))
+                    .find(|id| grouped.source().slice(*id) == Some("({x: -value})"))
+                    .unwrap();
+                assert_eq!(
+                    cst.node(rejected).unwrap().children(),
+                    grouped.node(rejected).unwrap().children()
+                );
+            }
+        }
+        let source = mixed_groups(limit - 1, "x^(f(inner)) + (next)");
+        let cst = checked(&source);
+        assert_eq!(cst.diagnostics().len(), 1);
+        assert_eq!(
+            cst.diagnostics()[0].kind,
+            DiagnosticKind::ExpressionNestingLimitExceeded { limit }
+        );
+        assert!(
+            (cst.tokens().len()..cst.source().span_count())
+                .filter_map(|index| cst.source().id(index))
+                .any(
+                    |id| cst.node(id).unwrap().kind() == CstKind::ParenthesizedExpression
+                        && cst.source().slice(id) == Some("(next)")
+                )
+        );
     }
 
     #[test]

@@ -57,12 +57,14 @@ pub enum CstKind {
     /// See [`crate::parse_expression`] for syntax, diagnostics, and examples.
     Expression,
     /// A real unary `-` token and its operand form, retaining internal trivia.
-    /// Exponentiation binds tighter than negation. Recovery may omit the operand.
+    /// Exponentiation binds tighter than negation. Recovery may retain skipped
+    /// input under `Error` or omit the operand.
     UnaryExpression,
     /// Left operand form, real binary operator token, and right operand form.
     /// Operands are forms, not additional `Expression` wrappers. Precedence and
     /// associativity determine nesting; explicit parentheses remain group nodes.
-    /// Recovery may omit operands, but never synthesizes an operator.
+    /// Recovery may retain skipped input under `Error` or omit the right operand.
+    /// The operator is never synthesized.
     BinaryExpression,
     /// One original `StringLiteral` token used as a value, with leading trivia.
     /// Quotes and escapes are not decoded; malformed strings retain this shape

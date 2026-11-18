@@ -147,8 +147,12 @@ Do not expose implementation modules to create documentation namespaces.
   right; other binary forms nest left, including comparison/equality chains.
   Wrap completed operand suffixes without shifting events, copying descendants,
   or adding synthetic operators/operands. Leave chain validity to later stages.
+  Recover after a committed operator at the next operand start, treating angle
+  tokens as comparison punctuation. Leave commas, closers, and later fields
+  to their enclosing rules; retain skipped source under `Error`.
 - Projection names are identifier tokens after a real dot. Missing names retain
-  an incomplete suffix and recover locally, preserving later suffixes and commas.
+  an incomplete suffix and recover locally, preserving binary operators, later
+  suffixes, and commas.
   Call/index suffixes retain their original group and full expression arguments,
   including empty lists and one trailing comma. Do not validate receiver support
   or index arity, or conflate multiple indices with one tuple/collection index.

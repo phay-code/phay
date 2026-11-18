@@ -455,6 +455,42 @@ mod tests {
     }
 
     #[test]
+    fn operator_initializers_use_expression_rules_after_full_type_annotations() {
+        let annotation = " <T> (Box<- 1 / 2>) -> T | 0";
+        for keyword in ["def", "let"] {
+            for (initializer, diagnostic) in [
+                (
+                    "-f(a + b)[i ^ -1].value ^ 2 < x <= y == z != q || ready && other",
+                    None,
+                ),
+                ("- (a,)[0] * [\"x\", 1][0] / {value: 2}.value", None),
+                ("a + * f(0)", Some("*")),
+            ] {
+                let source = format!("{keyword} result:{annotation} = {initializer}");
+                let cst = checked(&source, keyword);
+                let id = declaration(&cst, keyword);
+                let ty = child(&cst, id, CstKind::TypeAnnotation).unwrap();
+                assert_eq!(cst.source().slice(ty), Some(annotation));
+                let expression = child(&cst, id, CstKind::Expression).unwrap();
+                assert_eq!(
+                    cst.source().slice(expression),
+                    Some(format!(" {initializer}").as_str()),
+                );
+                let binary = child(&cst, expression, CstKind::BinaryExpression).unwrap();
+                if let Some(focus) = diagnostic {
+                    assert_eq!(expectations(&cst), [Expected::Item("expression")]);
+                    assert_eq!(cst.diagnostics().len(), 1);
+                    assert_eq!(&source[cst.diagnostics()[0].span.range()], focus);
+                    child(&cst, binary, CstKind::Error).unwrap();
+                    child(&cst, binary, CstKind::PostfixExpression).unwrap();
+                } else {
+                    assert!(cst.diagnostics().is_empty(), "{source:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn declaration_and_child_spans_retain_real_header_punctuation_and_trivia() {
         for keyword in ["def", "let"] {
             let source = format!(
