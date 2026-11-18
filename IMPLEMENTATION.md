@@ -11,7 +11,69 @@ test inventories, or historical benchmark logs.
 
 Diagnostics in `phay-syntax` provide structured syntax errors and short messages,
 but no source excerpts, line/column conversion, or terminal/editor rendering.
-Recursive descent grammar parsing, starting with type definitions, remains planned.
+Add the remaining type grammar beyond references, unions, intersections,
+definitions, tuples, collections, records, function types, and string and numeric
+singleton types and standalone annotations with optional type parameters.
+Expression parsing recognizes scalar literals, identifiers, grouping, tuples,
+collections, records, and blocks with left-to-right projection, call, and index chains,
+unary negation, and arithmetic/comparison/equality/boolean binary operators,
+including in `def`/`let` initializers. Other expression forms and a program-level
+parser remain.
+Keep recovery local as more grammatical contexts become available; the standalone
+type, type-definition, annotation, expression, and value-declaration entry points
+reject additional significant input rather than parsing another construct.
+Annotation recovery still uses type-local synchronization after a type starts.
+For example, `def x: A | = value` can absorb the initializer marker while
+recovering the missing union operand. Investigate context-aware synchronization
+that preserves declaration boundaries without changing valid type-definition bodies.
+Parameter constraints are not implemented.
+Parameter binding, duplicate declarations, and the semantic "forall" treatment
+of type-definition and annotation parameters belong to later compiler stages, as
+do polymorphism restrictions, enum variant scoping, and restrictions on
+declarations in inappropriate type positions.
+Implement the intended value-binding rules: `def` declares statically resolved
+constants/functions and permits recursion and mutual recursion; `let` declares
+immutable lexical values visible only after declaration, with nonrecursive
+initializers and no let-polymorphism. Syntax parsing enforces none of these rules
+and retains polymorphic `let` annotations for later rejection.
+
+Implement block evaluation separately from parsing:
+
+- The compiler hoists and evaluates `def` declarations. They do not supply the
+  block's result.
+- A `let` statement yields unit, and an expression statement yields the
+  expression's value. The last `let` or expression supplies the block's value.
+  Empty blocks and blocks containing only `def` declarations yield unit.
+- A trailing semicolon does not discard a statement's value.
+
+Record property uniqueness, openness-marker placement and multiplicity, and
+property/type binding also belong to semantic analysis.
+Record-value duplicate-field rules and field binding likewise belong to semantic
+analysis.
+String literal decoding and singleton-type interpretation belong to later stages.
+Literal expressions likewise retain spelling without decoding or evaluation.
+Numeric conversion and rational zero-denominator validation also belong to later
+compiler stages.
+Define operator operand and result types, whether division produces exact
+rationals, and how remainder behaves for negative operands. Check for zero
+divisors outside the syntax parser. Implement short-circuit evaluation for `&&`
+and `||` when evaluation is available. Diagnose invalid unparenthesized
+comparison and equality chains above syntax parsing, using explicit grouping
+to distinguish them from parenthesized expressions. Unary `+`, logical `!`, and
+bitwise operators remain unsupported.
+Receiver support for projection, calling, and indexing, and argument/index arity
+checks likewise belong to later stages; syntax accepts empty index lists.
+Collection syntax preserves element order and duplicates; collection-type
+semantics remain to be defined.
+
+Type parsing limits active recursive constructs to 64: argument lists,
+tuple, collection, and record interiors, definition bodies, and function return
+types share the budget. Supporting deeper valid types requires revisiting that
+limit or replacing recursive recognition; rejected text is retained and skipped
+iteratively.
+Grouping, tuple, collection, record, block, call, and index interiors share a
+separate 64-level expression limit. Rejected groups remain intact under error nodes.
+Postfix and operator chains do not consume recursive depth.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 
 ## Planned typing work

@@ -1,10 +1,10 @@
 # Syntax front-end design
 
-`phay-syntax` separates token recognition from delimiter grouping while preserving
-the original source. This guide explains the representations and algorithm
-choices. Start with the [README](README.md) for usage and supported syntax;
-Rustdoc defines API contracts. The [implementation notes](../../IMPLEMENTATION.md)
-describe unfinished work.
+`phay-syntax` separates token recognition, delimiter grouping, and grammar parsing
+while preserving the original source. This guide explains the representations
+and algorithm choices. Start with the [README](README.md) for a usage overview;
+public entry-point Rustdoc describes supported syntax and API contracts. The
+[implementation notes](../../IMPLEMENTATION.md) describe unfinished work.
 
 ## Stages and boundaries
 
@@ -24,12 +24,21 @@ the leaves can reconstruct the source exactly.
 Locations use *spans*, UTF-8 byte ranges, and IDs for looking up those ranges.
 Spans are stored separately from tokens and tree nodes.
 
-Neither stage resolves names, checks types, or performs semantic validation.
+No stage resolves names, checks types, or performs semantic validation.
 The crate is independent of `phay-typing`; a later compiler crate will consume
-both libraries. Grammar parsing is not implemented.
+both libraries. `parse_type`, `parse_type_definition`, and `parse_type_annotation`
+group lexical output and recognize one type, type definition, or type annotation.
+Supported forms include unions, intersections, tuple and collection types,
+record types, function types, and string and numeric singleton types.
+`parse_expression` recognizes literals, identifiers, grouping, tuple, collection,
+and record expressions, blocks, postfix chains, unary negation, and binary
+operators. `parse_definition` and `parse_let_binding` recognize `def` and `let`
+value declarations with optional type annotations and expression initializers.
+These parsers add grammar nodes and recover locally. Calls such as `f(x)` are
+supported; function expressions and whole programs are not.
 
-Tokenization and grouping are hand-written and specific to phay, rather than
-provided by a configurable parsing library.
+Tokenization, grouping, and grammar parsing are hand-written and specific to
+phay, rather than provided by a configurable parsing library.
 
 ## Token vocabulary
 
@@ -39,11 +48,29 @@ input carry their original spelling as strings. Construction does not validate
 spelling: a recognizable malformed literal or comment keeps its category.
 Diagnostics report errors separately without discarding that text.
 
+Numeric tokens use `Token::NumericLiteral(NumericLiteral)`. The inner enum
+distinguishes unsigned `Integer(String)` and `Decimal(String)` spellings while
+retaining their exact spelling. This groups numeric tokens without losing their
+lexical classification or selecting machine numeric types. Tree rendering uses
+the inner variant's name as the numeric token label.
+
 `token::OPERATORS` and `token::KEYWORDS` hold spelling-to-token entries outside
 the scanning implementation. Adding a fixed token requires an enum variant and
 a table entry, not a change to scanning control flow. The operator table is
 longest-first so the scanner takes the first match without sorting at runtime.
-Keyword lookup follows scanning of a complete identifier.
+Keyword lookup follows scanning of a complete identifier and is case-sensitive.
+The keywords are `def`, `let`, and `type`; longer names such as `define` and
+`let_value` remain identifiers. All three have standalone declaration entry points.
+
+`->` is one `Arrow` token, not a minus followed by `>`. Two-character boolean,
+equality, and comparison operators likewise take priority over their prefixes.
+
+Path qualification uses a single `::` token, so whitespace or comments cannot
+split the separator into a path operator. The operator table prefers `::` to the
+single `:` token used in record properties. `..` is one token for record openness,
+preferred over the single `.` used in projections. Numeric scanning retains a
+decimal point inside its literal token. These tokens do not themselves parse
+paths, projections, or records, or change automatic delimiter grouping.
 
 ## Scanning
 
@@ -57,6 +84,17 @@ Comment openers take priority over `/`. Line comments exclude the terminating
 CR or LF, leaving line endings to whitespace scanning. Block comments track
 nesting with a depth counter, so nested comments do not consume call-stack space.
 Whitespace runs and individual comments remain separate trivia tokens.
+
+Numeric scanning starts at an ASCII digit and optionally consumes a dot followed
+by another digit run. Minus signs and slashes are separate operator tokens,
+regardless of surrounding trivia. Thus `1-2` is integer, minus, integer, and
+`1/2.3` is integer, slash, decimal. Comment openers remain intact: `1//2` starts
+a line comment after integer `1`, and `1/*2*/` retains a block comment.
+
+This context-independent vocabulary lets type parsing combine tokens into signed
+and rational singleton types while value parsing assigns subtraction, negation,
+and division structure. It avoids making whitespace select a different numeric
+construct. Neither scanning nor parsing converts values or checks denominators.
 
 Token recognition is not validation of a larger construct. For example, `12e3`
 becomes an integer and an identifier rather than an invalid number. Grammar
@@ -102,8 +140,10 @@ a missing closer. Diagnostics are ordered by primary span start byte, not the
 related opener. At a shared position, lexical errors come first, and grouping
 errors retain recovery order, innermost first when groups finish together.
 Lexical error data and relative order are preserved; no errors are deduplicated.
+Type parsing merges a third stream after grouping, with grammar errors following
+both earlier stages on ties. Grammar errors retain their emission order too.
 
-Scanning and grouping each emit errors at nondecreasing primary positions.
+Scanning, grouping, and type parsing emit errors at nondecreasing primary positions.
 `merge_diagnostics` combines these streams with a stable linear merge rather
 than sorting the result. Consuming both vectors keeps diagnostic data intact
 without allocating syntax IDs. When either stream is empty, the other vector
@@ -136,11 +176,17 @@ Dropping a tree therefore does not recurse through its nesting. Tree debug outpu
 shows the root ID and counts; node debug output shows kind and child IDs without
 expanding descendants or spans.
 
-`CstKind` distinguishes the root from a delimiter group. The root covers all
-source text, including trivia and empty input. A group's opening delimiter is
-its first child. A present closing delimiter is its last child and is also
-referenced by completion metadata, not duplicated as a second leaf. An absent
-closer is represented by `None` and contributes no synthetic token or text.
+`CstKind` distinguishes the root, delimiter groups, type and value declaration
+grammar nodes, error regions, and expression and literal-value nodes.
+The root covers all source text, including trivia and empty input. A group's
+opening delimiter is its first child. A present closing delimiter is its last
+child and is also referenced by completion metadata, not duplicated as a second
+leaf. An absent closer is represented by `None` and contributes no synthetic
+token or text.
+Generic argument and type parameter lists use the same real-delimiter accessors;
+their `<` is the first child, with preceding trivia attached to the segment or
+enclosing definition/annotation instead.
+Other grammar nodes expose their structure through source-ordered children.
 
 Token IDs precede node IDs, so lookups can distinguish them by index range.
 Private node fields and arena writes preserve one tree without shared children
@@ -149,7 +195,7 @@ storage fields in `cst/mod.rs`.
 
 ## Group construction
 
-`cst/group.rs` makes one iterative pass with a stack of open groups. Each stack
+`cst/group/mod.rs` makes one iterative pass with a stack of open groups. Each stack
 entry, or frame, accumulates child IDs until its closer arrives. Completing a
 group allocates its node and attaches the new ID to its parent. Children are
 therefore allocated before parents, with the root last, even for empty input.
@@ -185,7 +231,7 @@ without depending on grammar or formatting conventions.
 ## Leaf traversal
 
 `Cst::leaves(id)` creates a lazy, source-ordered iterator, `Leaves`, implemented
-in `cst/leaves.rs`. It borrows the tree and keeps one iterator over child IDs
+in `cst/leaves/mod.rs`. It borrows the tree and keeps one iterator over child IDs
 per active nesting level. These iterators remember where to resume after a
 nested group instead of copying all unvisited sibling IDs onto a stack.
 
@@ -197,3 +243,537 @@ descendant references rely on the private tree invariants.
 Traversal neither clones tokens nor allocates source spans. Dropping a partially
 consumed iterator drops only its stack, without walking the remaining tree or
 recursively dropping nodes.
+
+## Tree inspection
+
+`Cst::tree(id)` returns a borrowed `RenderedTree` for formatting a whole tree,
+subtree, or single token. It separates expanded inspection output from the compact
+`Debug` implementations: callers explicitly choose when to expose source text.
+Node kinds and token labels show structure, while quoted source slices preserve
+spellings and escape control characters. Incomplete groups carry a missing-closer
+annotation, not a synthetic token. This also applies to incomplete generic
+argument and type parameter lists in a grammar-parsed CST.
+
+The renderer in `cst/tree/mod.rs` streams directly to the formatter with a stack of
+borrowed child iterators. It neither clones tokens nor allocates syntax IDs or an
+intermediate output string. Traversal state follows nesting depth; formatting
+work follows output size, including indentation. Deeply nested input can therefore
+produce much more output than its source length despite bounded traversal state.
+
+## Parser helpers
+
+The private parser separates type syntax into `parser/types/` and value syntax
+into `parser/values/`. Both use the same cursors, grammar events, and CST
+construction. Value declarations use the type-annotation parser for optional
+annotations and the expression parser for initializers.
+
+Recognition in the private `parser` module reads a delimiter tree without
+changing it. Its cursor stays within a root or group interior and treats nested
+groups as single items. For example, the comma in `(A, B)` cannot accidentally become a
+separator in an enclosing angle-bracketed list. A complete group's closing token
+is outside its cursor; an incomplete group ends at the recovery boundary.
+
+Lookahead ignores trivia without moving the cursor. Consumption advances over
+preceding trivia and one significant child, while raw consumed and remaining
+child ranges retain every ID. This separates recognition from decisions about
+where grammar nodes should attach whitespace and comments.
+
+The nonempty list helper consumes grammar-controlled opening, separator, and
+closing tokens, calling an item parser between them. Nested item parsers consume
+their own closers. Empty lists are errors; one trailing separator after an item
+is allowed. Successful
+item callbacks must advance to prevent stalled loops. Fixed delimiter groups
+are entered with another cursor rather than parsed as token-delimited lists.
+
+Failures carry one expected token or item category and a source span. A group
+error highlights its opener; a scope boundary uses an empty insertion span.
+The helpers return errors without rollback, recovery, or changes to the CST's
+lexical/grouping diagnostics. The grammar rules supply reporting and recovery
+policies around these strict helpers.
+
+## Expressions
+
+`parse_expression(lexed)` uses the same grouping and event-construction pipeline
+as type parsing. Its rule in `parser/values/expressions/mod.rs` combines
+primary/postfix operands with unary negation and binary operators. The public
+[`parse_expression` Rustdoc](src/parser/mod.rs) documents the supported grammar,
+caller-visible tree shapes, and recovery behavior.
+
+An `Expression` wraps one recognized form and any attached trivia. Literal and
+identifier nodes keep one original token and consumed leading trivia; names are
+not resolved. Value nodes remain distinct from type nodes using the same tokens.
+Numeric tokens already distinguish unsigned integers and decimals, so
+expression nodes do not duplicate that classification. Recognition does not
+decode strings, convert numbers, reduce rationals, or validate values.
+Malformed string tokens keep their expression shape and lexical diagnostics.
+
+The expression parser keeps pending operators on a stack instead of recursing
+through every prefix or right-hand operand. In an operand slot, a prefix minus
+is pushed without reducing an earlier operator. After a postfix operand, an
+incoming binary operator reduces pending operators that bind more tightly.
+Equal precedence also triggers reduction unless the incoming operator is `^`.
+This lets `-2^2` wrap the power and `2^-3` keep negation on the exponent.
+Comparison and equality chains nest left without deciding their validity;
+explicit grouping lets later stages distinguish `(a < b) < c` from `a < b < c`.
+
+A reduction emits a `Wrap` event after the events for its operands. The start
+and consumed end identify a suffix of source children in the same cursor scope.
+The sink moves the completed direct children at that suffix into the operator
+node; it does not shift prior events or visit operand descendants. Each operator
+is pushed and popped once, and construction visits each moved child only at its
+new parent. Long operator chains therefore take linear work even when their
+CSTs are deep. They do not consume the expression group budget.
+
+### Brace expressions
+
+`parser/values/blocks/mod.rs` chooses the grammar before entering a value brace group.
+An empty interior or an opening `name:` selects a record; other interiors
+select a block. The parser ignores trivia and examines only direct children,
+so it neither enters nested groups to classify the outer braces nor
+backtracks after an error. The lone `;` in `{;}` marks an empty block without
+changing the meaning of `{}`.
+
+Record expressions use `parser/values/records/mod.rs`, separately from record
+types in `parser/types/records/mod.rs`. A `RecordExpression` retains its original
+brace group, containing source-ordered `RecordField` nodes, punctuation,
+trivia, and any errors.
+Complete fields retain an identifier name token, a real colon, and a full
+`Expression` value; commas belong to the brace group. Keeping names as tokens
+distinguishes field labels from evaluated identifier expressions. Duplicate names
+remain in source order without assigning them meaning. Types and values share
+group/list infrastructure, but their field grammars and nesting budgets stay
+separate. Record-type openness markers do not construct or spread record values.
+
+Field recognition commits on a real name or colon, so recovery can retain
+incomplete and nameless fields without synthetic tokens. Two significant direct
+children, an identifier and `:`, identify a later field rather than a missing
+value. Record values pass that boundary to expression recognition, including
+operand and projection-name recovery. An incomplete `f.` or `f +` cannot consume
+the next field's label. The boundary applies only within the current brace scope;
+nested groups use their own rules.
+
+Block interiors loop over statements without consuming expression nesting
+depth per statement. The loop reuses declaration and expression recognition,
+then consumes at most one `;`. This preserves greedy postfix and operator
+attachment without making newlines significant. The enclosing brace group
+owns the terminator, as the root does for standalone value constructs.
+
+During block recovery, the next direct `;`, `def`, or `let` ends the current
+statement even if angle text is unbalanced. In a declaration, a temporary
+cursor end before the marker lets annotation and initializer recovery use
+their usual rules without consuming the marker. The cursor retains original
+event offsets and treats nested groups as single items. A malformed annotation
+can still consume its own initializer's `=` before that boundary.
+
+### Postfix operations and group representation
+
+Postfix recognition loops after one primary. The first suffix activates a
+provisional `PostfixExpression` event reserved before that primary; otherwise no
+chain node is allocated. Its children are the primary, `ProjectionSuffix`,
+`CallSuffix`, and `IndexSuffix` nodes in source order, with intervening trivia.
+Each suffix operates on the accumulated prefix to its left, without storing that
+receiver again under the suffix. This flat representation preserves operation
+order without shifting events, duplicating source occurrences, or adding recursive
+descent and CST depth per successive operation.
+Call arguments and indices recurse into the full expression rule, but the
+operation's receiver is already represented by the accumulated prefix.
+
+Projection suffixes retain a real dot and an identifier name token, not an
+independently evaluated identifier expression. Missing names recover at another
+identifier, a later suffix, a binary operator, or list punctuation; the dot still
+commits an incomplete suffix. Call and index suffixes retain their original
+parenthesis or bracket group, containing full expressions and local list recovery.
+Both may be empty and accept one trailing comma after an argument. Multiple
+indices remain distinct from one tuple/collection-valued index, just as call
+arguments remain distinct from tuple arguments. Receiver support and index arity
+are semantic questions, not syntax restrictions.
+
+Grouping, tuples, collections, records, and blocks retain their original fixed
+group as the sole child of `ParenthesizedExpression`, `TupleExpression`,
+`CollectionExpression`, `RecordExpression`, or `BlockExpression`.
+The wrapper and group have matching spans, with preceding trivia outside them.
+Expressions, record fields, block statements, punctuation, trivia, and recovery
+errors stay inside the group. Call and index wrappers follow the same convention.
+Unconsumed trailing trivia stays with the enclosing scope; recovery through EOF
+can instead include it in an `Error` node.
+
+Primary parentheses with an empty significant interior or a real direct comma
+are tuples; other primary parentheses are grouping. Call parentheses are never
+classified as either primary form. Unlike singleton tuple types, singleton tuple
+values require a comma, so `(x)` and `(x,)` must stay distinct. The lossless CST
+never normalizes either form away. Classification scans only direct original
+children, so nested commas cannot change the outer kind, and recovery cannot
+invent a tuple by retaining extra elements without a comma. Collections keep
+order and duplicates without choosing list or set semantics.
+
+The rule consumes a prefix, leaving punctuation and later input to its caller.
+It fails without consumption or events unless a primary or unary minus starts at
+the cursor. Empty or trivia-only input therefore produces no placeholder
+node. Shared scope recovery reports `expected expression`, retains skipped text
+under `Error`, and can resume at a later expression start. Additional significant
+input after that expression produces an end-of-input error, not another expression
+or declaration. Only a block parses successive statements; standalone value
+entry points also allow one final semicolon. Newlines remain trivia.
+Recovery before an expression starts tracks angle nesting, so expression starts
+inside skipped angle text cannot become resumption points. Once a real operator
+commits, recovery instead treats angles as comparison punctuation. Thus `a < < b`
+retains the second `<` under `Error` and resumes at `b`. A comma, closing
+delimiter, or caller-supplied boundary stops operand recovery before the boundary.
+The parser retains the operator token even if no operand can be recovered.
+
+Grouping uses single-expression scope recovery; tuples, collections, records,
+calls, and indices share the group-local comma-list recovery used by type groups.
+Blocks use a statement loop rather than the comma-list helper.
+The helper enters recognized value groups under `MAX_EXPRESSION_NESTING`,
+independently of the type budget. At 64 active expression groups, it retains the
+next group intact under `Error`, highlighting its opener without entering or
+classifying its interior. Returning from an interior restores its budget for
+following elements and suffixes. Postfix and operator chains consume none. Groups
+skipped during recovery likewise remain intact. This preserves group IDs, spans,
+delimiters, and completion metadata; parsed groups replace only interior edges.
+The same expression rule supplies value initializers. There is no fallback
+accepting arbitrary input as an expression.
+
+## Value declaration headers
+
+`parse_definition` recognizes `def` declarations, while `parse_let_binding`
+recognizes `let` bindings:
+
+```text
+Definition = "def" Identifier [ ":" TypeAnnotation ] "=" Expression
+LetBinding = "let" Identifier [ ":" TypeAnnotation ] "=" Expression
+```
+
+Both use `parser/values/declarations/mod.rs`; only the leading keyword and
+resulting CST kind differ. A declaration retains its keyword, name, optional
+`TypeAnnotation`, real colon and equals tokens, and an `Expression`, with trivia
+in source order. The annotation excludes the colon. The initializer includes
+consumed leading trivia but ends with its recognized expression. For valid input,
+trailing trivia stays outside the declaration; recovery can include it in skipped
+source. The enclosing block or standalone entry point consumes the optional
+terminator outside the declaration node. The standalone entry points reject any
+additional significant input.
+
+The header adds no recursive type depth. Its annotation delegates to the
+existing full-type rule, including type definitions with greedy bodies.
+Thus `def x: type Alias = value` consumes `= value` as the annotation definition's
+body and leaves no initializer. Group the definition itself:
+`def x: (type Alias) = 42` or `def x: (type Alias = A) = 42`.
+An ungrouped body also works when a separate initializer marker follows:
+`def x: type Alias = A = 42`. These rules apply to `let` as well.
+
+A leading keyword commits recognition, even with no remaining header. Name
+recovery synchronizes at an identifier, `:`, or `=`, preserving the two markers
+even inside skipped unbalanced angle text. A missing annotation resumes at an
+annotation start or `=`. Once an annotation starts, its existing type recovery
+rules apply. Missing `=` is diagnosed without discarding a possible expression.
+Initializer recovery retains skipped input under `Error` and resumes at an
+expression start. Repeated expectations at one boundary are suppressed; missing
+fields create no empty nodes.
+
+Keeping these headers syntactically identical separates recognition from binding
+policy. Static resolution, lexical visibility, recursion, and polymorphism
+restrictions belong to later compiler stages. In particular, parsing accepts
+type parameters on `let` annotations without implementing let-polymorphism.
+
+## Types, type definitions, and type annotations
+
+`parse_type(lexed)` groups input and recognizes these rules:
+
+```text
+Type             = Union
+Union            = Intersection { "|" Intersection }
+Intersection     = TypeAtom { "&" TypeAtom }
+TypeAtom         = TypeRef | TypeDefinition | Tuple | Collection | FunctionType | Record
+                 | StringLiteral | NumericSingleton
+NumericSingleton = [ "-" ] ( Decimal | Integer [ "/" Integer ] )
+Tuple            = "(" [ Type { "," Type } [ "," ] ] ")"
+Collection       = "[" [ Type { "," Type } [ "," ] ] "]"
+FunctionType     = Tuple "->" Type
+Record           = "{" [ RecordItem { "," RecordItem } [ "," ] ] "}"
+RecordItem       = Property | ".."
+Property         = Identifier ":" Type
+TypeRef          = TypeSegment { "::" TypeSegment } [ Tuple ]
+TypeSegment      = Identifier [ GenericArguments ]
+GenericArguments = "<" Type { "," Type } [ "," ] ">"
+```
+
+For example, `module::Outer<A, B<C>>::Inner<D>` has three path segments, and each
+segment can supply its own generic arguments. Argument lists must be nonempty
+and may end with one trailing comma. This grammar recognizes spelling and structure only;
+it does not resolve names or decide how many arguments a named type accepts.
+
+Tuples contain full types: `(Foo, type Bar<A>, Baz | Qux)` has three elements.
+They may be empty (`()`) or end with one trailing comma. Singletons `(Foo)` and
+`(Foo,)` denote the same type as `Foo`, so singleton tuples also express grouping. The syntax
+parser retains all tuple nodes, including singletons; semantic normalization
+belongs to later stages.
+
+Collections use bracket groups containing full types. Their elements share the
+tuple comma-list parser and local recovery, while a separate `Collection` wrapper
+keeps them distinct from tuples. Empty and singleton collections keep that wrapper;
+no normalization to an element type occurs. Source order and duplicates remain
+available for later interpretation, without choosing list/set, uniqueness, or
+length semantics. Full-type elements retain ordinary precedence and greedy
+function-return and definition-body parsing; collection commas and the group's
+closing boundary end those elements.
+Collection types are neither reference suffixes nor function-type parameter tuples.
+
+Function types use a tuple as their parameter list: `() -> R`, `(A) -> B`, or
+`(A, B,) -> C`. A return is a complete `Type`, so `(A) -> B | C & D` includes the
+union and intersection in its return. This also makes arrows right-associative:
+`(A) -> (B) -> C` means `(A) -> ((B) -> C)`. To combine the whole function type
+with another operand, group it: `((A) -> B) | C`. In `X | (A) -> B | C`, the
+outer union contains `X` and a function type whose return is `B | C`.
+Only a tuple type atom can introduce a function type. A reference's tuple suffix
+and a type definition's header tuple remain distinct syntax, so `A -> B` and
+`Foo(A) -> B` are invalid. Parameter tuple elements and return types use the
+full type grammar, including type definitions, nested function types, and
+record types. The parameter tuple contains types, not names or annotations.
+
+Record properties use the full type grammar: `{ foo: A | B, bar: type C }`.
+They may be empty or contain `..` markers, with optional trailing commas.
+`{}` is closed and `{ .. }` requests openness, but the syntax parser imposes no
+placement or multiplicity restriction on markers. It accepts
+`{ foo: A, .., bar: B, .., }` and retains duplicate property names for later
+semantic checks. Property names must be identifiers, not strings or expressions.
+
+String and numeric literals denote singleton types, each containing exactly one
+value. For example, `"open" | "closed"` and `42 | -1.5 | -1/2` are unions of
+singleton types. Literals use the same atom precedence and type positions as
+references, so `Box<"tag", 42>` and `{ kind: "circle", scale: -1/2 }` need no
+context-specific rules. Literals have no path, generic-argument, or tuple suffix.
+
+A reference may end in one tuple after its entire path, as in `Corge(Quxx, Foo)`
+or `module::Outer<A>::Inner<B>(C, type D)`. The tuple is not part of a path
+segment, so no further `::` or generic arguments follow it. Trivia before a
+suffix does not stop attachment: `Foo (Bar)` is one reference with a tuple, not
+two tuple elements with a missing comma. These are syntax rules only; the parser
+does not assign meaning or check arity for the suffix.
+
+`parse_type_definition(lexed)` recognizes one `DefinitionInput`, using the same
+`Type` rule for an explicit body:
+
+```text
+TypeDefinition = "type" Identifier [ TypeParameters ] [ Tuple ] [ "=" Type ]
+TypeParameters = "<" [ Identifier { "," Identifier } [ "," ] ] ">"
+DefinitionInput = TypeDefinition | "(" DefinitionInput [ "," ] ")"
+```
+
+For example, `type Pair<A, B> = Tuple<A, B>` declares two parameter names;
+`type Unit<> = Core::Unit` declares none. An absent list and an explicitly empty
+list are both valid and remain distinct in the CST. Parameters contain single
+identifiers, not qualified names or nested types; a trailing comma is allowed
+after a name.
+Parameter declarations have their own `TypeParameters` node kind, distinct from
+the body's `GenericArguments`. Their binding and semantic "forall" interpretation,
+duplicate-name checks, and resolution of body references belong to later compiler
+stages. Syntax parsing preserves declarations without performing those checks.
+
+An optional tuple follows the parameters, before any `=` body. It uses the same
+tuple rule as standalone and reference-suffix tuples, so its elements are full
+types, including nested definitions: `type Foo<A, B>(Bar, type Baz)`. It can be
+empty and is independent of the optional body, as in `type Baz(Qux) = Corge`.
+Bodies are optional in all positions, including the standalone definition entry
+point, which accepts `DefinitionInput`. The type parser accepts definitions as
+operands everywhere, including generic arguments. Thus `type boolean = type true
+| type false` is parsed without adding syntax restrictions for enum variants or
+declarations in inappropriate contexts; those checks and scoping are deferred.
+
+Every comma-separated list allows one trailing comma after an element. A closer
+after that comma ends the list, so this adds no ambiguity or empty element:
+`Foo<A,>` and `(A,)` each contain one item, while `Foo<,>` and `(,)` are errors.
+Repeated commas and missing infix operands remain errors. Standalone definition
+wrappers follow the same singleton rule, accepting `(type Foo,)` but not a tuple
+of multiple definitions. Commas and any following trivia remain in the CST.
+
+Unions and intersections keep operands as siblings, not binary operator trees.
+Their `Union` and `Intersection` CST kinds are emitted only when the corresponding
+operator occurs. Intersections bind more tightly than unions: `A | B & C` means
+`A | (B & C)`. This matches TypeScript's `parseUnionTypeOrHigher`, which calls
+`parseIntersectionTypeOrHigher` for each operand (see the
+[TypeScript 5.9.3 compiler](https://unpkg.com/typescript@5.9.3/lib/typescript.js)).
+Singleton tuples can override that precedence: `(A | B) & C`.
+
+A definition's explicit body is a complete `Type`, so `A | type B = C | D` has
+two outer operands: `A` and a
+definition whose body is `C | D`. Parentheses change the association:
+`A | (type B = C) | D` has three outer operands. Fixed-group interiors get their
+own cursors, so commas, pipes, or definitions inside them cannot leak into an
+enclosing list or union. The standalone definition entry point permits wrappers
+around one definition, not a union or intersection of definitions.
+Those wrappers are singleton tuples, with the same `Tuple` CST kind used by the
+type parser. Multi-element tuples require the type entry point. A comma ends a
+definition body within a tuple or collection: `(type A = B | C, D)` and
+`[type A = B | C, D]` each have two elements, with `B | C` as the first element's
+body.
+An explicit body also remains greedy inside an intersection: `A & type B = C | D`
+means `A & (type B = (C | D))`.
+
+`parse_type_annotation(lexed)` recognizes a separate rule:
+
+```text
+TypeAnnotation = [ TypeParameters ] Type
+```
+
+An annotation excludes the declaration's preceding `:` and wraps a full type,
+not just a reference. `<T> (T) -> T`, `<> A | B`, and an unprefixed `Int` are
+valid. `TypeAnnotation` retains optional `TypeParameters` and a `Type` child,
+with original trivia and any recovery errors. Its prefix is not a type atom:
+`parse_type` does not accept `<T> (T) -> T`. This separates annotation parameter
+declarations from ordinary nested types without imposing semantic restrictions
+on polymorphism. Parameter constraints are not supported; duplicate-name checks
+and parameter binding belong to later stages.
+
+The core type rules live in `parser/types/mod.rs`. Record and function types
+have separate parsers in `parser/types/records/` and `parser/types/functions/`.
+Type definitions and type annotations share the identifier-only type parameter
+parser in `parser/types/parameters/`. The type-reference, union, and
+intersection parsers loop over siblings rather than building binary trees.
+Type arguments, tuple and collection element types, record property types,
+type-definition bodies, and function return types call back into the type
+parser. Angle-delimited lists own their delimiters, while tuple, collection,
+and record interiors use separate cursor scopes.
+Parsers consume one prefix within a cursor's
+scope; each public entry point diagnoses extra significant input after its construct
+and retains it in an error node. Seeing `::` or `<` commits to completing that
+construct, rather than accepting the prefix before it when the remaining
+construct is malformed.
+
+String rules wrap one original token in `StringLiteralType`; numeric singleton
+rules retain an optional minus, an unsigned number, and an optional slash/integer
+denominator under `NumericLiteralType`. Leading and inter-token trivia stay
+inside the node. Explicit grammar nodes distinguish type use without changing
+token identities or storing decoded values. Numeric tokens retain their `Integer`
+or `Decimal` variant and original zeros; `1`, `01`, `1.0`, and `1/1` remain distinct
+syntax. Trivia may separate every singleton component. A real minus or slash
+commits the singleton even when its required number is missing. Even `1/0` is
+accepted without a denominator check. Lexically malformed strings retain their
+literal-type shape and existing diagnostics; recognition does not validate spelling
+again.
+Literal decoding, numeric conversion, and singleton-type interpretation belong
+to later stages.
+
+Shared support in `parser/grammar.rs` records start and finish events at raw
+cursor positions, plus explicit group-entry and group-exit events. Positions are
+ordered within each scope, not across different group interiors. These events
+describe grammar ranges without allocating source IDs or changing the delimiter
+tree. Ranges refer to original children, so punctuation and trivia
+remain available for CST construction. A flat event vector also avoids recursive
+ownership of parser output. After the cursor drops, `parser/build.rs` consumes
+the events with an explicit stack. Each gap between boundaries supplies raw
+children to exactly one node; completed grammar children attach by ID. Group
+events push a scope with its own raw children and grammar frames. On exit, its
+original opener, parsed interior, remaining trivia, and real closer replace the
+original group's child edges without changing its identity, span, or completion
+metadata. The sink appends grammar nodes and spans together and replaces the
+original root's child edges.
+
+Each recognized tuple, collection, or record adds a `Tuple`, `Collection`, or
+`Record` wrapper whose sole child is the original fixed group. Its span matches
+the group's span, leaving preceding trivia outside the wrapper. Elements live
+inside that group alongside commas and trivia.
+Keeping the group under a wrapper preserves its identity and structural kind
+instead of reclassifying or duplicating it; all group sizes therefore follow one
+representation and parsing path.
+Record interiors contain `RecordProperty` nodes and real `..` tokens in source
+order, not a map or an open/closed flag. This preserves duplicate names and every
+marker occurrence without performing semantic validation. Tuple, collection, and
+record lists share the group-local comma-list recovery helper; their individual
+grammar rules still recognize their own items.
+Empty tuple, collection, and record interiors create no element nodes; their real
+delimiter tokens keep the wrapper and group nonempty as CST nodes. A suffix is
+a direct `Tuple` child of its `TypeRef` or `TypeDefinition`, separate from reference segments, parameter
+declarations, and the definition's optional body. Keeping an explicit empty
+suffix distinct from an absent one leaves interpretation to later stages.
+
+For a tuple type atom, recognition reserves a placeholder event before parsing
+the tuple. A following `->` turns it into a `FunctionType` start event;
+otherwise it allocates no node.
+This distinguishes tuples from function types without backtracking or moving
+events. A `FunctionType` retains the parameter `Tuple`, its real arrow, and the
+return `Type` as children, with leading/intervening trivia. The parameter tuple
+keeps its original group, span, and delimiters.
+
+The root ID and all previously allocated spans stay valid, with no detached arena
+nodes or duplicated token occurrences. Grammar nodes can be allocated after the
+root or enclosing group, unlike grouping's child-before-parent allocation order.
+Union and intersection rules share an infix-chain helper. Each reserves a
+provisional event before its first operand and activates it only if its operator
+follows. Otherwise the sink ignores the marker.
+This avoids moving previously emitted events or allocating redundant singleton
+union or intersection nodes.
+
+Start/finish events and scope switches remain balanced during recovery; operator
+wrap events consume completed suffixes within the same scope. Leading trivia
+enters the range of the construct that consumes it, and trailing trivia stays
+with the cursor unless subsequent punctuation or recovery consumes it. Argument-
+and parameter-list events begin at `<`, so the real opener is their first child.
+Empty placeholder nodes are never emitted; a missing segment, argument, or closer
+is represented by a diagnostic, not synthesized syntax.
+
+### Recovery and depth limits
+
+Rules report one expected token or item category at a time. Path recovery resumes
+at an identifier or `::`, without consuming an enclosing `|`, `&`, comma, or `>`.
+Intersection recovery leaves union pipes for the union rule. Both infix rules
+leave list punctuation and group boundaries for their owners. Tuple and collection
+recovery resumes at a type start or comma, with each group's closer outside its
+cursor. Stray `>` tokens are skipped rather than treated as fixed-group
+boundaries. Argument recovery resumes at any type start, comma, or `>`; a missing
+comma can therefore retain the next argument rather than discarding it. Skipped
+fixed groups stay atomic, and skipped angle lists use an iterative depth counter
+so their internal commas cannot become outer synchronization points. Skipped ranges become `Error`
+nodes. Initial recognition errors change no events, while committed constructs
+complete their events after local recovery. The root suppresses an extra
+end-of-input error at a token already explained by a missing path segment.
+
+An arrow commits a tuple atom to a function type even when its return type is missing.
+Return recovery resumes at a type start, comma, or `>` without consuming an
+enclosing list separator or closer. Over-depth returns are retained iteratively,
+including their infix operators, rather than recursively recognized. If the
+parameter tuple already exceeded the depth limit, its return is skipped without
+a second diagnostic for that rejected function type.
+
+Record-property recovery preserves commas, markers, and a visible next
+`name :` property when a type is missing. This two-item lookahead stays inside
+the current brace scope. A bare colon can resume a property with a missing name,
+retaining its value; it still produces a syntax diagnostic.
+
+Definition headers preserve a tuple suffix, visible `=`, or following `type`, even
+inside unbalanced skipped angle text. This lets an incomplete parameter list
+finish without discarding the suffix or body, or treating a second declaration
+as more parameters. Other skipped fixed groups remain atomic. Header recovery avoids repeated expectations at one
+boundary; missing fields still produce no empty placeholder nodes. Parameter
+recognition loops over identifiers and never invokes the type parser; header
+tuples and explicit bodies do, so parameter declarations do not consume the
+recursive nesting budget.
+Header recovery also preserves `|` and `&`, allowing an incomplete declaration in
+a union or intersection to finish before the next operand.
+
+Shared parameter recognition accepts a caller-selected hard recovery boundary,
+which applies even inside skipped unbalanced angle text. Annotation lists
+preserve non-identifier type starts, including tuple/function groups, collections,
+records, literals, and `type`, so a missing `>` need not discard the following type.
+Identifiers remain ambiguous with additional parameter names and stay list-local.
+A leading `<` commits to an annotation; missing types produce diagnostics, not
+empty nodes. Recovery before the annotation's type starts leaves `=`, commas, and
+angle closers for enclosing syntax. Once a type starts, ordinary type-local
+recovery applies. Type-definition parsing still consumes a visible `=`
+as its body marker; grouping the definition itself, as in `<T> (type Alias)`,
+leaves a subsequent `=` outside the annotation.
+
+Recursive recognition is bounded by `MAX_TYPE_NESTING` (64 active constructs).
+Argument lists, tuple/collection/record interiors, definition bodies, and function
+returns share this budget;
+flat unions and intersections, paths, literal types, parameter declarations, and
+annotation wrappers do not consume it. Rejected lists and bodies are skipped
+iteratively, while rejected fixed groups stay atomic under an error node. The
+budget is restored for following operands and arguments. CST construction, leaf traversal,
+rendering, and destruction remain iterative regardless of rejected input depth.
+
+Focused grammar errors use the next token's span, only a fixed group's opener,
+or a zero-width scope boundary. Nesting-limit errors highlight the rejected `<`,
+tuple/collection/record opener, or first body/return item.
+Monotone consumption keeps grammar diagnostics ordered, allowing a stable linear
+merge with existing lexical/grouping errors without sorting or deduplication.

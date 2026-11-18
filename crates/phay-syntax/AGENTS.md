@@ -1,31 +1,59 @@
 # phay-syntax
 
-The phay language's tokenizer and delimiter grouper. Grouping builds a lossless
-concrete syntax tree (CST), including malformed input. Grammar parsing is not
+The phay language's tokenizer, delimiter grouper, type/annotation/declaration
+parsers, including blocks, postfix expressions, unary negation, and binary operators.
+Grouping and parsing build lossless concrete syntax trees (CSTs), including
+malformed input. Other expression and type forms and whole programs are not
 implemented.
 
 ## Module map
 
 The token, source, diagnostic, and CST modules are public. `Cst` and `group` are
-re-exported at the crate root, alongside `lex` and `Lexed` from the private lexer
-module.
+re-exported at the crate root, alongside `lex`, `Lexed`, `parse_type`,
+`parse_type_definition`, `parse_type_annotation`, `parse_definition`,
+`parse_let_binding`, `parse_expression`, `MAX_TYPE_NESTING`, and
+`MAX_EXPRESSION_NESTING` from the private lexer and parser modules.
+
+Keep `lexer` and `parser` private and preserve the crate-root entry points.
+Do not expose implementation modules to create documentation namespaces.
 
 | Module | Responsibility |
 | --- | --- |
-| `src/token.rs` | Token and delimiter definitions; static vocabulary and delimiter-pair tables. |
-| `src/source.rs` | Immutable source text, UTF-8 byte spans, and append-only CST ID allocation. |
-| `src/cst/mod.rs` | Arena-backed root/group storage and read-only access. |
-| `src/cst/group.rs` | Iterative, bottom-up grouping and delimiter recovery. |
-| `src/cst/leaves.rs` | Lazy, source-ordered token-ID traversal for roots, groups, and single tokens. |
-| `src/diagnostic.rs` | Lexical/grouping diagnostic data and short messages. |
-| `src/lexer.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
+| `src/token/mod.rs` | Token and delimiter definitions; static vocabulary and delimiter-pair tables. |
+| `src/source/mod.rs` | Immutable source text, UTF-8 byte spans, and append-only CST ID allocation. |
+| `src/cst/mod.rs` | Arena-backed node storage, grammar-node allocation, and read-only access. |
+| `src/cst/group/mod.rs` | Iterative, bottom-up grouping and delimiter recovery. |
+| `src/cst/leaves/mod.rs` | Lazy, source-ordered token-ID traversal for whole trees, subtrees, or single tokens. |
+| `src/cst/tree/mod.rs` | Borrowed, streaming tree rendering with escaped token text and missing-closer annotations. |
+| `src/diagnostic/mod.rs` | Lexical/grouping/grammar diagnostic data, short messages, and stable merging. |
+| `src/lexer/mod.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
+| `src/parser/mod.rs` | Public single-construct entry points and private cursor/list helpers. |
+| `src/parser/types/mod.rs` | Union/intersection/reference/tuple/collection/literal rules, permissive definition operands, and local recovery. |
+| `src/parser/types/annotations/mod.rs` | Optional type parameter prefixes followed by full types, with annotation-local recovery. |
+| `src/parser/types/definitions/mod.rs` | Type-definition headers, optional bodies, and local recovery. |
+| `src/parser/types/functions/mod.rs` | Tuple-prefixed function types, full return types, and local recovery. |
+| `src/parser/types/parameters/mod.rs` | Identifier-only type parameter lists shared by type definitions and annotations. |
+| `src/parser/types/records/mod.rs` | Record types with identifier properties, full property types, and `..` markers. |
+| `src/parser/values/mod.rs` | Internal entry points for expressions and value declarations. |
+| `src/parser/values/blocks/mod.rs` | Brace disambiguation, block statements, and optional terminators. |
+| `src/parser/values/declarations/mod.rs` | Shared `def`/`let` headers, optional type annotations, expression initializers, and local recovery. |
+| `src/parser/values/expressions/mod.rs` | Primary/postfix expressions, iterative operator recognition, and local recovery under the expression nesting budget. |
+| `src/parser/values/records/mod.rs` | Record expressions with identifier fields, full expressions, and recovery within each brace group. |
+| `src/parser/grammar.rs` | Shared grammar events, recovery state, and iterative synchronization helpers. |
+| `src/parser/build.rs` | Iterative grammar-node construction from balanced boundaries and completed-operand wrap events. |
 
 ## Maintenance boundaries
 
 - Keep this crate specific to phay syntax. Do not add name resolution, type
   checking, semantic validation, or a dependency on `phay-typing`.
 - Keep vocabulary tables outside the scanning implementation.
-- Add fixed token variants and spelling entries in `src/token.rs`. Keep
+- Represent numbers as `Token::NumericLiteral`, with `NumericLiteral` retaining
+  unsigned integer/decimal classification and exact spelling. Keep `-` and `/`
+  separate from numeric tokens; recognize comment openers before slash.
+  Types combine `["-"] (Decimal | Integer ["/" Integer])` under one numeric
+  singleton node; values use operator nodes. Do not convert numbers or validate
+  rational denominators.
+- Add fixed token variants and spelling entries in `src/token/mod.rs`. Keep
   operators longest-first and keywords alphabetical; preserve table invariant
   tests and update the exhaustive test category match for new variants.
 - Preserve exact source text, including trivia and malformed input. Every scan
@@ -40,6 +68,155 @@ module.
   leave `<` and `>` out of automatic grouping.
 - Keep `Lexed` diagnostics lexical-only. Emit delimiter errors during grouping,
   not scanning.
+- Keep parser cursors within one root or group interior; nested groups are single
+  items, and their closers are not visible as tokens in the enclosing scope.
+- Preserve raw consumed and remaining child ranges when skipping trivia for
+  recognition. Cursor helpers must not mutate tokens, spans, or CST diagnostics.
+- List-item callbacks must advance on success. The nonempty list helper rejects
+  empty lists but allows a trailing separator after an item; propagate failures without implicit
+  rollback or synchronization. Parameter declarations have a separate empty-list rule.
+- Keep parse errors focused on one expected token, item, or end of input,
+  highlighting a group opener or a zero-width boundary as appropriate. Grammar
+  entry points own reporting; grammar rules recover within their own boundaries. Do not repeat an
+  end-of-input error at a token already explained by a missing path segment.
+- Keep type-reference segments and operands within unions/intersections flat, with
+  separate parsers for grammar rules. Intersections bind tighter than unions.
+  Generic arguments, tuple/collection/record interiors, definition bodies, and
+  function returns recurse back into type parsing; leave name resolution and
+  generic arity checks to later compiler stages.
+- Parse every recognized parenthesis type group as a tuple, including singletons.
+  Keep one original group child under each `Tuple` node, with full type elements
+  inside the group. Empty tuples and trailing commas after elements are valid. Do not normalize
+  singleton tuples away in the lossless CST. The standalone type-definition entry
+  accepts only singleton wrappers around one definition, not multi-element tuples.
+- Parse bracket type groups as collections of full types. Retain one original
+  bracket group under each `Collection`, including empty and singleton collections.
+  Share tuple comma-list recovery and the recursive type budget; preserve element
+  order and duplicates without assigning collection semantics. Brackets are not
+  reference suffixes or function parameter lists.
+- Parse `Tuple "->" Type` as a function type only in type-atom positions.
+  Retain the parameter `Tuple` under `FunctionType`; reference and definition-header
+  suffixes remain tuples, not functions. Complete return types make arrows
+  right-associative and consume following unions/intersections. Emit a function
+  wrapper only when its real arrow occurs; preserve incomplete functions after
+  recovery without synthesizing return types.
+- Parse brace type groups as records. Keep one original brace group under each
+  `Record` node, with `RecordProperty` nodes and real `..` tokens in source order.
+  Property names are identifiers and values are full types. Preserve every marker
+  and duplicate property; defer placement, multiplicity, and uniqueness checks.
+- Accept string and numeric literal tokens in every type position under
+  `StringLiteralType` and `NumericLiteralType` nodes. Preserve original token
+  variants, spelling, and lexical diagnostics without decoding escapes, converting
+  numbers, or interpreting singleton types. Literals have no suffix or recursive
+  nesting cost. Numeric singleton nodes also retain separate minus/slash tokens
+  and inter-token trivia; missing numbers retain committed signs/slashes.
+  Record property names remain identifiers, not strings or numbers.
+- Keep parameter declarations distinct from type arguments. Parameters accept
+  single identifiers only, with an optional empty list and a trailing comma after
+  a name. Do not resolve parameter references or reject duplicates in syntax.
+- Keep annotation prefixes outside the type-atom grammar. `TypeAnnotation` wraps
+  optional `TypeParameters` and one full `Type`, excluding any declaration colon.
+  Share parameter recognition with definitions, but preserve non-identifier type
+  starts when an annotation's `>` is missing. Prefixes add no recursive depth.
+- Parse string and numeric value literals under `Expression` and a distinct
+  `StringLiteralExpression` or `NumericLiteralExpression` child. Keep singleton
+  type nodes separate. Preserve original tokens, leading trivia, and lexical
+  diagnostics without decoding or evaluation. Identifiers use `IdentifierExpression`
+  without name resolution. Leave trailing trivia and enclosing punctuation
+  unconsumed; expression parsing must not consume the type budget.
+  Unsupported expression forms must produce diagnostics, not opaque expressions.
+- Preserve original groups under `ParenthesizedExpression`, `TupleExpression`,
+  and `CollectionExpression`. For primary parentheses, empty significant interiors
+  or real direct commas indicate tuples; other interiors indicate grouping, even
+  during recovery. `(x)` and `(x,)` must remain distinct value forms.
+  Elements are full expressions and share group-local list recovery with types.
+- Keep record values distinct from record types: `RecordExpression` wraps its
+  original brace group, containing `RecordField` nodes with identifier name
+  tokens, real colons, and full expression values. A recovered field must retain
+  a real name or colon; list commas stay in the brace group. Preserve duplicate
+  fields without semantic checks. Empty records and one trailing comma are valid;
+  shorthand, quoted/computed names, and `..` value markers are not supported.
+  Recover at visible `name:` starts and bare colons without allowing a missing
+  value or projection name to consume a later field. Keep these boundaries local
+  to the current brace scope; nested groups use their own rules.
+- For value braces, choose a record only for an empty significant interior or
+  an opening `name:`. Decide without entering nested groups or backtracking
+  after recovery. Keep `{;}` as the empty block. Only block statements and
+  standalone value constructs allow one optional terminator; the brace group
+  or root owns it. Do not insert empty statement nodes.
+- Leave direct `;`, `def`, and `let` to the block's statement loop, even in
+  malformed angle text. When bounding a declaration's cursor, preserve its
+  original scope offsets and never treat a marker inside a fixed group as an
+  outer boundary.
+- Keep postfix chains flat under `PostfixExpression`, with one primary followed
+  by `ProjectionSuffix`, `CallSuffix`, and `IndexSuffix` nodes in source order.
+  Suffixes apply to the accumulated prefix, not a direct receiver child. Reserve
+  one provisional chain event before the primary; activate it only for a suffix.
+  Never shift prior events or recurse once per successive suffix.
+- Keep unary/binary recognition iterative. Postfix binds above `^`, then unary
+  `-`, `* / %`, `+ -`, comparisons, equality, `&&`, and `||`. Power associates
+  right; other binary forms nest left, including comparison/equality chains.
+  Wrap completed operand suffixes without shifting events, copying descendants,
+  or adding synthetic operators/operands. Leave chain validity to later stages.
+  Recover after a committed operator at the next operand start, treating angle
+  tokens as comparison punctuation. Leave commas, closers, and later fields
+  to their enclosing rules; retain skipped source under `Error`.
+- Projection names are identifier tokens after a real dot. Missing names retain
+  an incomplete suffix and recover locally, preserving binary operators, later
+  suffixes, and commas.
+  Call/index suffixes retain their original group and full expression arguments,
+  including empty lists and one trailing comma. Do not validate receiver support
+  or index arity, or conflate multiple indices with one tuple/collection index.
+- Check `MAX_EXPRESSION_NESTING` before entering grouping,
+  tuple, collection, record, block, call-argument, or index interiors. Restore its
+  budget for following elements and suffixes; flat chains themselves consume no
+  depth, nor do operator chains. Keep the type budget separate; retain rejected
+  groups atomically under `Error` without interior lookahead.
+- Share `def` and `let` header syntax, but emit distinct `Definition` and
+  `LetBinding` nodes. Keep the colon outside `TypeAnnotation` and use the same
+  expression rule as the standalone entry. Missing `=` may retain a supported
+  initializer with a diagnostic; initializer recovery resumes at expression starts.
+  Do not add these declarations to type atoms or enforce binding/recursion rules.
+  Preserve ordinary greedy type-definition bodies in annotations; grouping the
+  definition itself must leave a later `=` for the initializer.
+- Allow one trailing comma in every list, including singleton wrappers in the
+  standalone type-definition entry. Do not allow comma-only empty lists, repeated
+  commas, or missing operands. A comma before a closer adds no element node.
+- Allow one optional tuple after an entire reference path and one after a
+  definition's optional parameters, before its optional `=` body. Retain the tuple
+  as a direct child of `TypeRef` or `TypeDefinition`, not a path segment or body.
+  Trivia does not prevent suffix attachment. Do not infer suffix semantics or arity.
+- Preserve a visible `=` or following `type` while recovering definition headers,
+  even inside unbalanced skipped angle text. Preserve `|`, `&`, and tuple suffix
+  groups as well, so an incomplete parameter list does not discard later syntax.
+- Accept definitions in every type position, with optional bodies everywhere.
+  Explicit bodies consume a full following union; only an enclosing boundary
+  ends them. Leave enum scoping and contextual declaration restrictions to later
+  stages. Parameter declarations remain identifier-only, not type expressions.
+- Grammar events use raw cursor positions, not source IDs or token indices.
+  Start/finish output must be balanced, with consumed positions ordered within
+  each scope.
+  Operator Wrap events refer to an earlier raw start and the current consumed end,
+  both in the active scope. Require a nonempty suffix aligned with completed
+  direct children; never split an existing node.
+  Group-entry/exit events explicitly switch scopes; unused provisional markers
+  allocate no nodes. Emit union/intersection nodes only when their operator occurs.
+  Preserve punctuation and trivia through original child ranges. Emit only
+  nonempty nodes, and leave trivia before `<` outside argument/parameter-list nodes.
+- Keep recovery synchronization local to path/list/infix punctuation and type
+  starts. Enter parenthesis groups for tuples, bracket groups for collections,
+  and brace groups for records. Skip malformed angle lists iteratively; preserve
+  skipped ranges as error nodes. Strict list helpers themselves do not recover.
+  Intersection recovery must leave union pipes to the enclosing union parser.
+- Check `MAX_TYPE_NESTING` before entering an argument list,
+  tuple/collection/record interior, definition body, or function return type.
+  All share one budget; restore it for following elements.
+  Skip rejected lists/bodies iteratively and rejected groups atomically.
+- Materialize events only after immutable cursors drop. Retain the existing root
+  ID/span, replace its edges, and keep every old and new arena entry reachable
+  exactly once. Group scopes replace only interior edges, preserving real
+  delimiters, group IDs, spans, and completion metadata. Grammar nodes may be
+  allocated after their enclosing group or root.
 - Keep source text and allocated spans immutable. IDs are source-local indices,
   not stable identities across reparses; foreign IDs are not detected.
 - Keep the first span-table entries aligned with the token vector. Node
@@ -49,6 +226,10 @@ module.
 - Store child IDs, not recursively owned nodes. Group completion metadata must
   reference the last real closing-token child, not add another source occurrence.
 - Keep tree debug output compact and node debug output shallow and ID-based.
+- Keep expanded tree rendering in `Cst::tree`'s `Display` view, not ordinary
+  `Debug`. Stream output iteratively with borrowed child iterators; auxiliary
+  memory must follow depth, not sibling count. Escape source text, include all
+  trivia and invalid input, and annotate missing closers without synthetic leaves.
 - Keep leaf traversal iterative and lazy, using borrowed child iterators so
   auxiliary storage follows nesting depth rather than sibling count. Yield only
   real token IDs; reject out-of-range starting IDs and stay exhausted after `None`.
@@ -64,9 +245,9 @@ module.
   diagnostics zero-width there, with related opener spans. Child spans must
   cover each node contiguously, including internal trivia; roots cover the
   complete source, and only empty roots have zero-width spans.
-- Merge lexical and grouping diagnostics by primary span start byte. Preserve
-  each stream's order and prefer lexical errors on ties; grouping ties retain
-  recovery order. Keep both streams nondecreasing so merging stays linear.
+- Merge diagnostics by primary span start byte. Preserve each stream's order and
+  prefer lexical, then grouping, then grammar errors on ties. Keep each stream
+  nondecreasing so both merges stay linear; missing closers retain recovery order.
 - Keep diagnostic byte ranges outside the syntax span table so errors do not
   consume token IDs. Preserve diagnostics when consuming `Lexed` into parts.
 - Report a dangling string escape only as an unterminated string, and report an
@@ -80,13 +261,71 @@ module.
   frame stack and opener indices. Check generated balanced groups against source
   recipes, not groups inferred by the implementation being tested.
 - Add longest-match lexer regressions when introducing overlapping operator
-  spellings; the current operators are all single-byte symbols.
-- Follow the workspace rules for inline unit tests and module directories.
+  spellings. Prefer `::` to `:`, keep `..` atomic before `.`, and preserve decimal
+  points inside numeric tokens.
+- Update the renderer's exhaustive token-label match when changing vocabulary;
+  take spellings from source slices, not a second spelling table.
 - Keep implemented capabilities distinct from planned work in documentation.
+
+## Test layout
+
+Put unit tests, including macro-generated tests, and their helpers, fixtures,
+and generators in the `tests.rs` child module beside the implementation's
+`mod.rs`. Gate the child with `#[cfg(test)] mod tests;` in `mod.rs`. Tests can
+access private items through `super`; do not widen visibility for testing.
+Shared parser test helpers live in `src/parser/tests.rs`. Reserve the crate's
+top-level `tests/` directory for public-API integration tests and their support.
+Keep runnable Rustdoc examples beside the APIs they document.
+
+Proptest stores and replays regression seeds in `proptest-regressions/`,
+mirroring test source paths below `src/` with a `.txt` extension. For example,
+`src/parser/values/expressions/tests.rs` uses
+`proptest-regressions/parser/values/expressions/tests.txt`. Move the corresponding
+seed file when moving a property test module so replay continues to find it.
+
+## Documentation ownership
+
+Keep the README and crate introduction in `src/lib.rs` introductory: purpose,
+capabilities, a small example, important limits, and links to detailed Rustdoc.
+Put supported syntax and caller-visible behavior on the public entry points,
+even when their definitions live in private modules. Rustdoc exposes those
+items through their public re-exports; callers need not know the defining module.
+
+Use these authoritative homes when consolidating or extending documentation:
+
+| Topic | Public Rustdoc owner |
+| --- | --- |
+| Lexical rules, literal spellings, trivia, and lexical recovery | `lex` in `src/lexer/mod.rs`. |
+| Tokenization-result ownership, access, and transfer | `Lexed` and its methods in `src/lexer/mod.rs`. |
+| Token representations and fixed vocabulary | `Token`, `NumericLiteral`, `Delimiter`, and vocabulary constants in `src/token/mod.rs`. |
+| Delimiter grouping and its recovery | `group` in `src/cst/group/mod.rs`. |
+| Supported type forms, precedence, and grouping | `parse_type` in `src/parser/mod.rs`. |
+| Type-definition syntax, shared identifier-only parameter lists, body association, and singleton wrappers | `parse_type_definition` in `src/parser/mod.rs`. |
+| Optional parameter prefixes and annotation boundaries | `parse_type_annotation` in `src/parser/mod.rs`; link to shared type and parameter-list rules. |
+| Supported expression syntax, recovery, and validation limits | `parse_expression` in `src/parser/mod.rs`. |
+| `let` syntax and shared value-declaration header/recovery rules | `parse_let_binding` in `src/parser/mod.rs`. |
+| `def` syntax and its distinct result kind | `parse_definition` in `src/parser/mod.rs`; link to shared declaration rules. |
+| Shared recursive type-nesting limit | `MAX_TYPE_NESTING` in `src/parser/mod.rs`. |
+| Shared recursive expression-nesting limit | `MAX_EXPRESSION_NESTING` in `src/parser/mod.rs`. |
+| Losslessness, tree structure, child shapes, and delimiter access | `Cst`, `CstNode`, `CstKind`, and their items in `src/cst/mod.rs`. |
+| Leaf traversal and source reconstruction | `Cst::leaves` in `src/cst/mod.rs`; `Leaves` documents iterator-specific guarantees. |
+| Tree inspection and output layout | `Cst::tree` in `src/cst/mod.rs`; `RenderedTree` links to it. |
+| Source-local identities, UTF-8 spans, and source access | `Source`, `CstId`, `Span`, and their methods in `src/source/mod.rs`. |
+| Error categories, locations, and message/presentation boundaries | `Diagnostic`, `DiagnosticKind`, and `ExpectedSyntax` in `src/diagnostic/mod.rs`. |
+| Diagnostic availability and ordering in results | `Lexed::diagnostics` and `Cst::diagnostics` for their respective stages. |
+
+Link to shared explanations rather than repeating complete rules or examples.
+Keep the brief context needed to use each API correctly, including interactions
+such as a type-definition annotation consuming an initializer's `=`.
+Public module introductions should orient callers to capabilities and relevant
+items, not duplicate the item-level reference. Private module comments and
+private item Rustdoc remain maintenance-facing; keep implementation invariants
+beside the code and cross-module architecture/design rationale in `DETAILS.md`.
+Keep unfinished work and investigations in `IMPLEMENTATION.md`, not API guides.
 
 ## Documentation and verification
 
-- [README.md](README.md): scope and current capabilities.
+- [README.md](README.md): introductory scope, capabilities, example, and limits.
 - [DETAILS.md](DETAILS.md): design rationale and component boundaries.
 - [Implementation notes](../../IMPLEMENTATION.md): unfinished work.
 - [Documentation guidelines](../../DOC-GUIDELINES.md): audience and style.

@@ -12,8 +12,14 @@ Language features must remain useful outside mathematics, geometry, and CAD.
 ## Workspace layout
 
 - `crates/phay-syntax`: lossless tokenization, delimiter grouping with error
-  recovery, source-location storage, and syntax diagnostics; grammar parsing is
-  not implemented.
+  recovery, type parsing (references, unions, intersections, definitions, tuples,
+  collections, records, function types, and singleton types for strings and numbers),
+  standalone type annotations with optional identifier-only parameters, `def`/`let`
+  declarations with expression initializers, primary expression parsing (literals,
+  identifiers, grouping, tuples, collections, records, and blocks) with projection/call/index
+  chains, unary negation, binary operators, source-location storage, and syntax
+  diagnostics. Other expression and type forms and whole programs are not
+  implemented.
 - `crates/phay-typing`: generic representations and algorithms for
   set-theoretic types. It does not define phay's language-level types.
 - `crates/phay-typing/DETAILS.md`: architecture, design rationale, and
@@ -26,8 +32,9 @@ Language features must remain useful outside mathematics, geometry, and CAD.
 
 - Follow [DOC-GUIDELINES.md](DOC-GUIDELINES.md) for documentation audience,
   scope, writing style, and review requirements.
-- Keep Rust unit tests in an inline `#[cfg(test)] mod tests` block in the
-  source file they test, rather than in a separate test-module file.
+- In `phay-syntax`, put unit tests and their support in colocated `tests.rs`
+  child modules; see [the crate's test layout](crates/phay-syntax/AGENTS.md#test-layout).
+  In `phay-typing`, keep unit tests in inline `#[cfg(test)] mod tests` blocks.
 - Use `mod.rs` for Rust module directories (for example,
   `constraints/mod.rs`), not a module-named file beside a directory of the
   same name. Leaf modules remain in module-named `.rs` files.
