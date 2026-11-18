@@ -19,10 +19,6 @@ collections, records, and blocks with left-to-right projection, call, and index 
 unary negation, and arithmetic/comparison/equality/boolean binary operators,
 including in `def`/`let` initializers. Other expression forms and a program-level
 parser remain.
-Block evaluation, including `def` hoisting, unit for `let` statements and
-blocks containing no value-producing statements, and selection of the final
-expression or `let` result, belongs to later stages. Semicolons do not discard
-statement results.
 Keep recovery local as more grammatical contexts become available; the standalone
 type, type-definition, annotation, expression, and value-declaration entry points
 reject additional significant input rather than parsing another construct.
@@ -40,6 +36,16 @@ constants/functions and permits recursion and mutual recursion; `let` declares
 immutable lexical values visible only after declaration, with nonrecursive
 initializers and no let-polymorphism. Syntax parsing enforces none of these rules
 and retains polymorphic `let` annotations for later rejection.
+
+Implement block evaluation separately from parsing:
+
+- The compiler hoists and evaluates `def` declarations. They do not supply the
+  block's result.
+- A `let` statement yields unit, and an expression statement yields the
+  expression's value. The last `let` or expression supplies the block's value.
+  Empty blocks and blocks containing only `def` declarations yield unit.
+- A trailing semicolon does not discard a statement's value.
+
 Record property uniqueness, openness-marker placement and multiplicity, and
 property/type binding also belong to semantic analysis.
 Record-value duplicate-field rules and field binding likewise belong to semantic
@@ -65,9 +71,8 @@ tuple, collection, and record interiors, definition bodies, and function return
 types share the budget. Supporting deeper valid types requires revisiting that
 limit or replacing recursive recognition; rejected text is retained and skipped
 iteratively.
-Expression grouping, tuple/collection/record interiors, call arguments, and indices
-share a separate 64-level limit with block interiors; rejected groups remain
-intact under error nodes.
+Grouping, tuple, collection, record, block, call, and index interiors share a
+separate 64-level expression limit. Rejected groups remain intact under error nodes.
 Postfix and operator chains do not consume recursive depth.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 

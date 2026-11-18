@@ -319,6 +319,15 @@ is pushed and popped once, and construction visits each moved child only at its
 new parent. Long operator chains therefore take linear work even when their
 CSTs are deep. They do not consume the expression group budget.
 
+### Brace expressions
+
+`parser/blocks.rs` chooses the grammar before entering a value brace group.
+An empty interior or an opening `name:` selects a record; other interiors
+select a block. The parser ignores trivia and examines only direct children,
+so it neither enters nested groups to classify the outer braces nor
+backtracks after an error. The lone `;` in `{;}` marks an empty block without
+changing the meaning of `{}`.
+
 Record values use `record_expressions.rs`, separately from record types in
 `records.rs`. A `RecordExpression` retains its original brace group; that group
 contains source-ordered `RecordField` nodes, punctuation, trivia, and any errors.
@@ -329,23 +338,6 @@ remain in source order without assigning them meaning. Types and values share
 group/list infrastructure, but their field grammars and nesting budgets stay
 separate. Record-type openness markers do not construct or spread record values.
 
-In value syntax, empty braces and braces starting with `name:` select records.
-All other brace interiors select blocks. This lookahead uses only the first
-significant direct children, so nested groups and later errors cannot change the
-choice. `{;}` denotes an empty block without changing the meaning of `{}`.
-
-Block interiors loop over `def`, `let`, and expression statements. They reuse
-value declaration and expression recognition, then consume an optional `;` per
-statement. This preserves greedy postfix and operator attachment without making
-newlines significant. Semicolons are children of the brace group, or the root
-for standalone value constructs, rather than children of statements.
-During block recovery, direct `;`, `def`, and `let` end the current statement
-even if angle text is unbalanced. For declarations, a temporary cursor end
-before the next marker keeps annotation and initializer recovery from
-consuming it. The cursor retains original event offsets and treats nested
-groups as single items. This does not change type-local recovery before the
-marker, which can still consume a malformed annotation's `=`.
-
 Field recognition commits on a real name or colon, so recovery can retain
 incomplete and nameless fields without synthetic tokens. Two significant direct
 children, an identifier and `:`, identify a later field rather than a missing
@@ -353,6 +345,21 @@ value. Record values pass that boundary to expression recognition, including
 operand and projection-name recovery. An incomplete `f.` or `f +` cannot consume
 the next field's label. The boundary applies only within the current brace scope;
 nested groups use their own rules.
+
+Block interiors loop over statements without consuming expression nesting
+depth per statement. The loop reuses declaration and expression recognition,
+then consumes at most one `;`. This preserves greedy postfix and operator
+attachment without making newlines significant. The enclosing brace group
+owns the terminator, as the root does for standalone value constructs.
+
+During block recovery, the next direct `;`, `def`, or `let` ends the current
+statement even if angle text is unbalanced. In a declaration, a temporary
+cursor end before the marker lets annotation and initializer recovery use
+their usual rules without consuming the marker. The cursor retains original
+event offsets and treats nested groups as single items. A malformed annotation
+can still consume its own initializer's `=` before that boundary.
+
+### Postfix operations and group representation
 
 Postfix recognition loops after one primary. The first suffix activates a
 provisional `PostfixExpression` event reserved before that primary; otherwise no
@@ -375,13 +382,12 @@ indices remain distinct from one tuple/collection-valued index, just as call
 arguments remain distinct from tuple arguments. Receiver support and index arity
 are semantic questions, not syntax restrictions.
 
-Grouping, tuples, collections, records, and blocks retain their original fixed group as
-the sole child of `ParenthesizedExpression`, `TupleExpression`,
+Grouping, tuples, collections, records, and blocks retain their original fixed
+group as the sole child of `ParenthesizedExpression`, `TupleExpression`,
 `CollectionExpression`, `RecordExpression`, or `BlockExpression`.
 The wrapper and group have matching spans, with preceding trivia outside them.
-Expression elements, record fields, block statements, punctuation, trivia, and recovery errors
-stay inside the group. Call and index wrappers follow the same group-preserving
-convention.
+Expressions, record fields, block statements, punctuation, trivia, and recovery
+errors stay inside the group. Call and index wrappers follow the same convention.
 Unconsumed trailing trivia stays with the enclosing scope; recovery through EOF
 can instead include it in an `Error` node.
 
@@ -438,8 +444,9 @@ kind differ. A declaration retains its keyword, identifier name, optional
 in source order. The annotation excludes the colon. The initializer includes
 consumed leading trivia but ends with its recognized expression. For valid input,
 trailing trivia stays outside the declaration; recovery can include it in skipped
-source. Additional significant input is rejected by the standalone entry point.
-There is no program-level separation.
+source. The enclosing block or standalone entry point consumes the optional
+terminator outside the declaration node. The standalone entry points reject any
+additional significant input.
 
 The header adds no recursive type depth. Its annotation delegates to the
 existing full-type rule, including type definitions with greedy bodies.

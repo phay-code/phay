@@ -184,8 +184,8 @@ pub(super) fn can_descend(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool 
 /// Grouping, tuples, and calls require parentheses; collections and indices
 /// require brackets; records and blocks require braces.
 /// The wrapper starts at the opener, leaving preceding trivia with its parent.
-/// The callback recognizes a list, a grouped expression, or one standalone
-/// definition with its optional comma.
+/// The callback recognizes a list, a grouped expression, a sequence of block
+/// statements, or one standalone definition with its optional comma.
 /// Scope events retain group identity and delimiters. Beyond the recursion limit
 /// the whole group stays under Error, with no wrapper or recursive descent.
 pub(super) fn parse_group(

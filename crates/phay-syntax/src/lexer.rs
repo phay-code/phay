@@ -24,6 +24,9 @@ use crate::token::{KEYWORDS, NumericLiteral, OPERATORS, Token};
 /// not `>` followed by `=`. Whitespace or comments can separate symbols but
 /// cannot occur inside a multi-character token. The lexer makes these choices
 /// without knowing whether the tokens will be used in a type or an expression.
+/// Outside strings and comments, `;` is a [`Token::Semicolon`]. The
+/// [expression parser](crate::parse_expression) determines where it can
+/// terminate a statement.
 ///
 /// ## Numbers
 ///

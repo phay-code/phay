@@ -138,13 +138,15 @@ Do not expose implementation modules to create documentation namespaces.
   Recover at visible `name:` starts and bare colons without allowing a missing
   value or projection name to consume a later field. Keep these boundaries local
   to the current brace scope; nested groups use their own rules.
-- For value braces, choose a record only for an empty interior or an opening
-  `name:`. Otherwise choose a block. Keep `{;}` as the empty block. Block
-  statements and standalone value constructs allow one optional `;`; nested
-  expression slots do not. Keep terminators with the enclosing group or root.
-  Stop block recovery at direct `;`, `def`, and `let` tokens, including inside
-  skipped angle text. Keep declaration annotations and initializers within those
-  bounds, without treating markers inside fixed groups as outer boundaries.
+- For value braces, choose a record only for an empty significant interior or
+  an opening `name:`. Decide without entering nested groups or backtracking
+  after recovery. Keep `{;}` as the empty block. Only block statements and
+  standalone value constructs allow one optional terminator; the brace group
+  or root owns it. Do not insert empty statement nodes.
+- Leave direct `;`, `def`, and `let` to the block's statement loop, even in
+  malformed angle text. When bounding a declaration's cursor, preserve its
+  original scope offsets and never treat a marker inside a fixed group as an
+  outer boundary.
 - Keep postfix chains flat under `PostfixExpression`, with one primary followed
   by `ProjectionSuffix`, `CallSuffix`, and `IndexSuffix` nodes in source order.
   Suffixes apply to the accumulated prefix, not a direct receiver child. Reserve

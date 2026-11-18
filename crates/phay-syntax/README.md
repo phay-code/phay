@@ -15,8 +15,8 @@ input. Errors are reported separately so callers can inspect incomplete input.
   functions, and singleton types for individual strings or numbers.
 - **Parse values:** recognize literals, identifiers, grouping, tuples, collections,
   records, blocks, projection/call/index chains, unary negation, and binary operators.
-  Parse `def`/`let` declarations with optional type annotations and expression
-  initializers.
+  Parse `def`/`let` declarations and expression statements in blocks. Standalone
+  expressions and value declarations also accept an optional semicolon.
 - **Inspect source:** read tree structure, source locations, and structured
   diagnostics; reconstruct source from token leaves or format a tree view.
 

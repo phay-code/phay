@@ -113,10 +113,13 @@ pub enum CstKind {
     /// See [`crate::parse_expression`] for field inspection and recovery examples.
     RecordExpression,
     /// A block whose sole child is its original brace group.
-    /// The group contains `Definition`, `LetBinding`, and `Expression` nodes
-    /// in source order, alongside real semicolons, trivia, and any errors.
-    /// `{;}` is an empty block; `{}` is an empty record.
+    /// The group contains [`Self::Definition`], [`Self::LetBinding`], and
+    /// [`Self::Expression`] statement nodes in source order. Semicolon
+    /// terminators are separate token children of the group, not part of the
+    /// statements. Recovery can retain skipped input under [`Self::Error`].
+    /// `{;}` has no statement nodes; `{}` is an empty record.
     /// The span matches the group; delimiter accessors belong to that group.
+    /// See [`crate::parse_expression`] for an example of inspecting statements.
     BlockExpression,
     /// An identifier field name, real `:`, and full `Expression` value in a record.
     /// The name and colon are direct token children; the name is not an

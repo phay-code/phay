@@ -480,7 +480,10 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// ```
 ///
 /// Brackets above mean optional syntax, braces mean repetition, and quoted
-/// punctuation is literal.
+/// punctuation is literal. `Definition` and `LetBinding` use the declaration
+/// rules described by [`parse_definition`] and [`parse_let_binding`], without
+/// their standalone terminators. The brace selection rule below determines
+/// whether to apply `Record` or `Block`.
 ///
 /// # Operators
 ///
@@ -515,6 +518,16 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// list/set interpretation. Elements use the full expression rule. One trailing
 /// comma after an element is allowed; comma-only and repeated-comma lists are errors.
 ///
+/// # Records and blocks
+///
+/// In value positions, `{}` is an empty record and `{;}` is an empty block.
+/// Ignoring whitespace and comments, an identifier followed by `:` at the
+/// start of a brace group selects a record. All other nonempty brace groups
+/// select blocks. The parser does not look inside nested groups or retry a
+/// malformed record as a block: `{{x: 1}}` is a block containing a record,
+/// but `{x: 1;}` is a malformed record. Type positions have their own
+/// [record grammar](crate::parse_type).
+///
 /// Records use identifier names and full expression values: `{}`, `{x: 1}`, and
 /// `{point: {x: 1, y: 2}, result: compute(x)[i].value,}`. One trailing comma is
 /// allowed. Duplicate fields remain in source order; their validity and meaning
@@ -525,17 +538,16 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// [`CstKind::RecordField`] nodes with identifier tokens, colons, and value
 /// expressions. Commas belong to the brace group, not to individual fields.
 ///
-/// Empty braces select a record. Nonempty braces select a record only if their
-/// first two significant direct children are an identifier and `:`. Other
-/// brace expressions are blocks, including `{;}` for an empty block.
-///
 /// A block holds `def`, `let`, and expression statements. Each statement may end
-/// with one `;`. Otherwise the expression or initializer continues as far as
+/// with one `;`. Without it, the expression or initializer continues as far as
 /// its grammar permits: `{f (x)}` is one call, but `{f; (x)}` is two statements.
-/// Newlines are trivia. Semicolons do not terminate nested expression slots:
-/// `f(x;)` is invalid, while `f({x;})` is valid. The terminator is a token in the
-/// enclosing brace group or root, not part of the statement node.
-/// The parser does not decide a block's value or evaluate its statements.
+/// Newlines do not split calls, indices, or operator expressions. A semicolon
+/// alone does not make a statement; the lone `;` in `{;}` is an empty-block marker.
+///
+/// Semicolons terminate statements and standalone value constructs, not
+/// expressions inside an argument, index, element, record field, or grouping.
+/// `f(x;)` is invalid, while `f({x;})` is valid because the semicolon belongs
+/// to the inner block.
 ///
 /// # Postfix operations
 ///
@@ -558,6 +570,11 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// [`CstKind::UnaryExpression`] and [`CstKind::BinaryExpression`] retain each
 /// operator as a direct token child. Operands are form nodes rather than extra
 /// `Expression` wrappers. Parenthesized operands retain their grouping nodes.
+///
+/// Inside a [`CstKind::BlockExpression`]'s original brace group, statements are
+/// direct [`CstKind::Definition`], [`CstKind::LetBinding`], or
+/// [`CstKind::Expression`] children. Semicolons are separate token children of
+/// that group (or of the root for a standalone construct).
 ///
 /// [`CstKind::PostfixExpression`] stores one primary followed by
 /// [`CstKind::ProjectionSuffix`], [`CstKind::CallSuffix`], or [`CstKind::IndexSuffix`]
@@ -595,6 +612,8 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///
 /// [`parse_definition`] and [`parse_let_binding`] use the same expression grammar
 /// for initializers. These entry points parse individual constructs, not programs.
+/// The parser does not hoist declarations or evaluate statements, and does not
+/// use semicolons to decide a block's value.
 ///
 /// # Errors
 ///
@@ -623,20 +642,19 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// If there is no operand to recover, the operator node is incomplete. Neither
 /// operands nor operator tokens are synthesized.
 ///
-/// Extra significant input after the expression produces an end-of-input error,
-/// not a second root expression or declaration. Newlines are trivia, not separators.
+/// Extra significant input after the expression and its optional terminator
+/// produces an end-of-input error, not a second root expression or declaration.
 ///
-/// Record-field recovery may omit a name, colon, or value without synthesizing
-/// tokens. A bare `:` retains a nameless field. A visible `name:` in the same
+/// In a brace group already recognized as a record, recovery may omit a field's
+/// name, colon, or value. A bare `:` there retains a nameless field. A `name:` at the same
 /// brace scope starts a later field rather than supplying a missing value,
 /// operand, or projection name. For example, `{bad: a + good: 2}` retains both
 /// fields. Nested groups use their own recovery rules.
 ///
-/// In a block, a direct `;`, `def`, or `let` stops recovery in the current
-/// statement, including recovery in annotations and initializers. For example,
-/// `{ let x: Box<A; let y = 2; y }` retains both bindings and the final
-/// expression despite the missing `>` and initializer. Markers inside a nested
-/// group do not end the outer statement.
+/// In a block, recovery cannot consume the next `;`, `def`, or `let` at the
+/// block's own brace level, even with unmatched `<` tokens in an annotation.
+/// A statement may be incomplete, but later statements remain available.
+/// Markers inside a nested group do not end the outer statement.
 ///
 /// [`Cst::diagnostics`] also retains lexical and grouping errors. Malformed
 /// strings keep their literal-expression shape and lexical diagnostics without
@@ -661,7 +679,31 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///     let form = cst.node(expression).unwrap().children()[0];
 ///     assert_eq!(cst.node(form).unwrap().kind(), expected);
 /// }
-/// assert!(parse_expression(lex("{value;}")).diagnostics().is_empty());
+/// ```
+///
+/// Inspect the statements and terminators of a block after a missing `>`:
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, lex, parse_expression, token::Token};
+///
+/// let cst = parse_expression(lex("{ let x: Box<A; let y = 2; y }"));
+/// assert!(!cst.diagnostics().is_empty());
+/// let root = cst.node(cst.root()).unwrap();
+/// let expression = cst.node(root.children()[0]).unwrap();
+/// let block = cst.node(expression.children()[0]).unwrap();
+/// assert_eq!(block.kind(), CstKind::BlockExpression);
+/// let group = cst.node(block.children()[0]).unwrap();
+/// let statements: Vec<_> = group.children().iter()
+///     .filter_map(|id| cst.node(*id))
+///     .map(|node| node.kind())
+///     .collect();
+/// assert_eq!(statements, [CstKind::LetBinding, CstKind::LetBinding, CstKind::Expression]);
+/// let semicolons = group.children().iter()
+///     .filter(|id| cst.token(**id) == Some(&Token::Semicolon))
+///     .count();
+/// assert_eq!(semicolons, 2);
+///
+/// assert!(parse_expression(lex("f({value;})")).diagnostics().is_empty());
 /// assert!(!parse_expression(lex("f(value;)")).diagnostics().is_empty());
 /// ```
 ///
@@ -826,7 +868,8 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// Separate a closing `>` from the initializer's `=` so the lexer does not
 /// combine them into `>=`: write `let value: Box<Int> = 42`.
 ///
-/// The initializer uses the full [`parse_expression`] grammar. For valid input,
+/// The initializer uses the expression grammar described by [`parse_expression`],
+/// including blocks but excluding the standalone terminator. For valid input,
 /// it includes consumed leading trivia but leaves trailing trivia outside the
 /// binding. Recovery may include trailing trivia in skipped source. Extra
 /// significant input is an error, including apparent later declarations.
