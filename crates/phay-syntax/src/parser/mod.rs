@@ -49,9 +49,9 @@ pub const MAX_TYPE_NESTING: usize = 64;
 /// Grouping, tuple, collection, record, call-argument, and index interiors share
 /// this budget, independently of [`MAX_TYPE_NESTING`]. Literals, identifiers, and
 /// successive postfix operations and operator chains do not themselves consume it.
-/// A rejected group stays intact under an error node without entering its interior, and the
-/// budget is restored for following elements and suffixes. This applies to
-/// standalone expressions and `def`/`let` initializers.
+/// The parser retains a rejected group under an error node without entering its
+/// interior. The budget is restored for following elements and suffixes. It
+/// bounds group entry, not CST depth: operator nodes can nest more deeply.
 pub const MAX_EXPRESSION_NESTING: usize = 64;
 
 /// Parses one complete type into a lossless CST, recovering from malformed input.
@@ -199,11 +199,12 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 /// shape and lexical diagnostics. Even `1/0` is valid syntax; denominator checks
 /// belong to later stages.
 ///
-/// Numeric singletons use `["-"] (Decimal | Integer ["/" Integer])`, with
-/// whitespace/comments allowed between tokens: `- 2` and `1 / 2` are valid.
-/// The minus and slash remain direct token children of
-/// [`CstKind::NumericLiteralType`], not value-operator nodes. Decimal numerators,
-/// signed denominators, and repeated signs are not supported in rational types.
+/// A numeric singleton is an integer, a decimal, or two integers separated by
+/// `/`. A single optional `-` precedes the whole spelling. Trivia can separate
+/// these tokens: `- 2` and `-1 / 2` are valid, but `1/-2` and `1/2.0` are not.
+/// The original tokens remain direct children of [`CstKind::NumericLiteralType`].
+/// In contrast, [`parse_expression`] reads `-1 / 2` as division with a negated
+/// left operand.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_type};
@@ -213,12 +214,15 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 /// // Marker placement, multiplicity, and property uniqueness are semantic checks.
 /// assert!(parse_type(lex("{ x: A, .., x: B, .. }")).diagnostics().is_empty());
 ///
-/// let cst = parse_type(lex("-001/000"));
+/// let cst = parse_type(lex("-001 / 000"));
 /// assert!(cst.diagnostics().is_empty()); // No numeric conversion or denominator check.
 /// let ty = cst.node(cst.root()).unwrap().children()[0];
 /// let literal = cst.node(ty).unwrap().children()[0];
 /// assert_eq!(cst.node(literal).unwrap().kind(), CstKind::NumericLiteralType);
-/// assert_eq!(cst.source().slice(literal), Some("-001/000"));
+/// let parts: Vec<_> = cst.node(literal).unwrap().children().iter()
+///     .filter_map(|id| cst.source().slice(*id))
+///     .collect();
+/// assert_eq!(parts, ["-", "001", " ", "/", " ", "000"]);
 /// ```
 ///
 /// # Type definitions
@@ -235,6 +239,9 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 /// Recovery retains skipped input in [`CstKind::Error`] nodes and resumes at
 /// local path/list/infix boundaries, preserving later arguments where possible.
 /// Missing syntax adds no synthetic tokens or empty placeholder nodes.
+/// A minus without a number or a slash without an integer denominator retains
+/// an incomplete [`CstKind::NumericLiteralType`]. For example, `Box<1/, 2>`
+/// retains two arguments and reports the missing denominator at the comma.
 /// Additional significant input after the type is an error, not a second type.
 ///
 /// Leading trivia attaches to the construct consuming it. An argument list
@@ -473,20 +480,27 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///
 /// # Operators
 ///
-/// From highest to lowest, precedence is postfix operations, `^`, unary `-`,
-/// `* / %`, `+ -`, `< <= > >=`, `== !=`, `&&`, then `||`. Exponentiation
-/// associates right; all other binary operators associate left for CST construction.
-/// Thus `-2^2` means `-(2^2)`, `2^-3` is valid, and `a-b-c` means `(a-b)-c`.
-/// Comparison/equality chains such as `a < b < c` are accepted with left nesting;
-/// their validity belongs to later stages. Explicit grouping remains distinguishable.
+/// Precedence, from strongest to weakest:
 ///
-/// Unary and binary forms retain real operator tokens under
-/// [`CstKind::UnaryExpression`] and [`CstKind::BinaryExpression`]. Their operand
-/// children are forms, not additional `Expression` wrappers. Numeric operands are
-/// unsigned integer/decimal tokens: `1/2` and `1 / 2` both parse as division.
-/// Whitespace and comments may separate any operator from its operands.
-/// Operand types, numeric conversion, exact-division semantics, remainder signs,
-/// zero checks, and short-circuit evaluation are not implemented here.
+/// 1. Projection, call, and index
+/// 2. Exponentiation `^`
+/// 3. Unary negation `-`
+/// 4. Multiplication `*`, division `/`, and remainder `%`
+/// 5. Addition `+` and subtraction `-`
+/// 6. Comparison `<`, `<=`, `>`, `>=`
+/// 7. Equality `==`, `!=`
+/// 8. Boolean AND `&&`
+/// 9. Boolean OR `||`
+///
+/// `a^b^c` groups as `a^(b^c)`. All other binary operators associate left:
+/// `a-b-c` groups as `(a-b)-c`. Power binds more tightly than unary minus
+/// (`-2^2` groups as `-(2^2)`), but accepts a negated exponent (`2^-3`).
+/// Postfix operations bind more tightly than either: `-x.y` negates `x.y`;
+/// use `(-x).y` to project from the negation.
+///
+/// `1/2` and `1 / 2` both parse as division. Trivia can separate an operator
+/// from its operands; the [lexical rules](crate::lex) still apply to comment
+/// openers and multi-character operators.
 ///
 /// # Primary forms
 ///
@@ -525,6 +539,10 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///
 /// # Tree structure and source preservation
 ///
+/// [`CstKind::UnaryExpression`] and [`CstKind::BinaryExpression`] retain each
+/// operator as a direct token child. Operands are form nodes rather than extra
+/// `Expression` wrappers. Parenthesized operands retain their grouping nodes.
+///
 /// [`CstKind::PostfixExpression`] stores one primary followed by
 /// [`CstKind::ProjectionSuffix`], [`CstKind::CallSuffix`], or [`CstKind::IndexSuffix`]
 /// nodes in source order, with trivia. Each suffix operates on the accumulated
@@ -532,29 +550,32 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// the primary appears without a chain node, possibly as an operator operand.
 ///
 /// [`CstKind::Expression`] wraps one recognized form and consumed leading trivia.
-/// Group-based forms retain their original delimiter group; its span excludes
-/// preceding trivia, which stays with the enclosing expression, operator, or
-/// postfix chain.
+/// Group-based forms retain their original delimiter group. Trivia preceding
+/// the group stays outside the form with its enclosing node.
 /// For calls and indices, inspect the suffix's sole group child for arguments,
 /// commas, trivia, and real delimiters. Delimiter accessors on the suffix itself
 /// return `None`. Trailing trivia stays under the root unless recovery includes it
-/// in skipped source. Token variants, IDs, spans, and spelling remain unchanged;
-/// strings are not decoded and numbers are not converted, reduced, range-checked,
-/// or checked for zero denominators.
+/// in skipped source. Token variants, IDs, spans, and spelling remain unchanged.
 /// Group interiors share [`MAX_EXPRESSION_NESTING`], independently of
 /// [`MAX_TYPE_NESTING`]. Postfix and operator chains do not add recursive depth.
 ///
 /// These nodes describe values, distinct from the type nodes produced by
 /// [`parse_type`], including [`CstKind::StringLiteralType`] and
 /// [`CstKind::NumericLiteralType`] for the same spellings in type positions.
-/// Integer/decimal classification remains on the original
-/// [`crate::token::NumericLiteral`] token payload; signed/rational types combine tokens.
 ///
 /// # Limits
 ///
 /// Strings, integers, and decimals use the spellings documented by [`crate::lex`].
 /// Unary `+`, logical `!`, bitwise operators, names qualified with `::`, and
 /// function expressions are not supported.
+///
+/// Comparison and equality chains such as `a < b < c` and `a == b == c`
+/// are accepted and nest left. Unlike `(a < b) < c`, the former comparison
+/// chain contains no explicit grouping. Deciding whether such chains are valid
+/// and diagnosing them are responsibilities of later stages. The parser does
+/// not check operand types or zero divisors, decode literals, or evaluate
+/// operators. Division and remainder semantics and short-circuit evaluation
+/// are outside the syntax API.
 ///
 /// [`parse_definition`] and [`parse_let_binding`] use the same expression grammar
 /// for initializers. These entry points parse individual constructs, not programs.
@@ -566,9 +587,9 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// diagnostics remain available, including errors in trivia such as an
 /// unterminated block comment.
 ///
-/// Unsupported input produces an `expected expression` diagnostic. Recovery
-/// retains skipped source under [`CstKind::Error`] and can resume at a later
-/// expression start outside skipped groups or angle-delimited text. Grouping,
+/// If the expression cannot start, recovery reports `expected expression`,
+/// retains skipped source under [`CstKind::Error`], and can resume at a later
+/// start outside skipped groups or angle-delimited text. Grouping,
 /// tuple, collection, record, call, and index interiors recover within their own
 /// delimiter scope. Missing projection names produce an identifier expectation,
 /// preserving binary operators, later suffixes, and enclosing list separators
@@ -577,11 +598,15 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// retain tuple shape even during recovery; other primary parentheses retain
 /// grouping shape. Call parentheses are not classified as grouping or tuple values.
 /// Unsupported or depth-rejected groups stay intact under error nodes.
+///
 /// When an operator lacks an operand, the parser reports `expected expression`.
-/// It keeps unexpected tokens under [`CstKind::Error`] and resumes at the next
-/// operand start when possible, as in `a + * b`. At a comma, closing delimiter,
-/// or record-field boundary, recovery stops and retains the incomplete operator.
-/// It never synthesizes an operator or operand.
+/// It keeps unexpected tokens under [`CstKind::Error`] inside the operator node
+/// and can resume at the next operand. For example, `a < < b` retains the second
+/// `<` as skipped input and `b` as the right operand. At a comma, closing
+/// delimiter, or record-field boundary, recovery leaves the boundary unconsumed.
+/// If there is no operand to recover, the operator node is incomplete. Neither
+/// operands nor operator tokens are synthesized.
+///
 /// Extra significant input after the expression produces an end-of-input error,
 /// not a second expression or declaration. Newlines are trivia, not separators.
 ///
@@ -685,26 +710,26 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// assert_eq!(index_counts, [2, 0]); // `[i, j]`, then `[]`.
 /// ```
 ///
+/// Inspect the operator tokens and their operands in `-2^-3`:
+///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_expression, token::Token};
 ///
-/// let source = " /*lead*/ -001/000 //tail\n";
-/// let cst = parse_expression(lex(source));
+/// let cst = parse_expression(lex("-2^-3"));
 /// assert!(cst.diagnostics().is_empty());
 /// let expression = cst.node(cst.root()).unwrap().children()[0];
-/// assert_eq!(cst.node(expression).unwrap().kind(), CstKind::Expression);
-/// assert_eq!(cst.source().slice(expression), Some(" /*lead*/ -001/000"));
-/// let division = cst.node(cst.node(expression).unwrap().children()[0]).unwrap();
-/// assert_eq!(division.kind(), CstKind::BinaryExpression);
-/// assert!(division.children().iter().any(|id| cst.token(*id) == Some(&Token::Slash)));
-/// assert!(division.children().iter().any(|id|
-///     cst.node(*id).is_some_and(|node| node.kind() == CstKind::UnaryExpression)));
-/// // Division retains its tokens and zeros without evaluating or checking zero.
-/// for literal in [r#""hello""#, "42", "-1.5", "1/2"] {
-///     assert!(parse_expression(lex(literal)).diagnostics().is_empty());
-/// }
-/// assert!(parse_expression(lex("1 / 2")).diagnostics().is_empty());
-/// assert!(!parse_expression(lex("42 43")).diagnostics().is_empty());
+/// let negation = cst.node(cst.node(expression).unwrap().children()[0]).unwrap();
+/// assert_eq!(negation.kind(), CstKind::UnaryExpression);
+/// assert_eq!(cst.token(negation.children()[0]), Some(&Token::Minus));
+///
+/// // Power is the operand of the outer minus.
+/// let power = cst.node(negation.children()[1]).unwrap();
+/// assert_eq!(power.kind(), CstKind::BinaryExpression);
+/// let [base, operator, exponent] = power.children() else { panic!("expected a power") };
+/// assert_eq!(cst.source().slice(*base), Some("2"));
+/// assert_eq!(cst.token(*operator), Some(&Token::Caret));
+/// assert_eq!(cst.node(*exponent).unwrap().kind(), CstKind::UnaryExpression);
+/// assert_eq!(cst.source().slice(*exponent), Some("-3"));
 /// ```
 ///
 /// Trivia is retained even when no expression node can be produced:
@@ -773,12 +798,14 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// annotation. Headers add no recursive type depth; annotations use the shared
 /// [`MAX_TYPE_NESTING`] budget.
 ///
-/// The initializer uses [`parse_expression`]'s supported grammar, including
-/// postfix chains. For valid input, it includes consumed leading trivia but leaves
-/// trailing trivia outside the binding. Recovery may include trailing trivia in
-/// skipped source. Extra significant input is an error, including apparent later
-/// declarations. Newlines do not separate declarations; this is not a program
-/// parser. Initializer groups use [`MAX_EXPRESSION_NESTING`],
+/// Separate a closing `>` from the initializer's `=` so the lexer does not
+/// combine them into `>=`: write `let value: Box<Int> = 42`.
+///
+/// The initializer uses the full [`parse_expression`] grammar. For valid input,
+/// it includes consumed leading trivia but leaves trailing trivia outside the
+/// binding. Recovery may include trailing trivia in skipped source. Extra
+/// significant input is an error, including apparent later declarations.
+/// Newlines do not separate declarations. Initializer groups use [`MAX_EXPRESSION_NESTING`],
 /// independently of the annotation's type budget.
 ///
 /// ```
@@ -791,6 +818,8 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// let initializer = cst.node(binding).unwrap().children().iter().find(|id|
 ///     cst.node(**id).is_some_and(|node| node.kind() == CstKind::Expression)).unwrap();
 /// assert_eq!(cst.source().slice(*initializer), Some(" 42"));
+/// assert!(parse_let_binding(lex("let value: Box<Int> = -2^3")).diagnostics().is_empty());
+/// assert!(!parse_let_binding(lex("let value: Box<Int>= -2^3")).diagnostics().is_empty());
 /// assert!(!parse_let_binding(lex("let x = 42\nlet y = 43")).diagnostics().is_empty());
 /// ```
 ///

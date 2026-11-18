@@ -44,10 +44,13 @@ String literal decoding and singleton-type interpretation belong to later stages
 Literal expressions likewise retain spelling without decoding or evaluation.
 Numeric conversion and rational zero-denominator validation also belong to later
 compiler stages.
-Operator operand types, exact-division semantics, negative remainder behavior,
-short-circuit evaluation, and comparison/equality-chain diagnostics likewise
-belong to later stages. Unary `+`, logical `!`, and bitwise operators remain
-unimplemented.
+Define operator operand and result types, whether division produces exact
+rationals, and how remainder behaves for negative operands. Check for zero
+divisors outside the syntax parser. Implement short-circuit evaluation for `&&`
+and `||` when evaluation is available. Diagnose invalid unparenthesized
+comparison and equality chains above syntax parsing, using explicit grouping
+to distinguish them from parenthesized expressions. Unary `+`, logical `!`, and
+bitwise operators remain unsupported.
 Receiver support for projection, calling, and indexing, and argument/index arity
 checks likewise belong to later stages; syntax accepts empty index lists.
 Collection syntax preserves element order and duplicates; collection-type

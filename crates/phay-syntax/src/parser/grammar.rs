@@ -121,8 +121,8 @@ impl Recovery {
 /// Balanced start/finish boundaries and completed-operand wraps cover half-open
 /// ranges of original children, retaining punctuation and trivia.
 /// Consumed positions are ordered within each scope; wrap starts refer backward.
-/// GroupStart/GroupEnd explicitly
-/// switch scopes, so equal positions in different scopes mean different children.
+/// `GroupStart` and `GroupEnd` switch scopes; positions always refer to the
+/// original children of the current scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Event {
     /// An unused provisional node marker. It allocates no syntax identity.
@@ -131,9 +131,9 @@ pub(super) enum Event {
     Start { kind: GrammarKind, position: usize },
     /// Ends the most recently started node after its last consumed child.
     Finish { position: usize },
-    /// Wraps the completed suffix starting at `start`, including original gaps.
-    /// Unlike Start, this is emitted after its children. The sink moves only direct
-    /// children into the new node; no prior events or descendants are shifted.
+    /// Wraps `[start, position)` in the active frame after its child events.
+    /// The range includes raw gaps and must be a nonempty suffix starting on a
+    /// direct child boundary. Neither endpoint crosses a group scope.
     Wrap {
         kind: GrammarKind,
         start: usize,

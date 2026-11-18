@@ -14,10 +14,8 @@
 //!   collections, records, functions, and types defined by individual string or
 //!   numeric literals.
 //! - **Parse values:** [`parse_expression`] recognizes literals, identifiers,
-//!   parenthesized grouping, tuples, collections, records, and left-to-right
-//!   projection, call, and index chains.
-//!   Unary negation and binary operators use conventional arithmetic and boolean
-//!   precedence.
+//!   grouping, tuples, collections, records, projection/call/index chains,
+//!   unary negation, and binary operators.
 //!   [`parse_definition`] and [`parse_let_binding`] recognize `def` and `let`
 //!   declarations with optional type annotations and expression initializers.
 //! - **Inspect source:** use [`Cst`] for structure, source locations, diagnostics,

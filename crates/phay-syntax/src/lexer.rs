@@ -20,9 +20,10 @@ use crate::token::{KEYWORDS, NumericLiteral, OPERATORS, Token};
 /// Identifiers use `[A-Za-z_][A-Za-z0-9_]*`. Keywords match complete identifiers
 /// case-sensitively: `type` is a keyword, but `type_name` and `Type` are identifiers.
 /// See [`KEYWORDS`] and [`OPERATORS`] for the fixed vocabulary.
-/// Symbols use the longest matching spelling: `::` is preferred over `:`, and
-/// `..` over `.`. `->` is one token. A lone `.` is a [`Token::Dot`],
-/// distinct from a decimal point retained inside a numeric literal.
+/// Symbols use the longest matching spelling. For example, `>=` is one token,
+/// not `>` followed by `=`. Whitespace or comments can separate symbols but
+/// cannot occur inside a multi-character token. The lexer makes these choices
+/// without knowing whether the tokens will be used in a type or an expression.
 ///
 /// ## Numbers
 ///
@@ -30,20 +31,18 @@ use crate::token::{KEYWORDS, NumericLiteral, OPERATORS, Token};
 /// `.`. Both forms are unsigned: `-42` is a minus token and an integer token,
 /// and `123/456` is two integer tokens separated by a slash token.
 ///
-/// No whitespace or comments are allowed inside a numeric token.
-/// Comment openers remain intact: `1//text` is an integer followed by a line
-/// comment. Both numeric forms use [`Token::NumericLiteral`];
-/// [`NumericLiteral`] distinguishes their formats and retains exact spelling,
-/// including leading and trailing zeros. Values are not converted or range-checked.
+/// No whitespace or comments are allowed inside a numeric token. Both numeric
+/// forms use [`Token::NumericLiteral`]; [`NumericLiteral`] distinguishes their
+/// formats and retains exact spelling, including leading and trailing zeros.
 /// [`crate::parse_type`] recognizes signed and rational singleton types from these
 /// separate tokens; [`crate::parse_expression`] recognizes negation and division.
 ///
 /// Dots outside decimals remain separate tokens: `1.foo` is integer `1`, dot,
 /// and identifier `foo`; `1/2.3` is integer `1`, slash, and decimal `2.3`.
 ///
-/// Plus signs, exponents, digit separators, suffixes, and base prefixes are not
-/// numeric-literal forms. Such text can produce several tokens rather than one
-/// lexical error: `12e3` is an integer followed by an identifier.
+/// Plus signs, scientific notation, digit separators, suffixes, and base prefixes
+/// are not part of numeric tokens. For example, `12e3` is an integer followed by
+/// an identifier, not a single token with a lexical error.
 ///
 /// ## Strings and trivia
 ///
@@ -58,6 +57,9 @@ use crate::token::{KEYWORDS, NumericLiteral, OPERATORS, Token};
 /// runs of space, tab, CR, LF, vertical tab, and form feed. Each comment is a
 /// separate token. Block comments nest, and a `//` comment excludes its terminating
 /// CR/LF line ending, which remains whitespace.
+/// Comment openers `//` and `/*` take priority over a slash token. For example,
+/// `1//note` has no slash token. To put a comment after a slash, separate them
+/// with whitespace, as in `1 / /*note*/ 2`.
 ///
 /// # Recovery
 ///

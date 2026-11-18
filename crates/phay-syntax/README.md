@@ -12,7 +12,7 @@ input. Errors are reported separately so callers can inspect incomplete input.
   to `group` to organize parentheses, brackets, and braces into a tree.
 - **Parse types:** recognize individual types, type definitions, and annotations.
   Types include references, unions, intersections, tuples, collections, records,
-  functions, and types defined by individual string or numeric literals.
+  functions, and singleton types for individual strings or numbers.
 - **Parse values:** recognize literals, identifiers, grouping, tuples, collections,
   records, projection/call/index chains, unary negation, and binary operators.
   Parse `def`/`let` declarations with optional type annotations and expression
@@ -41,7 +41,7 @@ assert_eq!(reconstructed, source); // Includes the comment and line ending.
 - Parsers handle individual constructs, not complete programs. Expressions,
   including value initializers, do not support function expressions, unary `+`,
   logical `!`, or bitwise operators.
-- Name resolution, type checking, and semantic validation are not provided.
+- The parser does not resolve names, validate semantics, or evaluate expressions.
   This crate is specific to phay syntax and independent of `phay-typing`.
 - Recursive types and expressions have separate limits, `MAX_TYPE_NESTING`
   and `MAX_EXPRESSION_NESTING`; see their Rustdoc for recovery behavior.

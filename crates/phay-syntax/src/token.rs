@@ -106,8 +106,9 @@ pub enum Token {
 ///
 /// [`crate::lex`] retains leading and trailing zeros without numeric conversion
 /// or range checks. These variants classify spelling, not machine numeric types.
-/// Signs and fraction slashes are separate tokens. Parsers distinguish signed
-/// and rational singleton types from value operators.
+/// A leading minus and a fraction slash are separate tokens. They can be part of
+/// a [numeric singleton type](crate::parse_type) or act as
+/// [value operators](crate::parse_expression).
 /// Constructing a value does not validate its spelling.
 ///
 /// ```

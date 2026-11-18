@@ -302,20 +302,22 @@ expression nodes do not duplicate that classification. Recognition does not
 decode strings, convert numbers, reduce rationals, or validate values.
 Malformed string tokens keep their expression shape and lexical diagnostics.
 
-Operator recognition uses an explicit pending-operator stack. Precedence controls
-reduction; equal precedence reduces left except for right-associative power.
-Prefix minus stays pending below power and above multiplication, so `-2^2`
-wraps the power while `2^-3` keeps negation on the exponent. Unary and binary
-nodes keep real operators and operand forms without extra `Expression` wrappers.
-Comparison/equality chains nest left without deciding their validity; explicit
-parenthesis nodes let later stages distinguish intentional grouping.
+The expression parser keeps pending operators on a stack instead of recursing
+through every prefix or right-hand operand. In an operand slot, a prefix minus
+is pushed without reducing an earlier operator. After a postfix operand, an
+incoming binary operator reduces pending operators that bind more tightly.
+Equal precedence also triggers reduction unless the incoming operator is `^`.
+This lets `-2^2` wrap the power and `2^-3` keep negation on the exponent.
+Comparison and equality chains nest left without deciding their validity;
+explicit grouping lets later stages distinguish `(a < b) < c` from `a < b < c`.
 
-Each reduction emits a `Wrap` event after its operands, recording their raw start
-and consumed end. The sink moves the completed direct-child suffix into a new
-operator node. It never shifts prior events or walks operand descendants. Each
-child edge moves once into its parent, keeping construction linear even for deep
-left/right operator trees. Recognition and construction use no recursion per
-operator; only entering groups consumes the expression nesting budget.
+A reduction emits a `Wrap` event after the events for its operands. The start
+and consumed end identify a suffix of source children in the same cursor scope.
+The sink moves the completed direct children at that suffix into the operator
+node; it does not shift prior events or visit operand descendants. Each operator
+is pushed and popped once, and construction visits each moved child only at its
+new parent. Long operator chains therefore take linear work even when their
+CSTs are deep. They do not consume the expression group budget.
 
 Record values use `record_expressions.rs`, separately from record types in
 `records.rs`. A `RecordExpression` retains its original brace group; that group
@@ -349,8 +351,8 @@ operation's receiver is already represented by the accumulated prefix.
 Projection suffixes retain a real dot and an identifier name token, not an
 independently evaluated identifier expression. Missing names recover at another
 identifier, a later suffix, a binary operator, or list punctuation; the dot still
-commits an incomplete suffix. Call and index suffixes retain their original parenthesis or
-bracket group, containing full expression arguments and local comma-list recovery.
+commits an incomplete suffix. Call and index suffixes retain their original
+parenthesis or bracket group, containing full expressions and local list recovery.
 Both may be empty and accept one trailing comma after an argument. Multiple
 indices remain distinct from one tuple/collection-valued index, just as call
 arguments remain distinct from tuple arguments. Receiver support and index arity
@@ -386,8 +388,8 @@ Recovery before an expression starts tracks angle nesting, so expression starts
 inside skipped angle text cannot become resumption points. Once a real operator
 commits, recovery instead treats angles as comparison punctuation. Thus `a < < b`
 retains the second `<` under `Error` and resumes at `b`. A comma, closing
-delimiter, or caller-supplied boundary ends operand recovery; an incomplete
-operator still retains its real token.
+delimiter, or caller-supplied boundary stops operand recovery before the boundary.
+The parser retains the operator token even if no operand can be recovered.
 
 Grouping uses single-expression scope recovery; tuples, collections, records,
 calls, and indices share the group-local comma-list recovery used by type groups.
@@ -395,7 +397,7 @@ The helper enters recognized value groups under `MAX_EXPRESSION_NESTING`,
 independently of the type budget. At 64 active expression groups, it retains the
 next group intact under `Error`, highlighting its opener without entering or
 classifying its interior. Returning from an interior restores its budget for
-following elements and suffixes. Flat chains themselves consume none. Groups
+following elements and suffixes. Postfix and operator chains consume none. Groups
 skipped during recovery likewise remain intact. This preserves group IDs, spans,
 delimiters, and completion metadata; parsed groups replace only interior edges.
 The same expression rule supplies value initializers. There is no fallback

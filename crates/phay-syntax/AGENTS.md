@@ -47,7 +47,7 @@ Do not expose implementation modules to create documentation namespaces.
 - Keep vocabulary tables outside the scanning implementation.
 - Represent numbers as `Token::NumericLiteral`, with `NumericLiteral` retaining
   unsigned integer/decimal classification and exact spelling. Keep `-` and `/`
-  separate regardless of trivia and preserve comment openers.
+  separate from numeric tokens; recognize comment openers before slash.
   Types combine `["-"] (Decimal | Integer ["/" Integer])` under one numeric
   singleton node; values use operator nodes. Do not convert numbers or validate
   rational denominators.
@@ -186,7 +186,8 @@ Do not expose implementation modules to create documentation namespaces.
   Start/finish output must be balanced, with consumed positions ordered within
   each scope.
   Operator Wrap events refer to an earlier raw start and the current consumed end,
-  moving only the completed direct-child suffix into their node.
+  both in the active scope. Require a nonempty suffix aligned with completed
+  direct children; never split an existing node.
   Group-entry/exit events explicitly switch scopes; unused provisional markers
   allocate no nodes. Emit union/intersection nodes only when their operator occurs.
   Preserve punctuation and trivia through original child ranges. Emit only

@@ -50,6 +50,8 @@ pub(super) fn parse_expression_until(
     parse_node(GrammarKind::Expression, cursor, events, |cursor, events| {
         let mut operators: Vec<Operator> = Vec::new();
         loop {
+            // A prefix begins the pending operand; it cannot reduce a power
+            // that is still waiting for that operand, as in `2^-3`.
             while !at_boundary(cursor) && cursor.at(&Token::Minus) {
                 operators.push(Operator {
                     kind: GrammarKind::UnaryExpression,
