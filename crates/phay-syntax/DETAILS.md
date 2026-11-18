@@ -27,15 +27,15 @@ Spans are stored separately from tokens and tree nodes.
 No stage resolves names, checks types, or performs semantic validation.
 The crate is independent of `phay-typing`; a later compiler crate will consume
 both libraries. `parse_type`, `parse_type_definition`, and `parse_type_annotation`
-group lexical output and recognize one type, definition, or optionally parameterized
-annotation. Types include unions, intersections, tuples, collections, records,
-functions, and literal types for strings and numbers. These parsers add
-grammar nodes and recover locally. `parse_expression` recognizes literals,
-identifiers, grouping, tuples, collections, records, blocks, postfix chains, unary negation,
-and binary operators. Other
-type and expression forms and whole programs are not implemented.
-`parse_definition` and `parse_let_binding` recognize value declaration headers,
-using full type annotations and the same expression grammar for initializers.
+group lexical output and recognize one type, type definition, or type annotation.
+Supported forms include unions, intersections, tuple and collection types,
+record types, function types, and string and numeric singleton types.
+`parse_expression` recognizes literals, identifiers, grouping, tuple, collection,
+and record expressions, blocks, postfix chains, unary negation, and binary
+operators. `parse_definition` and `parse_let_binding` recognize `def` and `let`
+value declarations with optional type annotations and expression initializers.
+These parsers add grammar nodes and recover locally. Calls such as `f(x)` are
+supported; function expressions and whole programs are not.
 
 Tokenization, grouping, and grammar parsing are hand-written and specific to
 phay, rather than provided by a configurable parsing library.
@@ -262,6 +262,11 @@ produce much more output than its source length despite bounded traversal state.
 
 ## Parser helpers
 
+The private parser separates type syntax into `parser/types/` and value syntax
+into `parser/values/`. Both use the same cursors, grammar events, and CST
+construction. Value declarations use the type-annotation parser for optional
+annotations and the expression parser for initializers.
+
 Recognition in the private `parser` module reads a delimiter tree without
 changing it. Its cursor stays within a root or group interior and treats nested
 groups as single items. For example, the comma in `(A, B)` cannot accidentally become a
@@ -289,8 +294,8 @@ policies around these strict helpers.
 ## Expressions
 
 `parse_expression(lexed)` uses the same grouping and event-construction pipeline
-as type parsing. Its rule in `parser/expressions/mod.rs` combines primary/postfix
-operands with unary negation and binary operators. The public
+as type parsing. Its rule in `parser/values/expressions/mod.rs` combines
+primary/postfix operands with unary negation and binary operators. The public
 [`parse_expression` Rustdoc](src/parser/mod.rs) documents the supported grammar,
 caller-visible tree shapes, and recovery behavior.
 
@@ -321,15 +326,15 @@ CSTs are deep. They do not consume the expression group budget.
 
 ### Brace expressions
 
-`parser/blocks/mod.rs` chooses the grammar before entering a value brace group.
+`parser/values/blocks/mod.rs` chooses the grammar before entering a value brace group.
 An empty interior or an opening `name:` selects a record; other interiors
 select a block. The parser ignores trivia and examines only direct children,
 so it neither enters nested groups to classify the outer braces nor
 backtracks after an error. The lone `;` in `{;}` marks an empty block without
 changing the meaning of `{}`.
 
-Record values use `parser/record_expressions/mod.rs`, separately from record
-types in `parser/records/mod.rs`. A `RecordExpression` retains its original
+Record expressions use `parser/values/records/mod.rs`, separately from record
+types in `parser/types/records/mod.rs`. A `RecordExpression` retains its original
 brace group, containing source-ordered `RecordField` nodes, punctuation,
 trivia, and any errors.
 Complete fields retain an identifier name token, a real colon, and a full
@@ -439,8 +444,8 @@ Definition = "def" Identifier [ ":" TypeAnnotation ] "=" Expression
 LetBinding = "let" Identifier [ ":" TypeAnnotation ] "=" Expression
 ```
 
-Both use `parser/declarations/mod.rs`; only the leading keyword and resulting CST
-kind differ. A declaration retains its keyword, identifier name, optional
+Both use `parser/values/declarations/mod.rs`; only the leading keyword and
+resulting CST kind differ. A declaration retains its keyword, name, optional
 `TypeAnnotation`, real colon and equals tokens, and an `Expression`, with trivia
 in source order. The annotation excludes the colon. The initializer includes
 consumed leading trivia but ends with its recognized expression. For valid input,
@@ -471,7 +476,7 @@ policy. Static resolution, lexical visibility, recursion, and polymorphism
 restrictions belong to later compiler stages. In particular, parsing accepts
 type parameters on `let` annotations without implementing let-polymorphism.
 
-## Type, definition, and annotation grammar
+## Types, type definitions, and type annotations
 
 `parse_type(lexed)` groups input and recognizes these rules:
 
@@ -512,21 +517,21 @@ available for later interpretation, without choosing list/set, uniqueness, or
 length semantics. Full-type elements retain ordinary precedence and greedy
 function-return and definition-body parsing; collection commas and the group's
 closing boundary end those elements.
-Collections do not introduce reference suffixes or function parameter lists.
+Collection types are neither reference suffixes nor function-type parameter tuples.
 
 Function types use a tuple as their parameter list: `() -> R`, `(A) -> B`, or
 `(A, B,) -> C`. A return is a complete `Type`, so `(A) -> B | C & D` includes the
 union and intersection in its return. This also makes arrows right-associative:
-`(A) -> (B) -> C` means `(A) -> ((B) -> C)`. To combine the whole function with
-another operand, group it: `((A) -> B) | C`. In `X | (A) -> B | C`, the outer
-union contains `X` and a function returning `B | C`.
-Only a tuple type atom can introduce a function. A reference's tuple suffix and
-a definition's header tuple remain distinct syntax, so `A -> B` and
-`Foo(A) -> B` are invalid. Parameter elements and return types use the full type
-grammar, including declarations, nested functions, and records. Parameter names,
-annotations, and constraints are not part of this rule.
+`(A) -> (B) -> C` means `(A) -> ((B) -> C)`. To combine the whole function type
+with another operand, group it: `((A) -> B) | C`. In `X | (A) -> B | C`, the
+outer union contains `X` and a function type whose return is `B | C`.
+Only a tuple type atom can introduce a function type. A reference's tuple suffix
+and a type definition's header tuple remain distinct syntax, so `A -> B` and
+`Foo(A) -> B` are invalid. Parameter tuple elements and return types use the
+full type grammar, including type definitions, nested function types, and
+record types. The parameter tuple contains types, not names or annotations.
 
-Records contain full types as property values: `{ foo: A | B, bar: type C }`.
+Record properties use the full type grammar: `{ foo: A | B, bar: type C }`.
 They may be empty or contain `..` markers, with optional trailing commas.
 `{}` is closed and `{ .. }` requests openness, but the syntax parser imposes no
 placement or multiplicity restriction on markers. It accepts
@@ -620,16 +625,15 @@ declarations from ordinary nested types without imposing semantic restrictions
 on polymorphism. Parameter constraints are not supported; duplicate-name checks
 and parameter binding belong to later stages.
 
-Type rules have separate recursive-descent functions in `parser/types/mod.rs`;
-record and function rules live in `parser/records/mod.rs` and
-`parser/functions/mod.rs`. Definition and annotation rules live in
-`parser/definitions/mod.rs` and `parser/annotations/mod.rs`; both use
-identifier-only lists in `parser/parameters/mod.rs`. The type-reference,
-union, and intersection parsers loop over siblings rather than
-building binary trees. Generic arguments, tuple/collection elements, record
-property values, definition bodies, and function returns call back into the type
-parser. Lists own their angle delimiters, while tuple, collection, and record
-interiors use separate cursor scopes.
+The core type rules live in `parser/types/mod.rs`. Record and function types
+have separate parsers in `parser/types/records/` and `parser/types/functions/`.
+Type definitions and type annotations share the identifier-only type parameter
+parser in `parser/types/parameters/`. The type-reference, union, and
+intersection parsers loop over siblings rather than building binary trees.
+Type arguments, tuple and collection element types, record property types,
+type-definition bodies, and function return types call back into the type
+parser. Angle-delimited lists own their delimiters, while tuple, collection,
+and record interiors use separate cursor scopes.
 Parsers consume one prefix within a cursor's
 scope; each public entry point diagnoses extra significant input after its construct
 and retains it in an error node. Seeing `::` or `<` commits to completing that
@@ -683,8 +687,9 @@ a direct `Tuple` child of its `TypeRef` or `TypeDefinition`, separate from refer
 declarations, and the definition's optional body. Keeping an explicit empty
 suffix distinct from an absent one leaves interpretation to later stages.
 
-For a tuple type atom, recognition reserves a provisional function event before
-parsing the tuple. A following `->` activates it; otherwise it allocates no node.
+For a tuple type atom, recognition reserves a placeholder event before parsing
+the tuple. A following `->` turns it into a `FunctionType` start event;
+otherwise it allocates no node.
 This distinguishes tuples from function types without backtracking or moving
 events. A `FunctionType` retains the parameter `Tuple`, its real arrow, and the
 return `Type` as children, with leading/intervening trivia. The parameter tuple
@@ -723,12 +728,12 @@ nodes. Initial recognition errors change no events, while committed constructs
 complete their events after local recovery. The root suppresses an extra
 end-of-input error at a token already explained by a missing path segment.
 
-An arrow commits a tuple atom to a function even when its return is missing.
+An arrow commits a tuple atom to a function type even when its return type is missing.
 Return recovery resumes at a type start, comma, or `>` without consuming an
 enclosing list separator or closer. Over-depth returns are retained iteratively,
 including their infix operators, rather than recursively recognized. If the
 parameter tuple already exceeded the depth limit, its return is skipped without
-a second diagnostic for that rejected function.
+a second diagnostic for that rejected function type.
 
 Record-property recovery preserves commas, markers, and a visible next
 `name :` property when a type is missing. This two-item lookahead stays inside

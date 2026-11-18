@@ -6,35 +6,26 @@
 //! borrow the tree without allocating syntax IDs or changing existing diagnostics.
 //!
 //! Nonempty lists with grammar-controlled token delimiters use
-//! `delimited_nonempty`; parameter lists have their own possibly empty rule.
+//! `delimited_nonempty`; type parameter lists have their own possibly empty rule.
 //! Fixed delimiter groups instead get their own cursor;
 //! their real opener and closer are outside that cursor's input range.
 //!
-//! Public entry points group lexical input before invoking `types`, type
-//! `definitions`, `annotations`, `expressions`, or value `declarations`.
-//! Type definitions and annotations share identifier-only lists in `parameters`.
-//! Events and recovery support live in `grammar`;
+//! Public entry points group lexical input before invoking `types` or `values`.
+//! `types` recognizes types, type definitions, and type annotations.
+//! `values` recognizes expressions and `def`/`let` declarations, delegating
+//! declaration annotations to `types`. Types and expressions have separate
+//! nesting budgets but share event and recovery support in `grammar`.
 //! `build` appends grammar nodes only after immutable recognition cursors drop.
-//! `expressions` recognizes primary values and iterative postfix chains, entering
-//! value groups under a separate budget without decoding values or resolving names.
 
 use crate::cst::{Cst, CstKind};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, ExpectedSyntax as Expected};
 use crate::source::{CstId, Span};
 use crate::token::Token;
 
-mod annotations;
-mod blocks;
 mod build;
-mod declarations;
-mod definitions;
-mod expressions;
-mod functions;
 mod grammar;
-mod parameters;
-mod record_expressions;
-mod records;
 mod types;
+mod values;
 
 /// Maximum simultaneously active recursive type constructs accepted by the parsers.
 ///
@@ -59,10 +50,10 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 ///
 /// Consumes lexical output and groups fixed delimiters before recognizing type
 /// syntax. [`Cst`] describes source preservation and [`CstKind`] describes node
-/// shapes. The supported forms are references, unions, intersections, tuples,
-/// collections, functions, records, string and numeric singleton types, and type
-/// definitions. Value declarations use separate entry points; function-expression
-/// grammar is not implemented.
+/// shapes. The supported forms are type references, unions, intersections,
+/// tuple and collection types, function and record types, string and numeric
+/// singleton types, and type definitions. Value declarations use separate
+/// entry points; function-expression grammar is not implemented.
 ///
 /// # References and type arguments
 ///
@@ -122,11 +113,11 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 /// rather than grouping its element as `(A)` does. Element order and duplicates
 /// are preserved without assigning list/set, uniqueness, or length semantics.
 ///
-/// Elements use the same precedence, complete function returns, and greedy
-/// definition bodies as other type positions. The collection's commas and closing
-/// bracket bound its elements; punctuation inside nested groups stays local.
-/// Annotation-only parameter prefixes are not element types. Collections are
-/// neither reference suffixes (`A[]`) nor function parameter lists:
+/// Elements use the same precedence, complete function return types, and greedy
+/// type-definition bodies as other type positions. The collection's commas
+/// and closing bracket bound its elements; punctuation inside nested groups
+/// stays local. Type parameter prefixes are not element types. Collections are
+/// neither reference suffixes (`A[]`) nor parameter tuples for function types:
 /// use `([A]) -> B`, not `[A] -> B`.
 ///
 /// Inspect elements inside the original bracket group, not directly under
@@ -158,14 +149,14 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 /// Function types use a parameter tuple and a complete return type: `() -> R`,
 /// `(A) -> B`, or `(A, B,) -> C`. Arrows associate to the right, and returns
 /// include following unions/intersections: `(A) -> (B) -> C | D` means
-/// `(A) -> ((B) -> (C | D))`. Group the entire function to put it in a larger
+/// `(A) -> ((B) -> (C | D))`. Group the entire function type to put it in a larger
 /// union: `((A) -> B) | C`.
 ///
-/// Parameters must be parenthesized; `A -> B` is invalid. Reference and
-/// definition-header suffixes remain ordinary tuples, so `Foo(A) -> B` and
-/// `type Foo(A) -> B` are also invalid. Parameter elements use full types, not
-/// named parameters. Use [`parse_type_annotation`] for an optional generic
-/// parameter prefix; it is not part of the general type grammar.
+/// The parameter tuple is required; `A -> B` is invalid. Reference and
+/// type-definition header suffixes remain ordinary tuples, so `Foo(A) -> B`
+/// and `type Foo(A) -> B` are also invalid. Parameter tuple elements are full
+/// types, not names. Use [`parse_type_annotation`] for an optional prefix of
+/// type parameters; that prefix is not part of the general type grammar.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_type};
@@ -332,11 +323,7 @@ pub fn parse_type(lexed: crate::Lexed) -> Cst {
 ///     incomplete.node(*id).is_some_and(|node| node.kind() == CstKind::Type)));
 /// ```
 pub fn parse_type_annotation(lexed: crate::Lexed) -> Cst {
-    parse_complete(
-        lexed,
-        annotations::parse_annotation,
-        annotations::starts_annotation,
-    )
+    parse_complete(lexed, types::parse_annotation, types::starts_annotation)
 }
 
 /// Parses one type definition, optionally inside singleton tuple wrappers.
@@ -441,11 +428,7 @@ pub fn parse_type_annotation(lexed: crate::Lexed) -> Cst {
 /// assert_eq!(cst.source().slice(*body), Some(" C | D")); // Both operands belong to B.
 /// ```
 pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
-    parse_complete(
-        lexed,
-        definitions::parse_definition,
-        definitions::starts_definition,
-    )
+    parse_complete(lexed, types::parse_definition, types::starts_definition)
 }
 
 /// Parses one complete expression into a lossless CST, allowing one trailing `;`.
@@ -835,11 +818,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// assert_eq!(cst.source().slice(literal), Some(r#""bad\q""#));
 /// ```
 pub fn parse_expression(lexed: crate::Lexed) -> Cst {
-    parse_value_complete(
-        lexed,
-        expressions::parse_expression,
-        expressions::starts_expression,
-    )
+    parse_value_complete(lexed, values::parse_expression, values::starts_expression)
 }
 
 /// Parses one `let` binding with an expression initializer into a lossless CST.
@@ -970,9 +949,7 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 pub fn parse_let_binding(lexed: crate::Lexed) -> Cst {
     parse_value_complete(
         lexed,
-        |cursor, events, recovery| {
-            declarations::parse_declaration(cursor, events, recovery, &Token::Let)
-        },
+        |cursor, events, recovery| values::parse_declaration(cursor, events, recovery, &Token::Let),
         |cursor| cursor.at(&Token::Let),
     )
 }
@@ -1007,9 +984,7 @@ pub fn parse_let_binding(lexed: crate::Lexed) -> Cst {
 pub fn parse_definition(lexed: crate::Lexed) -> Cst {
     parse_value_complete(
         lexed,
-        |cursor, events, recovery| {
-            declarations::parse_declaration(cursor, events, recovery, &Token::Def)
-        },
+        |cursor, events, recovery| values::parse_declaration(cursor, events, recovery, &Token::Def),
         |cursor| cursor.at(&Token::Def),
     )
 }

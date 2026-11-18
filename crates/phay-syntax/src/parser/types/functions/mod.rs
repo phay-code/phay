@@ -1,16 +1,17 @@
 //! Tuple-prefixed function types and their complete return types.
 //!
 //! A provisional event wraps a parsed tuple only when a following arrow commits
-//! to a function. Tuple scopes and IDs stay unchanged. Return types recurse into
-//! the full type grammar under the same depth budget as lists and other bodies.
+//! to a function type. Tuple scopes and IDs stay unchanged. Return types recurse
+//! into the full type grammar under the shared type nesting budget.
 
-use super::grammar::{Event, GrammarKind, Recovery, at_parentheses, can_descend, skip_to};
-use super::{Cursor, Expected, MAX_TYPE_NESTING, ParseError, types};
+use super::{parse_tuple, parse_type, starts_type};
+use crate::parser::grammar::{Event, GrammarKind, Recovery, at_parentheses, can_descend, skip_to};
+use crate::parser::{Cursor, Expected, MAX_TYPE_NESTING, ParseError};
 use crate::token::Token;
 
 /// Parses a recognized parenthesis group as a tuple, optionally followed by
 /// `-> Type`. Only type atoms use this rule; header and reference suffixes call
-/// the tuple rule directly. Leading trivia belongs to a committed function,
+/// the tuple rule directly. Leading trivia belongs to a committed function type,
 /// otherwise to the tuple's parent. Recognition allocates no syntax identities.
 pub(super) fn parse_tuple_or_function(
     cursor: &mut Cursor<'_>,
@@ -22,7 +23,7 @@ pub(super) fn parse_tuple_or_function(
     let position = cursor.position();
     events.push(Event::Placeholder);
     let parameters_rejected = recovery.depth >= MAX_TYPE_NESTING;
-    types::parse_tuple(cursor, events, recovery)?;
+    parse_tuple(cursor, events, recovery)?;
     if cursor.eat(&Token::Arrow).is_none() {
         return Ok(());
     }
@@ -30,7 +31,7 @@ pub(super) fn parse_tuple_or_function(
         kind: GrammarKind::FunctionType,
         position,
     };
-    // A rejected parameter group already explains this over-depth function.
+    // A rejected parameter group already explains this over-depth function type.
     // Skip its return as well instead of issuing another limit/missing-type error.
     let result = if parameters_rejected {
         skip_return(cursor, events);
@@ -52,16 +53,16 @@ fn parse_return(
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
-    if !types::starts_type(cursor) {
+    if !starts_type(cursor) {
         recovery.report_once(cursor.error(Expected::Item("type")));
         skip_to(
             cursor,
             events,
-            |cursor| types::starts_type(cursor) || at_return_boundary(cursor),
+            |cursor| starts_type(cursor) || at_return_boundary(cursor),
             |_| false,
         );
     }
-    if !types::starts_type(cursor) {
+    if !starts_type(cursor) {
         return Ok(());
     }
     if !can_descend(cursor, recovery) {
@@ -69,7 +70,7 @@ fn parse_return(
         return Ok(());
     }
     recovery.depth += 1;
-    let result = types::parse_type(cursor, events, recovery);
+    let result = parse_type(cursor, events, recovery);
     recovery.depth -= 1;
     result
 }

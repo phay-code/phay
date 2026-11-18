@@ -5,8 +5,9 @@
 //! siblings, as do operands within a union or intersection. Intersections bind
 //! tighter than unions. Generic arguments, tuple/collection/record interiors,
 //! definition bodies, and function returns recurse under one shared depth limit.
-//! Record and function atoms delegate to their own modules. Parsers consume a
-//! prefix of one scope, leaving enclosing punctuation to callers.
+//! Record types and function types delegate to their own modules. Type
+//! definitions and annotations share the identifier-only type parameter parser.
+//! Parsers consume a prefix of one scope, leaving enclosing punctuation to callers.
 //!
 //! Output records nested grammar boundaries at raw cursor positions, not owned
 //! syntax nodes. This leaves source IDs and the grouped CST untouched and avoids
@@ -17,8 +18,17 @@ use super::grammar::{
     Event, GrammarKind, Recovery, at_group, at_parentheses, can_descend, parse_group,
     parse_group_items, parse_node, record_error, skip_to, skip_unexpected,
 };
-use super::{Cursor, Expected, ParseError, definitions, functions, records};
+use super::{Cursor, Expected, ParseError};
 use crate::token::{Delimiter, NumericLiteral, Token};
+
+mod annotations;
+mod definitions;
+mod functions;
+mod parameters;
+mod records;
+
+pub(super) use annotations::{parse_annotation, starts_annotation};
+pub(super) use definitions::{parse_definition, starts_definition};
 
 /// Parses one `Type`. Unrecognized significant input fails
 /// with one "type" expectation without consumption. Valid recognition leaves
@@ -235,7 +245,7 @@ fn parse_numeric_literal_type(
 /// Parses a possibly empty tuple, including singleton grouping and suffix tuples.
 /// The original parenthesis group owns both real delimiters; its interior cursor
 /// cannot consume punctuation from an enclosing tuple or argument list.
-pub(super) fn parse_tuple(
+fn parse_tuple(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,

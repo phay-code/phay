@@ -5,10 +5,11 @@
 //! `&`, even inside unbalanced angle text. Parameter lists delegate to
 //! `parameters`; fixed groups remain atomic. No binding or name checks occur.
 
-use super::grammar::{
+use super::{parameters, parse_tuple, parse_type, starts_type};
+use crate::parser::grammar::{
     Event, GrammarKind, Recovery, at_parentheses, can_descend, parse_group, parse_node, skip_to,
 };
-use super::{Cursor, Expected, ParseError, parameters, types};
+use crate::parser::{Cursor, Expected, ParseError};
 use crate::token::Token;
 
 /// Recognizes one definition, including singleton tuple wrappers. Initial failure is
@@ -17,7 +18,7 @@ use crate::token::Token;
 /// follows parameter declarations and precedes `=`. Without `=`, the declaration is
 /// bodyless and leaves following infix/list punctuation to its owner. With `=`,
 /// its body consumes a complete type under the shared recursion budget.
-pub(super) fn parse_definition(
+pub(in crate::parser) fn parse_definition(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
@@ -74,18 +75,18 @@ pub(super) fn parse_definition(
                 parameters::parse_parameters(cursor, events, recovery, header_boundary)?;
             }
             if at_parentheses(cursor) {
-                types::parse_tuple(cursor, events, recovery)?;
+                parse_tuple(cursor, events, recovery)?;
             }
             if cursor.eat(&Token::Equals).is_none() {
                 return Ok(());
             }
-            if !types::starts_type(cursor) {
+            if !starts_type(cursor) {
                 recovery.report_once(cursor.error(Expected::Item("type")));
                 skip_to(
                     cursor,
                     events,
                     |cursor| {
-                        types::starts_type(cursor)
+                        starts_type(cursor)
                             || matches!(
                                 cursor.peek_token(),
                                 Some(Token::Comma | Token::GreaterThan)
@@ -94,7 +95,7 @@ pub(super) fn parse_definition(
                     |_| false,
                 );
             }
-            if !types::starts_type(cursor) {
+            if !starts_type(cursor) {
                 return Ok(());
             }
             if !can_descend(cursor, recovery) {
@@ -107,7 +108,7 @@ pub(super) fn parse_definition(
                 return Ok(());
             }
             recovery.depth += 1;
-            types::parse_type(cursor, events, recovery)?;
+            parse_type(cursor, events, recovery)?;
             recovery.depth -= 1;
             Ok(())
         },
@@ -128,7 +129,7 @@ fn parse_definition_element(
 }
 
 /// Singleton tuples may wrap a standalone definition as well as a definition operand.
-pub(super) fn starts_definition(cursor: &Cursor<'_>) -> bool {
+pub(in crate::parser) fn starts_definition(cursor: &Cursor<'_>) -> bool {
     cursor.at(&Token::Type) || at_parentheses(cursor)
 }
 

@@ -3,8 +3,8 @@
 //! Callers choose recovery boundaries for syntax following a missing `>`.
 //! Recognition never parses types, binds names, or consumes the nesting budget.
 
-use super::grammar::{Event, GrammarKind, Recovery, parse_node, record_error, skip_to};
-use super::{Cursor, Expected, ParseError};
+use crate::parser::grammar::{Event, GrammarKind, Recovery, parse_node, record_error, skip_to};
+use crate::parser::{Cursor, Expected, ParseError};
 use crate::token::Token;
 
 /// Parses a recognized `<` list of identifier declarations. Empty lists and one

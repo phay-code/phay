@@ -1,13 +1,14 @@
-//! Record atoms and their source-ordered property and `..` items.
+//! Record types and their source-ordered property and `..` items.
 //!
 //! Brace interiors use their own cursors under the shared type nesting budget.
-//! Properties delegate values to the full type grammar. Marker placement,
+//! A property's type uses the full type grammar. Marker placement,
 //! multiplicity, property uniqueness, and name binding are not syntax checks.
 
-use super::grammar::{
+use super::{parse_type, starts_type};
+use crate::parser::grammar::{
     Event, GrammarKind, Recovery, parse_group, parse_group_items, parse_node, skip_to,
 };
-use super::{Cursor, Expected, ParseError, types};
+use crate::parser::{Cursor, Expected, ParseError};
 use crate::token::Token;
 
 /// Parses a recognized brace group as one record, retaining its original group
@@ -101,13 +102,13 @@ fn parse_property(
                 );
                 cursor.eat(&Token::Colon);
             }
-            if types::starts_type(cursor) && !at_property(cursor) {
-                return types::parse_type(cursor, events, recovery);
+            if starts_type(cursor) && !at_property(cursor) {
+                return parse_type(cursor, events, recovery);
             }
             recovery.report_once(cursor.error(Expected::Item("type")));
             skip_to(cursor, events, value_boundary, |_| false);
-            if types::starts_type(cursor) && !at_property(cursor) {
-                types::parse_type(cursor, events, recovery)?;
+            if starts_type(cursor) && !at_property(cursor) {
+                parse_type(cursor, events, recovery)?;
             }
             Ok(())
         },
@@ -131,7 +132,7 @@ fn at_property(cursor: &Cursor<'_>) -> bool {
 /// Values may recover at a type start; commas and markers stay with the item list.
 /// Fixed groups are inspected atomically and malformed angle text is skipped.
 fn value_boundary(cursor: &Cursor<'_>) -> bool {
-    types::starts_type(cursor) || matches!(cursor.peek_token(), Some(Token::Comma | Token::DotDot))
+    starts_type(cursor) || matches!(cursor.peek_token(), Some(Token::Comma | Token::DotDot))
 }
 
 #[cfg(test)]

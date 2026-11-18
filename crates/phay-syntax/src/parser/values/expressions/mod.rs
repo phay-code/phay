@@ -7,11 +7,12 @@
 //! Prefix/infix operations use an explicit stack and completed-operand wrap events;
 //! operator count adds neither recursive recognition nor recursive ownership.
 
-use super::grammar::{
+use super::blocks;
+use crate::parser::grammar::{
     Event, GrammarKind, Recovery, at_group, at_parentheses, parse_group, parse_group_items,
     parse_node, record_error, skip_to,
 };
-use super::{Cursor, Expected, ParseError, blocks};
+use crate::parser::{Cursor, Expected, MAX_EXPRESSION_NESTING, ParseError};
 use crate::token::{Delimiter, Token};
 
 /// Parses one expression, including leading trivia. Trailing trivia stays
@@ -19,7 +20,7 @@ use crate::token::{Delimiter, Token};
 /// Initial failure changes neither cursor nor events. Malformed string tokens
 /// remain recognizable without repeating lexical checks. Group interiors recurse
 /// under the expression budget without consuming recursive type depth.
-pub(super) fn parse_expression(
+pub(in crate::parser) fn parse_expression(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
@@ -294,7 +295,7 @@ fn parse_projection(
 }
 
 /// A unary minus or primary form can start an expression.
-pub(super) fn starts_expression(cursor: &Cursor<'_>) -> bool {
+pub(in crate::parser) fn starts_expression(cursor: &Cursor<'_>) -> bool {
     cursor.at(&Token::Minus) || starts_primary(cursor)
 }
 
@@ -318,7 +319,7 @@ fn parse_parentheses(
 ) -> Result<(), ParseError> {
     // Rejected groups need no classification or interior lookahead. The shared
     // helper retains the whole group under Error before invoking its callback.
-    if recovery.expression_depth >= super::MAX_EXPRESSION_NESTING {
+    if recovery.expression_depth >= MAX_EXPRESSION_NESTING {
         return parse_group(
             GrammarKind::ParenthesizedExpression,
             cursor,

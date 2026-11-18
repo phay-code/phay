@@ -29,15 +29,16 @@ Do not expose implementation modules to create documentation namespaces.
 | `src/lexer/mod.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
 | `src/parser/mod.rs` | Public single-construct entry points and private cursor/list helpers. |
 | `src/parser/types/mod.rs` | Union/intersection/reference/tuple/collection/literal rules, permissive definition operands, and local recovery. |
-| `src/parser/functions/mod.rs` | Tuple-prefixed function types, full return types, and local recovery. |
-| `src/parser/records/mod.rs` | Record atoms, identifier properties with full type values, open markers, and local recovery. |
-| `src/parser/record_expressions/mod.rs` | Record values with identifier fields, full expressions, and record-aware recovery within each brace group. |
-| `src/parser/blocks/mod.rs` | Brace disambiguation, block statements, and optional terminators. |
-| `src/parser/definitions/mod.rs` | Type-definition headers, optional bodies, and declaration recovery. |
-| `src/parser/declarations/mod.rs` | Shared `def`/`let` headers, optional annotations, expression initializers, and local recovery. |
-| `src/parser/annotations/mod.rs` | Optional parameter prefixes followed by full types, with annotation-local recovery. |
-| `src/parser/parameters/mod.rs` | Shared possibly empty identifier-only parameter lists and caller-selected recovery boundaries. |
-| `src/parser/expressions/mod.rs` | Primary/postfix expressions, iterative operator recognition, and local recovery under the expression nesting budget. |
+| `src/parser/types/annotations/mod.rs` | Optional type parameter prefixes followed by full types, with annotation-local recovery. |
+| `src/parser/types/definitions/mod.rs` | Type-definition headers, optional bodies, and local recovery. |
+| `src/parser/types/functions/mod.rs` | Tuple-prefixed function types, full return types, and local recovery. |
+| `src/parser/types/parameters/mod.rs` | Identifier-only type parameter lists shared by type definitions and annotations. |
+| `src/parser/types/records/mod.rs` | Record types with identifier properties, full property types, and `..` markers. |
+| `src/parser/values/mod.rs` | Internal entry points for expressions and value declarations. |
+| `src/parser/values/blocks/mod.rs` | Brace disambiguation, block statements, and optional terminators. |
+| `src/parser/values/declarations/mod.rs` | Shared `def`/`let` headers, optional type annotations, expression initializers, and local recovery. |
+| `src/parser/values/expressions/mod.rs` | Primary/postfix expressions, iterative operator recognition, and local recovery under the expression nesting budget. |
+| `src/parser/values/records/mod.rs` | Record expressions with identifier fields, full expressions, and recovery within each brace group. |
 | `src/parser/grammar.rs` | Shared grammar events, recovery state, and iterative synchronization helpers. |
 | `src/parser/build.rs` | Iterative grammar-node construction from balanced boundaries and completed-operand wrap events. |
 
@@ -278,8 +279,8 @@ Keep runnable Rustdoc examples beside the APIs they document.
 
 Proptest stores and replays regression seeds in `proptest-regressions/`,
 mirroring test source paths below `src/` with a `.txt` extension. For example,
-`src/parser/expressions/tests.rs` uses
-`proptest-regressions/parser/expressions/tests.txt`. Move the corresponding
+`src/parser/values/expressions/tests.rs` uses
+`proptest-regressions/parser/values/expressions/tests.txt`. Move the corresponding
 seed file when moving a property test module so replay continues to find it.
 
 ## Documentation ownership

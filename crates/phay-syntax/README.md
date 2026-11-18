@@ -11,8 +11,9 @@ input. Errors are reported separately so callers can inspect incomplete input.
 - **Tokenize and group:** use `lex` for a flat token stream, or pass its result
   to `group` to organize parentheses, brackets, and braces into a tree.
 - **Parse types:** recognize individual types, type definitions, and annotations.
-  Types include references, unions, intersections, tuples, collections, records,
-  functions, and singleton types for individual strings or numbers.
+  Supported forms include type references, unions, intersections, tuple and
+  collection types, record types, function types, and string and numeric
+  singleton types.
 - **Parse values:** recognize literals, identifiers, grouping, tuples, collections,
   records, blocks, projection/call/index chains, unary negation, and binary operators.
   Parse `def`/`let` declarations and expression statements in blocks. Standalone

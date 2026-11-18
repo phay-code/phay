@@ -1,10 +1,9 @@
 //! Brace disambiguation and sequences of value statements.
 
 use super::expressions::{parse_expression_until, starts_expression};
-use super::grammar::{Event, GrammarKind, Recovery, parse_group, record_error, skip_to};
-use super::{
-    Cursor, Expected, MAX_EXPRESSION_NESTING, ParseError, declarations, record_expressions,
-};
+use super::{declarations, records};
+use crate::parser::grammar::{Event, GrammarKind, Recovery, parse_group, record_error, skip_to};
+use crate::parser::{Cursor, Expected, MAX_EXPRESSION_NESTING, ParseError};
 use crate::token::Token;
 
 /// Selects a record or block before entering the group, without backtracking.
@@ -17,8 +16,8 @@ pub(super) fn parse_braced_expression(
 ) -> Result<(), ParseError> {
     if recovery.expression_depth < MAX_EXPRESSION_NESTING {
         let interior = Cursor::new(cursor.cst, cursor.peek().unwrap()).unwrap();
-        if record_expressions::starts_record(&interior) {
-            return record_expressions::parse_record(cursor, events, recovery);
+        if records::starts_record(&interior) {
+            return records::parse_record(cursor, events, recovery);
         }
     }
     parse_group(

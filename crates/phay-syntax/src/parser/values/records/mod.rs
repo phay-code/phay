@@ -1,15 +1,15 @@
-//! Record values with identifier fields and full expression values.
+//! Record expressions with identifier fields and full expression values.
 //!
 //! The original brace group remains under a distinct value wrapper. Comma-list
 //! recovery and the expression nesting budget come from the shared group helpers;
 //! field recovery preserves visible `name:` starts and nameless `:` fields.
-//! Record types and their openness markers remain in `records`.
+//! Record types and their openness markers use `parser::types::records`.
 
 use super::expressions::{parse_expression_until, starts_expression};
-use super::grammar::{
+use crate::parser::grammar::{
     Event, GrammarKind, Recovery, parse_group, parse_group_items, parse_node, skip_to,
 };
-use super::{Cursor, Expected, ParseError};
+use crate::parser::{Cursor, Expected, ParseError};
 use crate::token::Token;
 
 /// Empty braces or an opening `name:` select a record, even if later fields

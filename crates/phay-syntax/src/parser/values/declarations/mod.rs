@@ -4,8 +4,10 @@
 //! existing full-type rule; initializers use the supported expression grammar.
 //! Binding, visibility, recursion, and polymorphism checks do not occur here.
 
-use super::grammar::{Event, GrammarKind, Recovery, parse_node, skip_to};
-use super::{Cursor, Expected, ParseError, annotations, expressions};
+use super::expressions;
+use crate::parser::grammar::{Event, GrammarKind, Recovery, parse_node, skip_to};
+use crate::parser::types::{parse_annotation, starts_annotation};
+use crate::parser::{Cursor, Expected, ParseError};
 use crate::token::Token;
 
 /// Parses `keyword Identifier [ ":" TypeAnnotation ] "=" Expression`.
@@ -17,7 +19,7 @@ use crate::token::Token;
 /// start if needed. Extra significant input remains for the enclosing scope.
 /// A direct semicolon ends recovery, leaving the terminator to the caller.
 /// Missing fields never create synthetic tokens or empty placeholder nodes.
-pub(super) fn parse_declaration(
+pub(in crate::parser) fn parse_declaration(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
@@ -92,17 +94,17 @@ fn parse_header_and_initializer(
         cursor.bump();
     }
     if cursor.eat(&Token::Colon).is_some() {
-        if !annotations::starts_annotation(cursor) {
+        if !starts_annotation(cursor) {
             recovery.report_once(cursor.error(Expected::Item("type annotation")));
             skip_to(
                 cursor,
                 events,
-                |cursor| annotations::starts_annotation(cursor) || cursor.at(&Token::Equals),
+                |cursor| starts_annotation(cursor) || cursor.at(&Token::Equals),
                 |cursor| cursor.at(&Token::Equals),
             );
         }
-        if annotations::starts_annotation(cursor) {
-            annotations::parse_annotation(cursor, events, recovery)?;
+        if starts_annotation(cursor) {
+            parse_annotation(cursor, events, recovery)?;
         }
     }
     if cursor.eat(&Token::Equals).is_none() {
