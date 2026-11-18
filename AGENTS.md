@@ -32,9 +32,10 @@ Language features must remain useful outside mathematics, geometry, and CAD.
 
 - Follow [DOC-GUIDELINES.md](DOC-GUIDELINES.md) for documentation audience,
   scope, writing style, and review requirements.
-- In `phay-syntax`, put unit tests and their support in colocated `tests.rs`
-  child modules; see [the crate's test layout](crates/phay-syntax/AGENTS.md#test-layout).
-  In `phay-typing`, keep unit tests in inline `#[cfg(test)] mod tests` blocks.
+- Put Rust unit tests and their support in colocated `tests.rs` child modules
+  gated with `#[cfg(test)] mod tests;`. See the crate's test layout for
+  [syntax](crates/phay-syntax/AGENTS.md#test-layout) or
+  [typing](crates/phay-typing/AGENTS.md#test-layout).
 - Use `mod.rs` for Rust module directories (for example,
   `constraints/mod.rs`), not a module-named file beside a directory of the
   same name. Leaf modules remain in module-named `.rs` files.

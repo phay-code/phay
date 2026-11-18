@@ -20,16 +20,16 @@ does not define phay's language-level types or expression-typing rules.
 
 | Module | Responsibility |
 | --- | --- |
-| `src/bdd.rs` | Boolean operations, lazy unions, and path traversal; atoms are opaque. |
-| `src/types.rs` | Consumer configuration, context-local types, and named definitions. |
-| `src/poly.rs` | Simultaneous substitution, reference unfolding, and rank-1 polytypes. |
-| `src/records.rs` | Shared symbolic field algebra and finite label views; no semantic queries or partition enumeration. |
-| `src/record_ops.rs` | Private implementation of known-label `TypeContext` operations and conservative result types. |
-| `src/subtype.rs` | Semantic subtyping/equivalence, guarded ancestor matching, and meaningful variables. |
+| `src/bdd/mod.rs` | Boolean operations, lazy unions, and path traversal; atoms are opaque. |
+| `src/types/mod.rs` | Consumer configuration, context-local types, and named definitions. |
+| `src/poly/mod.rs` | Simultaneous substitution, reference unfolding, and rank-1 polytypes. |
+| `src/records/mod.rs` | Shared symbolic field algebra and finite label views; no semantic queries or partition enumeration. |
+| `src/record_ops/mod.rs` | Private implementation of known-label `TypeContext` operations and conservative result types. |
+| `src/subtype/mod.rs` | Semantic subtyping/equivalence, guarded ancestor matching, and meaningful variables. |
 | `src/constraints/mod.rs` | Independent normalization, merging, saturation, and equation solving. |
-| `src/tally.rs` | Public solution enumeration and explicit solution postprocessing. |
-| `src/simplify.rs` | Optional semantic simplification in the existing representation. |
-| `src/testing.rs` | Shared test configurations, fixtures, and assertions. |
+| `src/tally/mod.rs` | Public solution enumeration and explicit solution postprocessing. |
+| `src/simplify/mod.rs` | Optional semantic simplification in the existing representation. |
+| `src/testing/` | Shared test configurations, fixtures, and assertions. |
 | `src/test_cfg_policy/` | Test-only source-policy checker, approved conditional fragments, and checker fixture tests. |
 | `tests/public_api.rs` | Consumer-side integration target; behavioral groups in `tests/cases/`, helpers in `tests/support/`, API coverage matrix in `tests/README.md`. |
 | `fuzz/` | Standalone libFuzzer workspace reusing the consumer harness; retained seeds replay in ordinary tests. |
@@ -69,13 +69,27 @@ does not define phay's language-level types or expression-typing rules.
 - Keep simplification and parameter cleanup explicit and outside the independent
   solver and cursor pulls. Preserve solution families, binding domains, and
   shared definition bodies when postprocessing.
-- Keep integration tests public-only: no source-path imports, internal test
-  helpers, or test-only public hooks. Their configurations and syntax belong in
-  `tests/support/`; retain inline unit tests for implementation invariants. See
-  `tests/README.md` for current versus planned conformance coverage.
 - Review additions or changes to test-dependent production source against
   `TEST-CFG-POLICY.md`. Update the explicit allowlist only after review, never
   by automatically accepting the current source. Keep checker rejection tests.
+
+## Test layout
+
+Put unit tests, property generators, and local test helpers in `tests.rs`
+beside the implementation's `mod.rs`. Declare the child with
+`#[cfg(test)] mod tests;`. Keep access to private code through the module
+hierarchy rather than exposing test-only public hooks. Shared unit test
+fixtures live in `src/testing/`; keep runnable Rustdoc examples beside the
+APIs they document.
+
+Keep integration tests public-only: no source-path imports or internal test
+helpers. Consumer test configuration and syntax belong in `tests/support/`;
+see [`tests/README.md`](tests/README.md) for coverage.
+
+Proptest regression seed paths mirror their test sources under `src/`.
+For example, `src/subtype/tests.rs` replays
+`proptest-regressions/subtype/tests.txt`. Move the seed file when moving
+the corresponding tests.
 
 ## Verification
 
@@ -84,7 +98,7 @@ From the workspace root, run `cargo test`, `cargo fmt --check`, and
 `RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --document-private-items`.
 
 Use semantic assertions when testing meaning, not handle equality or the
-stronger structural comparison in `testing.rs`. Those shared helpers can
+stronger structural comparison in `src/testing/`. Those shared helpers can
 normalize BDDs; do not use them to measure laziness or large-fixture allocation.
 Keep independent finite-type oracles and scoped recursive/fair-search tests
 independent of the production behavior they check. Bound performance regressions

@@ -13,7 +13,7 @@ For unfinished work, limitations, and performance investigations, see the
 
 Types are sets of values, so union, intersection, and complement have their
 ordinary set meanings. Pairs, functions, basic values, and records form four
-disjoint value kinds. [`Dnfs`](src/types.rs) stores one Boolean expression for each
+disjoint value kinds. [`Dnfs`](src/types/mod.rs) stores one Boolean expression for each
 kind. Operations apply field by field; top in the product field means every
 pair, not every value. A variable or definition reference appears in all four
 fields because it can describe values of any kind.
@@ -24,7 +24,7 @@ type. The graph handles the Boolean combinations, while semantic algorithms
 interpret relationships between atoms. For example, two distinct basic atoms
 may overlap, and a pair with an empty component describes no values.
 
-[`BddContext`](src/bdd.rs) uses an additional *lazy union* branch. A node
+[`BddContext`](src/bdd/mod.rs) uses an additional *lazy union* branch. A node
 `(atom, high, lazy, low)` means:
 
 ```text
@@ -84,7 +84,7 @@ encoding records as stored products.
 
 ## Subtyping and recursive search
 
-[`subtype.rs`](src/subtype.rs) follows the [foundation paper](#parametric-subtyping):
+The [subtyping module](src/subtype/mod.rs) follows the [foundation paper](#parametric-subtyping):
 `S <= T` holds exactly when the difference `S & ~T` is empty. At a high level,
 the check:
 
@@ -107,7 +107,7 @@ Proposition 3.6. Each excluded constructor must fail at a mentioned label or an
 additional field. Checking streams every assignment of exclusions to these
 cases; an impossible default or empty required field discharges an assignment.
 An additional-field violation is possible only when all included records are
-open and the excluded record is closed. `records.rs` supplies field algebra
+open and the excluded record is closed. The `records` module supplies field algebra
 and label alignment, not semantic decisions or partition enumeration.
 
 For record emptiness, Section 3.2 permits erasing noncontradictory outer variable
@@ -219,11 +219,11 @@ Protected variables remain unchanged. The stages are:
 
 | Stage | Responsibility | Code |
 | --- | --- | --- |
-| Normalize | Decompose inequalities into alternative conjunctions of variable bounds. | [normalize.rs](src/constraints/normalize.rs) |
-| Merge | Combine a variable's lower bounds by union and upper bounds by intersection, forming an interval `L <= alpha <= U`. | [merge.rs](src/constraints/merge.rs) |
-| Saturate | Require `L <= U` for each interval and propagate the consequences until the selected alternative is consistent. | [saturate.rs](src/constraints/saturate.rs) |
-| Build equations | Express each interval as `alpha = (L \| beta) & U`, with a fresh parameter `beta` describing its permitted choices. | [equations.rs](src/constraints/equations.rs) |
-| Solve equations | Resolve dependencies into a simultaneous substitution, creating recursive definitions where needed. | [solve.rs](src/constraints/solve.rs) |
+| Normalize | Decompose inequalities into alternative conjunctions of variable bounds. | [`normalize`](src/constraints/normalize/mod.rs) |
+| Merge | Combine a variable's lower bounds by union and upper bounds by intersection, forming an interval `L <= alpha <= U`. | [`merge`](src/constraints/merge/mod.rs) |
+| Saturate | Require `L <= U` for each interval and propagate the consequences until the selected alternative is consistent. | [`saturate`](src/constraints/saturate/mod.rs) |
+| Build equations | Express each interval as `alpha = (L \| beta) & U`, with a fresh parameter `beta` describing its permitted choices. | [`equations`](src/constraints/equations/mod.rs) |
+| Solve equations | Resolve dependencies into a simultaneous substitution, creating recursive definitions where needed. | [`solve`](src/constraints/solve/mod.rs) |
 
 Normalization and saturation are interleaved. Before exploring another choice,
 normalization can report the bounds already selected on one branch. Saturation
@@ -233,7 +233,7 @@ assumption; consistent prefix bounds cannot yield a solution until that work
 finishes. Sibling alternatives keep their own bounds and continuations.
 
 Normalization alone does not establish consistency. Ancestor matching stops
-after finding a saturated alternative; public [`tally`](src/tally.rs) connects
+after finding a saturated alternative; public [`tally`](src/tally/mod.rs) connects
 all five stages to return solution families.
 
 The main implementation choices beyond the paper are:
@@ -294,7 +294,7 @@ This uses exact field-algebra results, not semantic subtyping queries.
 
 ## Substitution, generics, and optional cleanup
 
-[`poly.rs`](src/poly.rs) applies substitutions simultaneously throughout
+The [`poly` module](src/poly/mod.rs) applies substitutions simultaneously throughout
 constructor components and reference arguments. For example, bindings
 `A := B` and `B := A` swap variables rather than following replacements again.
 Composition represents sequential application. Definitions do not capture
@@ -303,7 +303,7 @@ reference arguments rather than shared bodies. Reached references unfold when
 needed by semantic checks. Rank-1 generalization and instantiation are provided
 separately from recursive definition parameters.
 
-[`simplify.rs`](src/simplify.rs) optionally reduces types in the existing BDD
+The [`simplify` module](src/simplify/mod.rs) optionally reduces types in the existing BDD
 representation. It simplifies components and accepts cheaper, semantically
 equivalent candidates from a fixed local set. It does not find a globally
 smallest representation, canonicalize semantic equality, or inline definitions.
@@ -327,7 +327,7 @@ separate planned work, not part of this cleanup.
 
 ## Record operations
 
-[`record_ops.rs`](src/record_ops.rs) implements known-label projection, immutable
+The [`record_ops` module](src/record_ops/mod.rs) implements known-label projection, immutable
 update/deletion, and right-biased concatenation using [Typing Records, Maps,
 and Structs](#records-maps-and-structs), Sections 4.1--4.2. These operations need
 temporary positive forms rather than signed constructor clauses: each form has
@@ -395,9 +395,9 @@ February 1, 2023. [Author's PDF](https://www.irif.fr/~gc/papers/covcon-again.pdf
 
 An example-driven introduction to advanced typing and implementation
 techniques. Section 4.3 supplies the lazy-union BDD representation and Boolean
-operations in `bdd.rs`, and the split by value kind in `types.rs`. Section 4.2
+operations in `bdd`, and the split by value kind in `types`. Section 4.2
 explains constructor decomposition and the `Phi^0` function search in
-`subtype.rs`. Its wider discussion is background, not a specification of a
+`subtype`. Its wider discussion is background, not a specification of a
 language implemented by this crate.
 
 ### Parametric subtyping
@@ -410,7 +410,7 @@ Polymorphism and Subtyping*. ICFP 2011.
 The semantic foundation for Boolean types with variables, products, functions,
 and recursion. Section 2.6 outlines the six-step subtyping algorithm;
 Section 3 supplies the variable-elimination and constructor-decomposition
-results implemented in `subtype.rs` (notably Lemmas 3.10--3.16). Appendix A
+results implemented in `subtype` (notably Lemmas 3.10--3.16). Appendix A
 supplies the recursive termination and memoization argument. The scoped
 containment matcher and iterative-deepening scheduler above are implementation
 choices, not literal transcriptions of that appendix.
@@ -426,7 +426,7 @@ Reconstruction*. POPL 2015.
 Develops local inference and reconstruction using subtype constraints.
 Section 3.2.1 introduces tallying; Appendix C.1 gives the algorithm used by
 `constraints/`: C.1.1 for normalization, C.1.2 for merging and saturation, and
-C.1.3 for equation construction and solving. `tally.rs` exposes those stages
+C.1.3 for equation construction and solving. `tally` exposes those stages
 as lazy solution enumeration. The paper's expression-typing and reconstruction
 rules are not implemented here.
 
@@ -440,8 +440,8 @@ for Polymorphic Variants*. ICFP 2016.
 Presents a set-theoretic treatment of polymorphic variants and type inference.
 Definition A.25 defines meaningful variables by comparing a type with the
 result of replacing a variable by bottom. This is the basis of
-`is_meaningful` and `meaningful_vars` in `subtype.rs`, and parameter cleanup
-in `tally.rs`. The crate does not implement the paper's variant language or
+`is_meaningful` and `meaningful_vars` in `subtype`, and parameter cleanup
+in `tally`. The crate does not implement the paper's variant language or
 its complete inference system.
 
 ### Lazier BDDs
@@ -451,7 +451,7 @@ set-theoretic types*. December 2, 2025.
 [Elixir article](https://elixir-lang.org/blog/2025/12/02/lazier-bdds-for-set-theoretic-types/).
 
 Explains practical expansion problems and revised intersection and difference
-formulas. `bdd.rs` adopts the equal-root intersection and earlier-left-root
+formulas. `bdd` adopts the equal-root intersection and earlier-left-root
 difference rules from the sections "Lazier BDDs (for intersections)" and
 "Lazier BDDs (for differences)". Use the formulas after the March 18, 2026
 correction, which removed earlier equal-root difference special cases. The
@@ -464,7 +464,7 @@ Giuseppe Castagna, *Typing Records, Maps, and Structs*. PACMPL 7, ICFP, 2023.
 [DOI](https://doi.org/10.1145/3607838).
 
 Section 3 and the open/closed specialization of Sections 4.1--4.3 describe
-record semantics and decomposition. `record_ops.rs` uses Section 4.1's positive
+record semantics and decomposition. `record_ops` uses Section 4.1's positive
 forms and Section 4.2's known-label projection and conservative merge formulas.
 General maps and computed keys are not implemented.
 
@@ -488,8 +488,8 @@ Mickaël Laurent, Pierre Donat-Bouillud, Filip Křikava, and Jan Vitek,
 [DOI](https://doi.org/10.1145/3839505).
 
 Section 3.2, Propositions 3.3 and 3.6, and Section 3.3.1 supply the row-free
-subtyping and normalization rules in `subtype.rs`, `records.rs`, and
-`constraints/normalize.rs`. Recursion uses guarded search rather than the
+subtyping and normalization rules in `subtype`, `records`, and
+`constraints::normalize`. Recursion uses guarded search rather than the
 paper's cache layout. Row variables are not implemented; the later sections'
 row-tallying completeness result does not establish the row-free input contracts.
 

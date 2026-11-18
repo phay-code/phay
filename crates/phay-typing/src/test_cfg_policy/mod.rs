@@ -1,9 +1,10 @@
 //! Source-level guard for reviewed differences between library and unit-test builds.
 //!
 //! Follow modules from `src/lib.rs` without evaluating configuration predicates.
-//! Ordinary private inline `#[cfg(test)] mod tests` bodies are test code. Other
-//! test-dependent syntax must match the allowlist, including its enclosing item
-//! and complete gated node. Reviewed test-only external modules are not followed.
+//! Private `#[cfg(test)] mod tests;` declarations with a unique `tests.rs`
+//! source, and their inline equivalents, are test code. Other test-dependent
+//! syntax must match the allowlist, including its enclosing item and complete
+//! gated node. Reviewed test-only module bodies are not followed.
 //!
 //! This checks unexpanded repository source, not generated code or dependencies.
 //! Inspect macro tokens conservatively; reject opaque conditional parameters,
@@ -15,7 +16,6 @@ mod allowlist;
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
 use std::collections::BTreeMap;
-use std::path::Path;
 use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::visit::{self, Visit};
@@ -136,6 +136,21 @@ fn exact_test_gate(attrs: &[syn::Attribute]) -> bool {
         .any(|attr| normalized(&attr.meta) == "cfg (test)")
 }
 
+/// Only a private `tests` module with a single `#[cfg(test)]` and optional
+/// Rustdoc can bypass the allowlist. An external declaration must also resolve.
+fn is_unit_test_module(module: &syn::ItemMod) -> bool {
+    let mut attrs = module
+        .attrs
+        .iter()
+        .filter(|attr| !path_is(attr.path(), "doc"));
+    module.ident == "tests"
+        && matches!(module.vis, syn::Visibility::Inherited)
+        && attrs.next().is_some_and(|attr| {
+            matches!(attr.style, syn::AttrStyle::Outer) && normalized(&attr.meta) == "cfg (test)"
+        })
+        && attrs.next().is_none()
+}
+
 #[derive(Clone, Copy)]
 struct Node<'ast> {
     kind: &'static str,
@@ -147,6 +162,7 @@ struct Module {
     candidates: [String; 2],
     directory: String,
     owner: Vec<String>,
+    unit_tests: bool,
 }
 
 struct Scanner<'ast> {
@@ -276,18 +292,6 @@ impl<'ast> Visit<'ast> for Scanner<'ast> {
     }
 
     fn visit_item(&mut self, item: &'ast syn::Item) {
-        if let syn::Item::Mod(module) = item
-            && module.ident == "tests"
-            && matches!(module.vis, syn::Visibility::Inherited)
-            && module.content.is_some()
-            && module
-                .attrs
-                .iter()
-                .all(|attr| path_is(attr.path(), "doc") || normalized(&attr.meta) == "cfg (test)")
-            && exact_test_gate(&module.attrs)
-        {
-            return;
-        }
         let label = match item {
             syn::Item::Mod(item) => item.ident.to_string(),
             syn::Item::Struct(item) => format!("struct {}", item.ident),
@@ -323,6 +327,12 @@ impl<'ast> Visit<'ast> for Scanner<'ast> {
     }
 
     fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        if is_unit_test_module(module) {
+            if module.content.is_none() {
+                self.queue_module(module, true);
+            }
+            return;
+        }
         for attr in &module.attrs {
             self.visit_attribute(attr);
             if path_is(attr.path(), "path")
@@ -335,19 +345,15 @@ impl<'ast> Visit<'ast> for Scanner<'ast> {
         if exact_test_gate(&module.attrs) {
             return;
         }
-        let directory = format!("{}/{}", self.directory, module.ident);
         if let Some((_, items)) = &module.content {
+            let directory = format!("{}/{}", self.directory, module.ident);
             let old = std::mem::replace(&mut self.directory, directory);
             for item in items {
                 self.visit_item(item);
             }
             self.directory = old;
         } else {
-            self.modules.push(Module {
-                candidates: [format!("{directory}.rs"), format!("{directory}/mod.rs")],
-                directory,
-                owner: self.owner.clone(),
-            });
+            self.queue_module(module, false);
         }
     }
 
@@ -422,8 +428,21 @@ impl<'ast> Visit<'ast> for Scanner<'ast> {
     }
 }
 
+impl Scanner<'_> {
+    fn queue_module(&mut self, module: &syn::ItemMod, unit_tests: bool) {
+        let directory = format!("{}/{}", self.directory, module.ident);
+        self.modules.push(Module {
+            candidates: [format!("{directory}.rs"), format!("{directory}/mod.rs")],
+            directory,
+            owner: self.owner.clone(),
+            unit_tests,
+        });
+    }
+}
+
 /// Scan the library module graph, including inactive production cfg branches.
-/// Test-only module declarations still produce sites before their bodies are skipped.
+/// Resolve external unit test files before skipping them. Other test-only
+/// module declarations still produce sites before their bodies are skipped.
 fn collect(sources: &BTreeMap<String, String>) -> Result<Vec<Site>, String> {
     let mut pending = vec![("src/lib.rs".to_owned(), "src".to_owned(), Vec::new())];
     let mut sites = Vec::new();
@@ -449,8 +468,8 @@ fn collect(sources: &BTreeMap<String, String>) -> Result<Vec<Site>, String> {
         for module in scanner.modules {
             let candidates: Vec<_> = module
                 .candidates
-                .into_iter()
-                .filter(|file| sources.contains_key(file))
+                .iter()
+                .filter(|file| sources.contains_key(*file))
                 .collect();
             if candidates.len() != 1 {
                 return Err(format!(
@@ -458,11 +477,17 @@ fn collect(sources: &BTreeMap<String, String>) -> Result<Vec<Site>, String> {
                     module.owner.join("::")
                 ));
             }
-            pending.push((
-                candidates.into_iter().next().unwrap(),
-                module.directory,
-                module.owner,
-            ));
+            let path = candidates[0];
+            if module.unit_tests {
+                if path != &module.candidates[0] {
+                    return Err(format!(
+                        "expected colocated unit test file {}, found {path}",
+                        module.candidates[0],
+                    ));
+                }
+            } else {
+                pending.push((path.clone(), module.directory, module.owner));
+            }
         }
     }
     Ok(sites)
@@ -516,366 +541,5 @@ fn check(sites: Vec<Site>, approved: &[Approved]) -> Result<(), String> {
     }
 }
 
-fn read_sources(directory: &Path, root: &Path, sources: &mut BTreeMap<String, String>) {
-    for entry in std::fs::read_dir(directory).expect("read source directory") {
-        let path = entry.expect("read directory entry").path();
-        if path.is_dir() {
-            read_sources(&path, root, sources);
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
-            sources.insert(
-                path.strip_prefix(root)
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .replace('\\', "/"),
-                std::fs::read_to_string(path).expect("read Rust source"),
-            );
-        }
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const GUARD: Approved = Approved {
-        file: "src/lib.rs",
-        owner: "fn answer",
-        kind: "expression",
-        condition: "cfg(test)",
-        code: r#"#[cfg(test)] if exhausted { panic!("exhausted"); }"#,
-        rationale: "Assertion-only fixture guard.",
-    };
-    const SOURCE: &str = r#"fn answer(exhausted: bool) -> bool {
-        #[cfg(test)] if exhausted { panic!("exhausted"); }
-        false
-    }"#;
-
-    fn scan(source: &str) -> Vec<Site> {
-        collect(&BTreeMap::from([("src/lib.rs".into(), source.into())])).unwrap()
-    }
-
-    #[test]
-    fn unchanged_approved_code_passes_without_line_number_or_comment_dependencies() {
-        check(scan(SOURCE), &[GUARD]).unwrap();
-        let reformatted = r#"
-            /// A new explanation does not change the guard.
-            fn answer(exhausted: bool) -> bool {
-                #[cfg( test )]
-                // Ordinary comments and formatting are irrelevant.
-                if exhausted {
-                    panic!("exhausted");
-                }
-                false
-            }
-        "#;
-        check(scan(reformatted), &[GUARD]).unwrap();
-    }
-
-    #[test]
-    fn added_changed_moved_and_duplicate_occurrences_fail() {
-        assert!(check(scan(SOURCE), &[]).unwrap_err().contains("unapproved"));
-        for changed in [
-            SOURCE.replace("panic!(\"exhausted\");", "return true;"),
-            SOURCE.replace("if exhausted", "if !exhausted"),
-            SOURCE.replace("cfg(test)", "cfg(not(test))"),
-            SOURCE.replace("fn answer", "fn other"),
-            SOURCE.replace(
-                "false\n",
-                r#"#[cfg(test)] if exhausted { panic!("exhausted"); } false"#,
-            ),
-        ] {
-            assert!(
-                check(scan(&changed), &[GUARD]).is_err(),
-                "accepted {changed}"
-            );
-        }
-        let other_file = BTreeMap::from([
-            ("src/lib.rs".into(), "mod other;".into()),
-            ("src/other.rs".into(), SOURCE.into()),
-        ]);
-        assert!(check(collect(&other_file).unwrap(), &[GUARD]).is_err());
-    }
-
-    #[test]
-    fn stale_entries_and_missing_rationales_fail() {
-        assert!(check(Vec::new(), &[GUARD]).unwrap_err().contains("stale"));
-        let missing = Approved {
-            rationale: " ",
-            ..GUARD
-        };
-        assert!(
-            check(scan(SOURCE), &[missing])
-                .unwrap_err()
-                .contains("rationale")
-        );
-        assert!(
-            check(scan(SOURCE), &[GUARD, GUARD])
-                .unwrap_err()
-                .contains("stale")
-        );
-    }
-
-    #[test]
-    fn invalid_source_and_approval_syntax_fail_instead_of_being_skipped() {
-        let sources = BTreeMap::from([("src/lib.rs".into(), "fn broken(".into())]);
-        assert!(collect(&sources).is_err());
-        for approval in [
-            Approved {
-                condition: "cfg(",
-                ..GUARD
-            },
-            Approved {
-                code: "if {",
-                ..GUARD
-            },
-            Approved {
-                kind: "unknown node",
-                ..GUARD
-            },
-        ] {
-            assert!(check(scan(SOURCE), &[approval]).is_err());
-        }
-    }
-
-    #[test]
-    fn changing_a_switch_default_fails_even_with_the_same_attribute_and_field_name() {
-        let source = "fn new() { let q = Query { #[cfg(test)] use_memo: true }; }";
-        let approval = Approved {
-            file: "src/lib.rs",
-            owner: "fn new",
-            kind: "field initializer",
-            condition: "cfg(test)",
-            code: "#[cfg(test)] use_memo: true",
-            rationale: "Default matches production.",
-        };
-        check(scan(source), &[approval]).unwrap();
-        assert!(check(scan(&source.replace("true", "false")), &[approval]).is_err());
-    }
-
-    #[test]
-    fn detects_negated_compound_nested_attribute_and_expression_conditions() {
-        for condition in [
-            "cfg(not(test))",
-            "cfg(all(test, unix))",
-            "cfg(any(unix, test))",
-            "cfg_attr(test, inline)",
-            "cfg_attr(not(test), allow(dead_code))",
-            "cfg_attr(feature = \"alternate\", cfg(test))",
-            "cfg(r#test)",
-            "r#cfg_attr(not(r#test), inline)",
-        ] {
-            let source = format!("#[{condition}] fn answer() {{}}");
-            let sites = scan(&source);
-            assert_eq!(sites.len(), 1, "{source}");
-            assert!(check(sites, &[]).is_err());
-        }
-        for expression in [
-            "cfg!(test)",
-            "cfg!(not(test))",
-            "std::cfg!(all(test, unix))",
-            "std::r#cfg!(r#test)",
-        ] {
-            let source = format!("fn answer() -> bool {{ {expression} }}");
-            let sites = scan(&source);
-            assert_eq!(sites.len(), 1, "{source}");
-            assert!(check(sites, &[]).is_err());
-        }
-        assert!(check(scan("#![cfg(test)] fn answer() {}"), &[]).is_err());
-    }
-
-    #[test]
-    fn expression_conditions_can_be_approved_without_a_blanket_macro_exception() {
-        let approval = Approved {
-            file: "src/lib.rs",
-            owner: "fn answer",
-            kind: "expression",
-            condition: "cfg!(test)",
-            code: "cfg!(test)",
-            rationale: "Fixture approval for one exact expression, not all cfg! uses.",
-        };
-        check(scan("fn answer() -> bool { cfg!(test) }"), &[approval]).unwrap();
-        assert!(check(scan("fn answer() -> bool { cfg!(not(test)) }"), &[approval]).is_err());
-    }
-
-    #[test]
-    fn detects_gates_on_fields_initializers_locals_arms_variants_and_methods() {
-        let source = r#"
-            struct S { #[cfg(test)] x: usize }
-            enum E { #[cfg(test)] A, B }
-            impl S { #[cfg(test)] fn check() {} }
-            trait T { #[cfg(test)] fn check(); }
-            fn answer() {
-                let s = S { #[cfg(test)] x: 0 };
-                #[cfg(test)] let n = 0;
-                #[cfg(test)] { let _ = n; }
-                match 0 { #[cfg(test)] 0 => (), _ => () }
-            }
-        "#;
-        let sites = scan(source);
-        let mut kinds: Vec<_> = sites.iter().map(|site| site.kind).collect();
-        kinds.sort_unstable();
-        assert_eq!(
-            kinds,
-            [
-                "expression",
-                "field",
-                "field initializer",
-                "impl item",
-                "local",
-                "match arm",
-                "trait item",
-                "variant"
-            ]
-        );
-        assert!(check(sites, &[]).is_err());
-    }
-
-    #[test]
-    fn ignores_strings_comments_docs_and_feature_names_that_are_not_the_test_flag() {
-        let source = r##"
-            //! cfg!(test) is documentation, not an executed conditional.
-            const EXAMPLE: &str = "#[cfg(test)] return true;";
-            // cfg!(test)
-            #[cfg(feature = "test")]
-            fn answer() -> bool { cfg!(feature = "test") }
-        "##;
-        assert!(scan(source).is_empty());
-    }
-
-    #[test]
-    fn only_private_exactly_test_gated_inline_test_modules_are_automatically_exempt() {
-        let source = r#"#[cfg(test)] mod tests {
-            #[cfg(test)] fn helper() { include!("unused.rs"); }
-        }"#;
-        assert!(scan(source).is_empty());
-        for changed in [
-            source.replacen("mod tests", "pub mod tests", 1),
-            source.replacen("mod tests", "mod replacement", 1),
-            source.replacen("#[cfg(test)]", "#[cfg(all(test, unix))]", 1),
-            source.replacen("#[cfg(test)]", "", 1),
-        ] {
-            // The last case exposes the unsupported include!, which must fail
-            // closed rather than allowing the name `tests` to hide source.
-            let sources = BTreeMap::from([("src/lib.rs".into(), changed)]);
-            if let Ok(sites) = collect(&sources) {
-                assert!(check(sites, &[]).is_err());
-            }
-        }
-    }
-
-    #[test]
-    fn test_only_external_modules_need_an_approved_declaration() {
-        let sources = BTreeMap::from([
-            ("src/lib.rs".into(), "#[cfg(test)] mod fixture;".into()),
-            (
-                "src/fixture.rs".into(),
-                "#[cfg(test)] fn helper() {}".into(),
-            ),
-        ]);
-        let approval = Approved {
-            file: "src/lib.rs",
-            owner: "fixture",
-            kind: "item",
-            condition: "cfg(test)",
-            code: "#[cfg(test)] mod fixture;",
-            rationale: "Test-only fixture module.",
-        };
-        let sites = collect(&sources).unwrap();
-        assert_eq!(sites.len(), 1);
-        assert!(check(sites, &[]).is_err());
-        check(collect(&sources).unwrap(), &[approval]).unwrap();
-    }
-
-    #[test]
-    fn follows_file_directory_and_inline_modules_including_inactive_branches() {
-        let sources = BTreeMap::from([
-            (
-                "src/lib.rs".into(),
-                "mod outer; mod inline { mod child; }".into(),
-            ),
-            ("src/outer.rs".into(), "mod leaf;".into()),
-            (
-                "src/outer/leaf/mod.rs".into(),
-                "#[cfg(not(test))] fn answer() {}".into(),
-            ),
-            (
-                "src/inline/child.rs".into(),
-                "fn answer() -> bool { cfg!(test) }".into(),
-            ),
-        ]);
-        let sites = collect(&sources).unwrap();
-        assert_eq!(sites.len(), 2);
-        assert!(
-            sites.iter().any(|site| site.file == "src/outer/leaf/mod.rs"
-                && site.owner == "outer::leaf::fn answer")
-        );
-        assert!(
-            sites.iter().any(|site| site.file == "src/inline/child.rs"
-                && site.owner == "inline::child::fn answer")
-        );
-        assert!(check(sites, &[]).is_err());
-    }
-
-    #[test]
-    fn detects_test_configuration_inside_opaque_macro_tokens() {
-        for source in [
-            "macro_rules! generated { () => { #[cfg(test)] fn answer() {} }; }",
-            "macro_rules! generated { () => { fn answer() -> bool { cfg!(test) } }; }",
-            "generate! { #[cfg_attr(not(test), inline)] fn answer() {} }",
-        ] {
-            let sites = scan(source);
-            assert_eq!(sites.len(), 1, "{source}");
-            assert!(check(sites, &[]).is_err());
-        }
-        assert!(scan(r#"generate!("cfg!(test)");"#).is_empty());
-        assert!(scan(r#"generate! { #[cfg(feature = "$")] fn answer() {} }"#).is_empty());
-    }
-
-    #[test]
-    fn macro_data_is_not_discarded_as_documentation() {
-        let source = r#"fn answer() { #[cfg(test)] inspect!(#[doc = "a"]); }"#;
-        let sites = scan(source);
-        assert_eq!(sites.len(), 1);
-        let changed = scan(&source.replace("\"a\"", "\"b\""));
-        assert_ne!(sites[0].code, changed[0].code);
-    }
-
-    #[test]
-    fn unsupported_source_indirection_fails_closed() {
-        for source in [
-            "#[path = \"other.rs\"] mod other;",
-            "#[cfg_attr(test, path = \"other.rs\")] mod other;",
-            "include!(\"other.rs\");",
-            "macro_rules! generated { () => { include!(\"other.rs\"); }; }",
-            "macro_rules! generated { ($p:meta) => { #[cfg($p)] fn answer() {} }; }",
-        ] {
-            let sources = BTreeMap::from([("src/lib.rs".into(), source.into())]);
-            assert!(collect(&sources).is_err(), "accepted {source}");
-        }
-        assert!(
-            collect(&BTreeMap::from([(
-                "src/lib.rs".into(),
-                "mod missing;".into()
-            )]))
-            .is_err()
-        );
-        let ambiguous = BTreeMap::from([
-            ("src/lib.rs".into(), "mod duplicate;".into()),
-            ("src/duplicate.rs".into(), "".into()),
-            ("src/duplicate/mod.rs".into(), "".into()),
-        ]);
-        assert!(collect(&ambiguous).is_err());
-    }
-
-    #[test]
-    fn production_test_conditionals_match_the_reviewed_allowlist() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut sources = BTreeMap::new();
-        read_sources(&root.join("src"), root, &mut sources);
-        let sites = collect(&sources).expect("parse library source graph");
-        if let Err(errors) = check(sites, allowlist::APPROVED) {
-            panic!("{errors}");
-        }
-    }
-}
+mod tests;

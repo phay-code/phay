@@ -31,7 +31,7 @@ them with union (either type), intersection (both types), and complement
 
 ## Configuration
 
-Implement [`TypeConfig`](src/types.rs) to supply:
+Implement [`TypeConfig`](src/types/mod.rs) to supply:
 
 - Basic types and an exact test for whether a combination of included and
   excluded basic types is empty (`TypeBasic::conjunction_is_empty`). Basic

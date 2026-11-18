@@ -17,10 +17,12 @@ cargo test -p phay-typing test_cfg_policy
 ```
 
 The checker parses unexpanded Rust starting at `src/lib.rs` and follows ordinary
-file and inline modules, including inactive configuration branches. Private inline
-modules named `tests` with exactly `#[cfg(test)]` are test code and are excluded.
-Other test-only module declarations need explicit approval before their bodies
-are excluded, including the checker and shared test fixtures.
+file and inline modules, including inactive configuration branches. A private
+`#[cfg(test)] mod tests;` declaration with no other attributes except Rustdoc
+is exempt if it resolves unambiguously to a colocated `tests.rs`. Its body is
+not scanned. The same exemption applies to equivalent inline test modules.
+Other test-only module declarations require explicit approval, including
+those for the checker and shared test fixtures.
 
 Each exception in
 [`src/test_cfg_policy/allowlist.rs`](src/test_cfg_policy/allowlist.rs) specifies:
@@ -51,8 +53,8 @@ been disabled or weakened.
 
 ## Approved differences
 
-- Test fixtures and inspection helpers add test support without replacing
-  production items.
+- The checker and shared test fixtures are separate test-only modules. They
+  do not replace production items.
 - `allow(dead_code)` affects diagnostics only.
 - Subtyping counters record work; algorithmic decisions do not read them.
 - Normalizer and record-operation guards panic on exhaustion instead of returning

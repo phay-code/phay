@@ -136,7 +136,7 @@ Self-intersection of `OR_i (a_i & b_i)` still emits quadratically many redundant
 positive clauses under blocked atom ordering; interleaving gives linear paths
 in that fixture. Cross terms are not globally simplified. The targeted control
 is `adversarial_self_intersection_of_paired_unions_avoids_exponential_expansion`
-in [bdd.rs](crates/phay-typing/src/bdd.rs). This is not evidence that all
+in [the BDD module](crates/phay-typing/src/bdd/mod.rs). This is not evidence that all
 intersections can be made linear.
 
 ### Incremental bound merging
@@ -150,7 +150,7 @@ repeated propagation rounds. At 64 arms the final lower-bound outer BDD has
 storage; final graph size alone hides the allocation cost.
 
 Use `adversarial_large_union_bounds_preserve_correlations_and_protection` in
-[saturate.rs](crates/phay-typing/src/constraints/saturate.rs) to investigate.
+[the saturation module](crates/phay-typing/src/constraints/saturate/mod.rs) to investigate.
 Preserve variable correlations and all protected/substitutable outcomes. Measure
 allocations before semantic-equivalence assertions add their own work.
 

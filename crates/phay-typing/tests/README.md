@@ -2,8 +2,8 @@
 
 `public_api.rs` is one Cargo integration-test target, compiled as a separate
 crate against `phay_typing`'s public API. It cannot access private implementation
-items. Do not include production source by path, import `src/testing.rs`, or add
-test-only public hooks. Existing inline unit tests retain responsibility for
+items. Do not include production source by path, import `src/testing/`, or add
+test-only public hooks. Unit tests retain responsibility for
 implementation invariants and internal allocation/search budgets.
 
 Run from the workspace root:
@@ -202,7 +202,7 @@ field values outside this finite witness domain.
 
 This matrix assigns all public API groups a test responsibility. Statuses identify
 implemented checks, not complete coverage of every behavior or input in the row.
-Existing inline unit tests are not counted here.
+Unit tests are not counted here.
 
 Expectation kinds:
 
@@ -268,7 +268,7 @@ An external timeout can kill a test before proptest persists a failure. When
 investigating hangs, set and record `PROPTEST_RNG_SEED` before running, and use
 `PROPTEST_VERBOSE=2` with `-- --nocapture` to retain generated inputs. Seed replay
 also depends on the source, lockfile, regression files, case count, and property
-environment. Keep performance regressions in inline unit tests with deterministic
+environment. Keep performance regressions in unit tests with deterministic
 work budgets rather than wall-time assertions or private consumer-test hooks.
 
 Compare semantic results through the appropriate contracts, not private BDD
