@@ -13,9 +13,9 @@
 //! Public entry points group lexical input before recognizing syntax.
 //! `types` recognizes types, type definitions, and type annotations.
 //! `values` recognizes expressions and `def`/`let` declarations, delegating
-//! declaration annotations to `types`. `statements` shares these rules between
-//! files and `blocks`. Types and expressions have separate nesting budgets but
-//! share event and recovery support in `grammar`.
+//! declaration annotations to `types`. `modules` parses declarations with
+//! explicit block bodies, and `statements` shares item rules between files
+//! and `blocks`. All use event and recovery support in `grammar`.
 //! `build` appends grammar nodes only after immutable recognition cursors drop.
 
 use crate::cst::{Cst, CstKind};
@@ -26,6 +26,7 @@ use crate::token::Token;
 mod blocks;
 mod build;
 mod grammar;
+mod modules;
 mod statements;
 mod types;
 mod values;
@@ -39,11 +40,12 @@ mod values;
 /// declarations do not consume it.
 pub const MAX_TYPE_NESTING: usize = 64;
 
-/// Maximum simultaneously active recursive expression groups accepted by the parsers.
+/// Maximum simultaneously active expression groups and module bodies.
 ///
-/// Grouping, tuple, collection, record, block, call-argument, and index interiors share
-/// this budget, independently of [`MAX_TYPE_NESTING`]. Literals, identifiers, and
-/// successive postfix operations and operator chains do not themselves consume it.
+/// Grouping, tuple, collection, record, block, call-argument, and index
+/// interiors share this budget with module bodies, independently of
+/// [`MAX_TYPE_NESTING`]. Literals, identifiers, and successive postfix
+/// operations and operator chains do not themselves consume it.
 /// The parser retains a rejected group under an error node without entering its
 /// interior. The budget is restored for following elements and suffixes. It
 /// bounds group entry, not CST depth: operator nodes can nest more deeply.
@@ -51,14 +53,14 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 
 /// Parses a source file into a lossless CST.
 ///
-/// A file contains zero or more items: a `type` definition, a `def` declaration,
-/// a `let` binding, or an expression. Except for the empty-block spelling
-/// `{;}`, blocks use the same list grammar:
+/// A file contains zero or more items. Blocks use the same list grammar:
 ///
 /// ```text
 /// SourceFile    = [ StatementList ] EOF
 /// StatementList = Item [ ";" ] { Item [ ";" ] }
-/// Item          = TypeDefinition | Definition | LetBinding | Expression
+/// Item          = TypeDefinition | Definition | LetBinding | Module | Expression
+/// Module        = "mod" Identifier Block
+/// Block         = "{" [ ";" | StatementList ] "}"
 /// ```
 ///
 /// Brackets mean optional syntax and braces mean repetition. Each item may end
@@ -67,17 +69,23 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 /// `f; (x)` is two expressions. A `type` definition uses the same greedy body
 /// rule as [`parse_type_definition`]; e.g. `type A = type B` is one item.
 ///
+/// `mod M {}` and `mod M {;}` both declare an empty module body. After a module
+/// name, braces always enclose a block, never a record. Modules can nest and
+/// are recognized as items in any statement list, not as value expressions.
+/// No module placement, name, or visibility rules are enforced here.
+///
 /// The root contains a [`CstKind::StatementList`] unless the file is empty or
 /// trivia-only. Items and real terminators are direct children of the list;
 /// trailing trivia normally remains at the root. Recovery retains skipped
-/// input under [`CstKind::Error`] and can resume at later items. Inspect
+/// input under [`CstKind::Error`] and can resume at later items. A module
+/// missing its name or body keeps its [`CstKind::Module`] node. Inspect
 /// [`Cst::diagnostics`] for lexical, grouping, and grammar errors. The parser
 /// does not decide which recognized items are semantically valid in a given scope.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_source_file};
 ///
-/// let cst = parse_source_file(lex("type Count = Int; def zero: Count = 0\nlet x = zero; x"));
+/// let cst = parse_source_file(lex("type Count = Int; mod Inner { def zero: Count = 0 }\nlet x = 0; x"));
 /// assert!(cst.diagnostics().is_empty());
 /// let root = cst.node(cst.root()).unwrap();
 /// let list = cst.node(root.children()[0]).unwrap();
@@ -85,7 +93,7 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 /// let kinds: Vec<_> = list.children().iter().filter_map(|id|
 ///     cst.node(*id).map(|item| item.kind())).collect();
 /// assert_eq!(kinds, [
-///     CstKind::TypeDefinition, CstKind::Definition, CstKind::LetBinding, CstKind::Expression,
+///     CstKind::TypeDefinition, CstKind::Module, CstKind::LetBinding, CstKind::Expression,
 /// ]);
 /// ```
 pub fn parse_source_file(lexed: crate::Lexed) -> Cst {
@@ -506,7 +514,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// Collection     = "[" [ ExpressionList ] "]"
 /// Record         = "{" [ RecordField { "," RecordField } [ "," ] ] "}"
 /// RecordField    = Identifier ":" Expression
-/// Block          = "{" ( ";" | StatementList ) "}"
+/// Block          = "{" [ ";" | StatementList ] "}"
 /// ExpressionList = Expression { "," Expression } [ "," ]
 /// ```
 ///
@@ -568,8 +576,8 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// [`CstKind::RecordField`] nodes with identifier tokens, colons, and value
 /// expressions. Commas belong to the brace group, not to individual fields.
 ///
-/// A block holds `type`, `def`, `let`, and expression statements. Each statement may end
-/// with one `;`. Without it, the expression or initializer continues as far as
+/// A block holds the same items as a [source file](parse_source_file), each
+/// with one optional `;`. Without it, an expression or initializer continues as far as
 /// its grammar permits: `{f (x)}` is one call, but `{f; (x)}` is two statements.
 /// Newlines do not split calls, indices, or operator expressions. A semicolon
 /// alone does not make a statement; the lone `;` in `{;}` is an empty-block marker.
@@ -681,8 +689,8 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// operand, or projection name. For example, `{bad: a + good: 2}` retains both
 /// fields. Nested groups use their own recovery rules.
 ///
-/// In a statement list, recovery leaves the next direct `;`, `def`, or `let`
-/// to the list, even with unmatched `<` tokens in an annotation. A `type`
+/// In a statement list, recovery leaves the next direct `;`, `def`, `let`, or
+/// `mod` to the list, even with unmatched `<` tokens in an annotation. A `type`
 /// keyword can start another item or continue the type currently being parsed.
 /// Markers inside a nested group do not end an outer statement.
 ///
@@ -966,7 +974,7 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// under [`CstKind::Error`], resuming at a later expression start if possible;
 /// an empty or trivia-only remainder produces no expression node.
 /// Recovery leaves a direct `;` for the enclosing root or statement list.
-/// In a statement list it also leaves the next direct `def` or `let`.
+/// In a statement list it also leaves the next direct `def`, `let`, or `mod`.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_let_binding, token::Token};

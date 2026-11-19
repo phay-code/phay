@@ -8,11 +8,12 @@
 //! operator count adds neither recursive recognition nor recursive ownership.
 
 use super::records;
-use crate::parser::blocks;
+use crate::parser::blocks::parse_block;
 use crate::parser::grammar::{
     Event, GrammarKind, GroupBudget, Recovery, at_group, at_parentheses, parse_group,
     parse_group_items, parse_node, record_error, skip_to,
 };
+use crate::parser::statements::at_statement_marker;
 use crate::parser::{Cursor, Expected, MAX_EXPRESSION_NESTING, ParseError};
 use crate::token::{Delimiter, Token};
 
@@ -237,7 +238,7 @@ fn parse_primary(
                 return records::parse_record(cursor, events, recovery);
             }
         }
-        return blocks::parse_block(cursor, events, recovery, GroupBudget::Expression);
+        return parse_block(cursor, events, recovery);
     }
     if at_group(cursor, Delimiter::Bracket) {
         return parse_group(
@@ -296,13 +297,7 @@ fn parse_projection(
                     },
                     // An unmatched `<` in skipped text cannot hide a direct
                     // statement boundary. Keep comma recovery angle-local.
-                    |cursor| {
-                        boundary(cursor)
-                            && matches!(
-                                cursor.peek_token(),
-                                Some(Token::Semicolon | Token::Type | Token::Def | Token::Let)
-                            )
-                    },
+                    |cursor| boundary(cursor) && at_statement_marker(cursor),
                 );
             }
             if !boundary(cursor) && matches!(cursor.peek_token(), Some(Token::Identifier(_))) {

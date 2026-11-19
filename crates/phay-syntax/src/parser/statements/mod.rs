@@ -1,23 +1,26 @@
 //! Shared source-file and block statement lists.
 
 use super::grammar::{Event, GrammarKind, Recovery, parse_node, record_error, skip_to};
-use super::{Cursor, Expected, ParseError, types, values};
+use super::{Cursor, Expected, ParseError, modules, types, values};
 use crate::token::Token;
 
 pub(super) fn starts_statement(cursor: &Cursor<'_>) -> bool {
     matches!(
         cursor.peek_token(),
-        Some(Token::Type | Token::Def | Token::Let)
+        Some(Token::Type | Token::Def | Token::Let | Token::Mod)
     ) || values::starts_expression(cursor)
 }
 
 /// These tokens cannot occur in a valid declaration after its opening keyword.
 /// Unlike `type`, they can end a declaration even in malformed angle text.
 fn hard_boundary(token: &Token) -> bool {
-    matches!(token, Token::Semicolon | Token::Def | Token::Let)
+    matches!(
+        token,
+        Token::Semicolon | Token::Def | Token::Let | Token::Mod
+    )
 }
 
-fn at_statement_marker(cursor: &Cursor<'_>) -> bool {
+pub(super) fn at_statement_marker(cursor: &Cursor<'_>) -> bool {
     cursor
         .peek_token()
         .is_some_and(|token| hard_boundary(token) || *token == Token::Type)
@@ -55,16 +58,18 @@ pub(super) fn parse_statements(
         |cursor, events| {
             while let Some(index) = cursor.significant_index() {
                 match cursor.peek_token() {
-                    Some(token @ (Token::Type | Token::Def | Token::Let)) => {
+                    Some(token @ (Token::Type | Token::Def | Token::Let | Token::Mod)) => {
                         let keyword = match token {
                             Token::Type => &Token::Type,
                             Token::Def => &Token::Def,
                             Token::Let => &Token::Let,
+                            Token::Mod => &Token::Mod,
                             _ => unreachable!(),
                         };
                         while ends.next_if(|end| *end <= index).is_some() {}
                         cursor.parse_to(ends.peek().copied(), |cursor| match keyword {
                             Token::Type => types::parse_definition(cursor, events, recovery),
+                            Token::Mod => modules::parse_module(cursor, events, recovery),
                             _ => values::parse_list_declaration(cursor, events, recovery, keyword),
                         })?;
                     }

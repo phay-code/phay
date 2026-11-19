@@ -1022,6 +1022,11 @@ fn identifiers_are_complete_before_keyword_lookup() {
         "let1",
         "Let",
         "LET",
+        "model",
+        "mod_name",
+        "mod1",
+        "Mod",
+        "MOD",
     ] {
         assert_tokens(name, &[Token::Identifier(name.into())]);
     }
@@ -1034,30 +1039,32 @@ fn identifiers_are_complete_before_keyword_lookup() {
         ],
     );
     assert_tokens(
-        "def let type",
+        "def let mod type",
         &[
             Token::Def,
             Token::Trivia(" ".into()),
             Token::Let,
+            Token::Trivia(" ".into()),
+            Token::Mod,
             Token::Trivia(" ".into()),
             Token::Type,
         ],
     );
-    assert_diagnostics("def let type", &[]);
+    assert_diagnostics("def let mod type", &[]);
 }
 
 #[test]
 fn new_keywords_preserve_trivia_and_stay_inside_string_and_comment_payloads() {
-    let source = "def/*let*/let//def\n\"def let\"";
+    let source = "def/*mod*/let//def mod\n\"def let mod\"";
     assert_tokens(
         source,
         &[
             Token::Def,
-            Token::Trivia("/*let*/".into()),
+            Token::Trivia("/*mod*/".into()),
             Token::Let,
-            Token::Trivia("//def".into()),
+            Token::Trivia("//def mod".into()),
             Token::Trivia("\n".into()),
-            Token::StringLiteral("\"def let\"".into()),
+            Token::StringLiteral("\"def let mod\"".into()),
         ],
     );
     assert_diagnostics(source, &[]);

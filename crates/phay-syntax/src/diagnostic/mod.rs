@@ -88,10 +88,8 @@ pub struct Diagnostic {
 ///
 /// [`crate::lex`] emits only the character, escape, string, and comment variants.
 /// [`crate::group`] emits the delimiter variants during recovery.
-/// Grammar entry points emit [`Self::ExpectedSyntax`] and can report type or
-/// expression nesting limits through [`Self::TypeNestingLimitExceeded`] or
-/// [`Self::ExpressionNestingLimitExceeded`]. See the relevant entry point for
-/// supported syntax and recovery behavior.
+/// Grammar entry points emit [`Self::ExpectedSyntax`] and nesting limit
+/// diagnostics. See the relevant entry point for syntax and recovery behavior.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiagnosticKind {
     /// A character outside any recognized token category.
@@ -142,10 +140,10 @@ pub enum DiagnosticKind {
         /// definition bodies, and function return types combined.
         limit: usize,
     },
-    /// An expression group would exceed the supported recursive-descent depth.
+    /// An expression group or module body would exceed the shared nesting limit.
     ExpressionNestingLimitExceeded {
-        /// Maximum active grouping, tuple, collection, record, block, call-argument,
-        /// and index interiors combined, independent of the type nesting budget.
+        /// Maximum active expression group interiors and module bodies combined,
+        /// independent of the type nesting budget.
         limit: usize,
     },
 }
@@ -184,7 +182,7 @@ impl fmt::Display for Diagnostic {
                 write!(f, "type nesting exceeds limit of {limit}")
             }
             DiagnosticKind::ExpressionNestingLimitExceeded { limit } => {
-                write!(f, "expression nesting exceeds limit of {limit}")
+                write!(f, "expression and block nesting exceeds limit of {limit}")
             }
         }
     }

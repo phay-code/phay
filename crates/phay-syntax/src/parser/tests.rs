@@ -370,6 +370,7 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                             CstKind::TypeDefinition
                                 | CstKind::Definition
                                 | CstKind::LetBinding
+                                | CstKind::Module
                                 | CstKind::Expression
                                 | CstKind::Error
                         ));
@@ -378,6 +379,31 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                             cst.token(*child),
                             Some(Token::Semicolon | Token::Trivia(_))
                         ));
+                    }
+                }
+            }
+            if node.kind() == CstKind::Module {
+                let mut parts = node
+                    .children()
+                    .iter()
+                    .copied()
+                    .filter(|id| !matches!(cst.token(*id), Some(Token::Trivia(_))));
+                assert_eq!(cst.token(parts.next().unwrap()), Some(&Token::Mod));
+                let mut seen_name = false;
+                let mut seen_body = false;
+                for part in parts {
+                    assert!(!seen_body);
+                    match cst.token(part) {
+                        Some(Token::Identifier(_)) => {
+                            assert!(!seen_name);
+                            seen_name = true;
+                        }
+                        None => match cst.node(part).unwrap().kind() {
+                            CstKind::Block => seen_body = true,
+                            CstKind::Error => {}
+                            kind => panic!("unexpected module child: {kind:?}"),
+                        },
+                        token => panic!("unexpected module token: {token:?}"),
                     }
                 }
             }

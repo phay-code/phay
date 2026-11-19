@@ -114,18 +114,23 @@ pub enum CstKind {
     /// See [`crate::parse_expression`] for field inspection and recovery examples.
     RecordExpression,
     /// A block whose sole child is its original brace group.
-    /// The group contains a [`Self::StatementList`] in an ordinary block, or a
-    /// bare semicolon token in `{;}`. In expression position, `{}` is an empty
-    /// record, not a block.
+    /// The group contains a [`Self::StatementList`] for parsed items. Empty
+    /// blocks `{}` and `{;}` have no list; the latter keeps its semicolon in
+    /// the group. In expression position, `{}` is a record, not a block.
     /// The span matches the group; delimiter accessors belong to that group.
     Block,
-    /// The contents of a source file's root or an ordinary block's brace group.
+    /// The contents of a source file's root or a block's brace group.
     /// Contains [`Self::TypeDefinition`], [`Self::Definition`],
-    /// [`Self::LetBinding`], and [`Self::Expression`] children in source order,
-    /// with semicolon terminators, consumed trivia, and any [`Self::Error`] nodes.
-    /// Empty and trivia-only files and the block `{;}` have no list node.
+    /// [`Self::LetBinding`], [`Self::Module`], and [`Self::Expression`] children
+    /// in source order, with semicolons, consumed trivia, and any [`Self::Error`]
+    /// nodes. Empty and trivia-only files and empty blocks have no list node.
     /// See [`crate::parse_source_file`] for syntax and an inspection example.
     StatementList,
+    /// A `mod` keyword, identifier name, and [`Self::Block`] body. The
+    /// containing [`Self::StatementList`] owns any following semicolon.
+    /// Recovery can omit the name or body, or retain an over-depth body under
+    /// [`Self::Error`]. Modules are items, not expressions.
+    Module,
     /// An identifier field name, real `:`, and full `Expression` value in a record.
     /// The name and colon are direct token children; the name is not an
     /// `IdentifierExpression`. The field includes consumed leading trivia, and

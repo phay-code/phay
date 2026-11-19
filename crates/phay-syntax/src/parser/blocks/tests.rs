@@ -72,27 +72,20 @@ fn braces_choose_records_or_blocks_from_their_direct_children() {
 #[test]
 fn explicit_block_parsing_uses_the_block_grammar_without_record_lookahead() {
     fn parse(lexed: crate::Lexed) -> Cst {
-        use crate::parser::{grammar::GroupBudget, parse_root};
+        use crate::parser::parse_root;
         parse_root(lexed, |cursor, events, recovery| {
-            super::parse_block(cursor, events, recovery, GroupBudget::Expression).unwrap();
+            super::parse_block(cursor, events, recovery).unwrap();
         })
     }
 
-    let cst = assert_parse_with("{;}", parse);
-    let block = cst
-        .node(cst.node(cst.root()).unwrap().children()[0])
-        .unwrap();
-    assert_eq!(block.kind(), CstKind::Block);
-    assert!(cst.diagnostics().is_empty());
-    assert!(list(&cst, block).is_none());
-
-    for source in ["{}", "{name: value}"] {
+    for (source, valid) in [("{}", true), ("{;}", true), ("{name: value}", false)] {
         let cst = assert_parse_with(source, parse);
         let block = cst
             .node(cst.node(cst.root()).unwrap().children()[0])
             .unwrap();
         assert_eq!(block.kind(), CstKind::Block);
-        assert!(!cst.diagnostics().is_empty());
+        assert_eq!(cst.diagnostics().is_empty(), valid);
+        assert_eq!(list(&cst, block).is_none(), valid);
     }
 }
 

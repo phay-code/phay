@@ -122,6 +122,7 @@ fn token_name(token: &Token) -> &'static str {
         Token::GreaterThan => "GreaterThan",
         Token::Def => "Def",
         Token::Let => "Let",
+        Token::Mod => "Mod",
         Token::Type => "Type",
         Token::Identifier(_) => "Identifier",
         Token::StringLiteral(_) => "StringLiteral",

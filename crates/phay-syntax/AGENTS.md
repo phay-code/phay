@@ -2,9 +2,8 @@
 
 The phay language's tokenizer, delimiter grouper, and parsers for source files,
 types, annotations, declarations, and expressions. Grouping and parsing build
-lossless concrete syntax trees (CSTs), including malformed input. Source files
-and blocks share statement lists; modules and function expressions are not
-implemented.
+lossless concrete syntax trees (CSTs), including malformed input. Source files,
+expression blocks, and in-source module bodies share statement lists.
 
 ## Module map
 
@@ -28,7 +27,8 @@ Do not expose implementation modules to create documentation namespaces.
 | `src/diagnostic/mod.rs` | Lexical/grouping/grammar diagnostic data, short messages, and stable merging. |
 | `src/lexer/mod.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
 | `src/parser/mod.rs` | Public parse entry points and private cursor/list helpers. |
-| `src/parser/blocks/mod.rs` | Context-neutral brace blocks and the `{;}` special case. |
+| `src/parser/blocks/mod.rs` | Context-neutral brace blocks, including the empty forms `{}` and `{;}`. |
+| `src/parser/modules/mod.rs` | In-source `mod` items with an identifier and explicit block body. |
 | `src/parser/statements/mod.rs` | Shared file and block lists, item dispatch, and terminators. |
 | `src/parser/types/mod.rs` | Union/intersection/reference/tuple/collection/literal rules, permissive definition operands, and local recovery. |
 | `src/parser/types/annotations/mod.rs` | Optional type parameter prefixes followed by full types, with annotation-local recovery. |
@@ -142,18 +142,21 @@ Do not expose implementation modules to create documentation namespaces.
   to the current brace scope; nested groups use their own rules.
 - For value braces, choose a record only for an empty significant interior or
   an opening `name:`. Decide without entering nested groups or backtracking
-  after recovery. Keep `{;}` as the empty block: its semicolon belongs to the
-  brace group and it has no `StatementList`. Keep block parsing separate from
-  this value-specific disambiguation.
+  after recovery. Explicit block positions such as module bodies bypass this
+  decision. The shared block parser accepts `{}` and `{;}` as empty blocks;
+  both have no `StatementList`, and the marker belongs to the brace group.
 - Share statement recognition between the file root and block interiors. Lists
-  own their `type`, `def`, `let`, and expression items and optional semicolons.
+  own their `type`, `def`, `let`, `mod`, and expression items and optional semicolons.
   Do not insert empty list or statement nodes. Standalone value terminators
   still belong to the root.
-- Leave direct `;`, `def`, and `let` to the statement loop, even in malformed
+- Leave direct `;`, `def`, `let`, and `mod` to the statement loop, even in malformed
   angle text. Bound declarations at those markers without rescanning the same
   suffix or treating nested groups as outer boundaries. Preserve a following
   `type` where it cannot continue the current item, but never cut off a type
   body, operand, or annotation that can consume it.
+- Let a real `mod` commit an item. Retain its body if its name is missing;
+  leave visible later items to the containing list if the body is missing.
+  Do not add modules to expression syntax or validate item placement.
 - Keep postfix chains flat under `PostfixExpression`, with one primary followed
   by `ProjectionSuffix`, `CallSuffix`, and `IndexSuffix` nodes in source order.
   Suffixes apply to the accumulated prefix, not a direct receiver child. Reserve
@@ -174,8 +177,9 @@ Do not expose implementation modules to create documentation namespaces.
   including empty lists and one trailing comma. Do not validate receiver support
   or index arity, or conflate multiple indices with one tuple/collection index.
 - Check `MAX_EXPRESSION_NESTING` before entering grouping,
-  tuple, collection, record, block, call-argument, or index interiors. Restore its
-  budget for following elements and suffixes; flat chains themselves consume no
+  tuple, collection, record, block (including module bodies), call-argument,
+  or index interiors. Restore its budget for following items, elements, and
+  suffixes; flat chains themselves consume no
   depth, nor do operator chains. Keep the type budget separate; retain rejected
   groups atomically under `Error` without interior lookahead.
 - Share `def` and `let` header syntax, but emit distinct `Definition` and
@@ -305,7 +309,7 @@ Use these authoritative homes when consolidating or extending documentation:
 | Tokenization-result ownership, access, and transfer | `Lexed` and its methods in `src/lexer/mod.rs`. |
 | Token representations and fixed vocabulary | `Token`, `NumericLiteral`, `Delimiter`, and vocabulary constants in `src/token/mod.rs`. |
 | Delimiter grouping and its recovery | `group` in `src/cst/group/mod.rs`. |
-| Source files, shared statement lists, and terminators | `parse_source_file` in `src/parser/mod.rs`. |
+| Source files, in-source modules, shared statement lists, and terminators | `parse_source_file` in `src/parser/mod.rs`. |
 | Supported type forms, precedence, and grouping | `parse_type` in `src/parser/mod.rs`. |
 | Type-definition syntax, shared identifier-only parameter lists, body association, and singleton wrappers | `parse_type_definition` in `src/parser/mod.rs`. |
 | Optional parameter prefixes and annotation boundaries | `parse_type_annotation` in `src/parser/mod.rs`; link to shared type and parameter-list rules. |
@@ -313,7 +317,7 @@ Use these authoritative homes when consolidating or extending documentation:
 | `let` syntax and shared value-declaration header/recovery rules | `parse_let_binding` in `src/parser/mod.rs`. |
 | `def` syntax and its distinct result kind | `parse_definition` in `src/parser/mod.rs`; link to shared declaration rules. |
 | Shared recursive type-nesting limit | `MAX_TYPE_NESTING` in `src/parser/mod.rs`. |
-| Shared recursive expression-nesting limit | `MAX_EXPRESSION_NESTING` in `src/parser/mod.rs`. |
+| Shared expression and module-body nesting limit | `MAX_EXPRESSION_NESTING` in `src/parser/mod.rs`. |
 | Losslessness, tree structure, child shapes, and delimiter access | `Cst`, `CstNode`, `CstKind`, and their items in `src/cst/mod.rs`. |
 | Leaf traversal and source reconstruction | `Cst::leaves` in `src/cst/mod.rs`; `Leaves` documents iterator-specific guarantees. |
 | Tree inspection and output layout | `Cst::tree` in `src/cst/mod.rs`; `RenderedTree` links to it. |

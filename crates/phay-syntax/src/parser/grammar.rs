@@ -40,6 +40,8 @@ pub(super) enum GrammarKind {
     Block,
     /// A nonempty range of statements, terminators, and recovery errors.
     StatementList,
+    /// One `mod` declaration, possibly incomplete after recovery.
+    Module,
     /// An identifier field name, colon, and full expression value, possibly
     /// incomplete after recovery.
     RecordField,
@@ -87,8 +89,9 @@ pub(super) enum GrammarKind {
     Error,
 }
 
-/// Per-parse diagnostics and separate active type/expression nesting. Monotone cursor
-/// movement keeps primary error positions nondecreasing, including on recovery.
+/// Per-parse diagnostics and active nesting. Types have their own budget;
+/// expression groups and module bodies share another. Monotone cursor movement
+/// keeps primary error positions nondecreasing, including on recovery.
 #[derive(Default)]
 pub(super) struct Recovery {
     /// Emission-ordered errors, with innermost-first missing closers at shared EOF.
@@ -96,8 +99,8 @@ pub(super) struct Recovery {
     /// Active generic argument lists, type tuple/collection/record interiors,
     /// definition bodies, and function returns.
     pub(super) depth: usize,
-    /// Active grouping, tuple, collection, record, block, call, and index interiors.
-    /// Independent of type nesting, including after a declaration annotation.
+    /// Active expression-group interiors and module bodies. Sharing a budget
+    /// bounds the stack even when expressions and modules are nested together.
     pub(super) expression_depth: usize,
 }
 
@@ -185,6 +188,7 @@ pub(super) fn can_descend(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool 
 #[derive(Clone, Copy)]
 pub(super) enum GroupBudget {
     Type,
+    /// Shared by expression groups and all brace blocks.
     Expression,
 }
 

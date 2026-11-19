@@ -17,9 +17,10 @@ singleton types and standalone annotations with optional type parameters.
 Expression parsing recognizes scalar literals, identifiers, grouping, tuples,
 collections, records, and blocks with left-to-right projection, call, and index chains,
 unary negation, and arithmetic/comparison/equality/boolean binary operators,
-including in `def`/`let` initializers. Add other expression forms and in-source
-module declarations. Source files and blocks share a statement list grammar;
-which items are permitted in each context belongs to later validation.
+including in `def`/`let` initializers. Add other expression forms. Source files,
+blocks, and in-source module bodies share a statement list grammar. Which items
+are permitted in each context and how module names and members resolve belong
+to later validation and name resolution.
 Keep recovery local as more grammatical contexts become available; the standalone
 type, type-definition, annotation, expression, and value-declaration entry points
 reject additional significant input rather than parsing another construct.
@@ -72,8 +73,8 @@ tuple, collection, and record interiors, definition bodies, and function return
 types share the budget. Supporting deeper valid types requires revisiting that
 limit or replacing recursive recognition; rejected text is retained and skipped
 iteratively.
-Grouping, tuple, collection, record, block, call, and index interiors share a
-separate 64-level expression limit. Rejected groups remain intact under error nodes.
+Expression group interiors and module bodies share a separate 64-level limit.
+Rejected groups remain intact under error nodes.
 Postfix and operator chains do not consume recursive depth.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 

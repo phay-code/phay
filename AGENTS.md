@@ -18,8 +18,8 @@ Language features must remain useful outside mathematics, geometry, and CAD.
   declarations with expression initializers, primary expression parsing (literals,
   identifiers, grouping, tuples, collections, records, and blocks) with projection/call/index
   chains, unary negation, binary operators, source-location storage, and syntax
-  diagnostics. Source files and blocks share statement lists. Modules and
-  function expressions are not implemented.
+  diagnostics. Source files, expression blocks, and in-source module bodies
+  share statement lists. Function expressions are not implemented.
 - `crates/phay-typing`: generic representations and algorithms for
   set-theoretic types. It does not define phay's language-level types.
 - `crates/phay-typing/DETAILS.md`: architecture, design rationale, and

@@ -35,8 +35,8 @@ and record expressions, blocks, postfix chains, unary negation, and binary
 operators. `parse_definition` and `parse_let_binding` recognize `def` and `let`
 value declarations with optional type annotations and expression initializers.
 `parse_source_file` recognizes lists of type definitions, value declarations,
-and expressions. These parsers add grammar nodes and recover locally. Module
-declarations and function expressions are not supported.
+in-source modules, and expressions. These parsers add grammar nodes and recover
+locally. Function expressions are not supported.
 
 Tokenization, grouping, and grammar parsing are hand-written and specific to
 phay, rather than provided by a configurable parsing library.
@@ -60,8 +60,9 @@ the scanning implementation. Adding a fixed token requires an enum variant and
 a table entry, not a change to scanning control flow. The operator table is
 longest-first so the scanner takes the first match without sorting at runtime.
 Keyword lookup follows scanning of a complete identifier and is case-sensitive.
-The keywords are `def`, `let`, and `type`; longer names such as `define` and
-`let_value` remain identifiers. All three have standalone declaration entry points.
+The keywords are `def`, `let`, `mod`, and `type`; longer names such as `define`,
+`let_value`, and `mode` remain identifiers. Modules are recognized as items,
+not through a standalone entry point.
 
 `->` is one `Arrow` token, not a minus followed by `>`. Two-character boolean,
 equality, and comparison operators likewise take priority over their prefixes.
@@ -354,26 +355,32 @@ operand and projection-name recovery. An incomplete `f.` or `f +` cannot consume
 the next field's label. The boundary applies only within the current brace scope;
 nested groups use their own rules.
 
-The context-neutral block parser in `parser/blocks/` handles the empty-block
-marker and otherwise delegates the interior to the shared statement list parser.
-Block delimiters stay in the original group, and only entering the group counts
-against the enclosing expression's nesting budget.
+The context-neutral block parser in `parser/blocks/` accepts either an empty
+interior or the lone `;` marker, and otherwise delegates to the shared statement
+list parser. In a `mod` declaration, the parser already knows the braces enclose
+a block and skips record disambiguation. Block delimiters stay in the original
+group; only entering the group counts against the shared nesting budget.
 
 ### Statement lists
 
-Files and blocks share an iterative loop that parses `type`, `def`, `let`, and
-expression items, each with at most one optional semicolon. Items, terminators,
+Files and blocks share an iterative loop that parses `type`, `def`, `let`, `mod`,
+and expression items, each with at most one optional semicolon. Items, terminators,
 and recovery errors belong to one flat `StatementList`; the root still owns
 the terminator for a standalone value construct. Empty and trivia-only files
 have no list. The `;` in `{;}` belongs directly to the brace group.
 
-A temporary cursor end at the next direct `;`, `def`, or `let` keeps declaration
+A temporary cursor end at the next direct `;`, `def`, `let`, or `mod` keeps declaration
 recovery from consuming that marker, even within unbalanced angle text.
 The list scans forward once for these boundaries and leaves fixed groups atomic.
 `type` is not a hard declaration boundary: a type body, operand, or annotation
 may consume it. Expression recovery at statement scope can leave `type` for
 the next item. A malformed annotation can still consume its own initializer's
 `=` before a statement boundary.
+
+A real `mod` commits to a `Module` node. Missing names or bodies produce
+focused expectations, and a visible body can survive a missing name. A later
+item is not consumed to supply a missing brace group. Nested modules reuse the
+same rules without checking placement, visibility, or name resolution.
 
 ### Postfix operations and group representation
 
@@ -435,8 +442,8 @@ The parser retains the operator token even if no operand can be recovered.
 Grouping uses single-expression scope recovery; tuples, collections, records,
 calls, and indices share the group-local comma-list recovery used by type groups.
 Blocks use the shared statement list rather than the comma-list helper.
-The helper enters recognized value groups under `MAX_EXPRESSION_NESTING`,
-independently of the type budget. At 64 active expression groups, it retains the
+The helper enters expression groups and module bodies under the shared
+`MAX_EXPRESSION_NESTING`, independently of the type budget. At 64 active groups, it retains the
 next group intact under `Error`, highlighting its opener without entering or
 classifying its interior. Returning from an interior restores its budget for
 following elements and suffixes. Postfix and operator chains consume none. Groups

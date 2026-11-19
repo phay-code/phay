@@ -90,6 +90,8 @@ pub enum Token {
     Def,
     /// The `let` keyword.
     Let,
+    /// The `mod` keyword.
+    Mod,
     /// The `type` keyword.
     Type,
     /// An identifier's original spelling.
@@ -176,6 +178,7 @@ pub const OPERATORS: &[(&str, Token)] = &[
 pub const KEYWORDS: &[(&str, Token)] = &[
     ("def", Token::Def),
     ("let", Token::Let),
+    ("mod", Token::Mod),
     ("type", Token::Type),
 ];
 
