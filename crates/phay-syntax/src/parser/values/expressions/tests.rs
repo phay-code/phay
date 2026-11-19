@@ -756,7 +756,7 @@ fn form_shape(cst: &Cst, id: CstId) -> ExpressionRecipe {
                     .collect(),
             )
         }
-        CstKind::BlockExpression => PrimaryRecipe::Block(block_shape(cst, forms[0])),
+        CstKind::Block => PrimaryRecipe::Block(block_shape(cst, forms[0])),
         kind => panic!("unexpected primary {kind:?}"),
     };
     let suffixes = forms[1..]
@@ -801,19 +801,26 @@ fn block_shape(cst: &Cst, wrapper: CstId) -> Vec<BlockStatementRecipe> {
     let group = cst.node(cst.node(wrapper).unwrap().children()[0]).unwrap();
     assert_eq!(group.kind(), CstKind::Group(Delimiter::Brace));
     let contents = &group.children()[1..group.children().len() - 1];
-    let mut items = contents
+    let mut significant = contents
+        .iter()
+        .copied()
+        .filter(|id| !matches!(cst.token(*id), Some(Token::Trivia(_))));
+    let list = significant.next().unwrap();
+    assert!(
+        significant.next().is_none(),
+        "one list or empty-block marker"
+    );
+    if cst.token(list) == Some(&Token::Semicolon) {
+        return Vec::new();
+    }
+    let list = cst.node(list).unwrap();
+    assert_eq!(list.kind(), CstKind::StatementList);
+    let mut items = list
+        .children()
         .iter()
         .copied()
         .filter(|id| !matches!(cst.token(*id), Some(Token::Trivia(_))))
         .peekable();
-    if items
-        .peek()
-        .is_some_and(|id| cst.token(*id) == Some(&Token::Semicolon))
-    {
-        items.next();
-        assert!(items.next().is_none(), "empty block has only its marker");
-        return Vec::new();
-    }
     let mut statements = Vec::new();
     while let Some(id) = items.next() {
         let node = cst.node(id).expect("expected a block statement");
@@ -2553,7 +2560,7 @@ proptest! {
         let cst = checked(&source);
         prop_assert!(cst.diagnostics().is_empty());
         let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
-        let block = child(&cst, expression, CstKind::BlockExpression).unwrap();
+        let block = child(&cst, expression, CstKind::Block).unwrap();
         let statement = |value, terminated| BlockStatementRecipe { declaration: None, value, terminated };
         let expected = if terminated {
             vec![statement(lhs, true), statement(second, false)]

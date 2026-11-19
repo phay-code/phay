@@ -34,8 +34,9 @@ record types, function types, and string and numeric singleton types.
 and record expressions, blocks, postfix chains, unary negation, and binary
 operators. `parse_definition` and `parse_let_binding` recognize `def` and `let`
 value declarations with optional type annotations and expression initializers.
-These parsers add grammar nodes and recover locally. Calls such as `f(x)` are
-supported; function expressions and whole programs are not.
+`parse_source_file` recognizes lists of type definitions, value declarations,
+and expressions. These parsers add grammar nodes and recover locally. Module
+declarations and function expressions are not supported.
 
 Tokenization, grouping, and grammar parsing are hand-written and specific to
 phay, rather than provided by a configurable parsing library.
@@ -263,9 +264,10 @@ produce much more output than its source length despite bounded traversal state.
 ## Parser helpers
 
 The private parser separates type syntax into `parser/types/` and value syntax
-into `parser/values/`. Both use the same cursors, grammar events, and CST
-construction. Value declarations use the type-annotation parser for optional
-annotations and the expression parser for initializers.
+into `parser/values/`. `parser/statements/` combines these rules for source files
+and blocks. All use the same cursors, grammar events, and CST construction.
+Value declarations use the type-annotation parser for optional annotations and
+the expression parser for initializers.
 
 Recognition in the private `parser` module reads a delimiter tree without
 changing it. Its cursor stays within a root or group interior and treats nested
@@ -326,7 +328,7 @@ CSTs are deep. They do not consume the expression group budget.
 
 ### Brace expressions
 
-`parser/values/blocks/mod.rs` chooses the grammar before entering a value brace group.
+The expression parser chooses the grammar before entering a value brace group.
 An empty interior or an opening `name:` selects a record; other interiors
 select a block. The parser ignores trivia and examines only direct children,
 so it neither enters nested groups to classify the outer braces nor
@@ -352,18 +354,26 @@ operand and projection-name recovery. An incomplete `f.` or `f +` cannot consume
 the next field's label. The boundary applies only within the current brace scope;
 nested groups use their own rules.
 
-Block interiors loop over statements without consuming expression nesting
-depth per statement. The loop reuses declaration and expression recognition,
-then consumes at most one `;`. This preserves greedy postfix and operator
-attachment without making newlines significant. The enclosing brace group
-owns the terminator, as the root does for standalone value constructs.
+The context-neutral block parser in `parser/blocks/` handles the empty-block
+marker and otherwise delegates the interior to the shared statement list parser.
+Block delimiters stay in the original group, and only entering the group counts
+against the enclosing expression's nesting budget.
 
-During block recovery, the next direct `;`, `def`, or `let` ends the current
-statement even if angle text is unbalanced. In a declaration, a temporary
-cursor end before the marker lets annotation and initializer recovery use
-their usual rules without consuming the marker. The cursor retains original
-event offsets and treats nested groups as single items. A malformed annotation
-can still consume its own initializer's `=` before that boundary.
+### Statement lists
+
+Files and blocks share an iterative loop that parses `type`, `def`, `let`, and
+expression items, each with at most one optional semicolon. Items, terminators,
+and recovery errors belong to one flat `StatementList`; the root still owns
+the terminator for a standalone value construct. Empty and trivia-only files
+have no list. The `;` in `{;}` belongs directly to the brace group.
+
+A temporary cursor end at the next direct `;`, `def`, or `let` keeps declaration
+recovery from consuming that marker, even within unbalanced angle text.
+The list scans forward once for these boundaries and leaves fixed groups atomic.
+`type` is not a hard declaration boundary: a type body, operand, or annotation
+may consume it. Expression recovery at statement scope can leave `type` for
+the next item. A malformed annotation can still consume its own initializer's
+`=` before a statement boundary.
 
 ### Postfix operations and group representation
 
@@ -390,9 +400,9 @@ are semantic questions, not syntax restrictions.
 
 Grouping, tuples, collections, records, and blocks retain their original fixed
 group as the sole child of `ParenthesizedExpression`, `TupleExpression`,
-`CollectionExpression`, `RecordExpression`, or `BlockExpression`.
+`CollectionExpression`, `RecordExpression`, or `Block`.
 The wrapper and group have matching spans, with preceding trivia outside them.
-Expressions, record fields, block statements, punctuation, trivia, and recovery
+Expressions, record fields, statement lists, punctuation, trivia, and recovery
 errors stay inside the group. Call and index wrappers follow the same convention.
 Unconsumed trailing trivia stays with the enclosing scope; recovery through EOF
 can instead include it in an `Error` node.
@@ -412,8 +422,9 @@ the cursor. Empty or trivia-only input therefore produces no placeholder
 node. Shared scope recovery reports `expected expression`, retains skipped text
 under `Error`, and can resume at a later expression start. Additional significant
 input after that expression produces an end-of-input error, not another expression
-or declaration. Only a block parses successive statements; standalone value
-entry points also allow one final semicolon. Newlines remain trivia.
+or declaration. Use the source-file entry point to parse successive items
+without a surrounding block. Standalone value entry points allow one final
+semicolon. Newlines remain trivia.
 Recovery before an expression starts tracks angle nesting, so expression starts
 inside skipped angle text cannot become resumption points. Once a real operator
 commits, recovery instead treats angles as comparison punctuation. Thus `a < < b`
@@ -423,7 +434,7 @@ The parser retains the operator token even if no operand can be recovered.
 
 Grouping uses single-expression scope recovery; tuples, collections, records,
 calls, and indices share the group-local comma-list recovery used by type groups.
-Blocks use a statement loop rather than the comma-list helper.
+Blocks use the shared statement list rather than the comma-list helper.
 The helper enters recognized value groups under `MAX_EXPRESSION_NESTING`,
 independently of the type budget. At 64 active expression groups, it retains the
 next group intact under `Error`, highlighting its opener without entering or
@@ -450,9 +461,9 @@ resulting CST kind differ. A declaration retains its keyword, name, optional
 in source order. The annotation excludes the colon. The initializer includes
 consumed leading trivia but ends with its recognized expression. For valid input,
 trailing trivia stays outside the declaration; recovery can include it in skipped
-source. The enclosing block or standalone entry point consumes the optional
-terminator outside the declaration node. The standalone entry points reject any
-additional significant input.
+source. The containing statement list or standalone entry point consumes the
+optional terminator outside the declaration node. The standalone entry points
+reject any additional significant input.
 
 The header adds no recursive type depth. Its annotation delegates to the
 existing full-type rule, including type definitions with greedy bodies.
@@ -634,9 +645,9 @@ Type arguments, tuple and collection element types, record property types,
 type-definition bodies, and function return types call back into the type
 parser. Angle-delimited lists own their delimiters, while tuple, collection,
 and record interiors use separate cursor scopes.
-Parsers consume one prefix within a cursor's
-scope; each public entry point diagnoses extra significant input after its construct
-and retains it in an error node. Seeing `::` or `<` commits to completing that
+Type rules consume one prefix within a cursor's scope. Standalone entry points
+diagnose extra significant input after their construct and retain it in an
+error node. Seeing `::` or `<` commits to completing that
 construct, rather than accepting the prefix before it when the remaining
 construct is malformed.
 
@@ -715,7 +726,8 @@ is represented by a diagnostic, not synthesized syntax.
 ### Recovery and depth limits
 
 Rules report one expected token or item category at a time. Path recovery resumes
-at an identifier or `::`, without consuming an enclosing `|`, `&`, comma, or `>`.
+at an identifier or `::`, leaving a following `type` item or enclosing `|`, `&`,
+comma, or `>` for its caller.
 Intersection recovery leaves union pipes for the union rule. Both infix rules
 leave list punctuation and group boundaries for their owners. Tuple and collection
 recovery resumes at a type start or comma, with each group's closer outside its

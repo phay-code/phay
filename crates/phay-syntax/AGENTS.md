@@ -1,15 +1,15 @@
 # phay-syntax
 
-The phay language's tokenizer, delimiter grouper, type/annotation/declaration
-parsers, including blocks, postfix expressions, unary negation, and binary operators.
-Grouping and parsing build lossless concrete syntax trees (CSTs), including
-malformed input. Other expression and type forms and whole programs are not
+The phay language's tokenizer, delimiter grouper, and parsers for source files,
+types, annotations, declarations, and expressions. Grouping and parsing build
+lossless concrete syntax trees (CSTs), including malformed input. Source files
+and blocks share statement lists; modules and function expressions are not
 implemented.
 
 ## Module map
 
 The token, source, diagnostic, and CST modules are public. `Cst` and `group` are
-re-exported at the crate root, alongside `lex`, `Lexed`, `parse_type`,
+re-exported at the crate root, alongside `lex`, `Lexed`, `parse_source_file`, `parse_type`,
 `parse_type_definition`, `parse_type_annotation`, `parse_definition`,
 `parse_let_binding`, `parse_expression`, `MAX_TYPE_NESTING`, and
 `MAX_EXPRESSION_NESTING` from the private lexer and parser modules.
@@ -27,7 +27,9 @@ Do not expose implementation modules to create documentation namespaces.
 | `src/cst/tree/mod.rs` | Borrowed, streaming tree rendering with escaped token text and missing-closer annotations. |
 | `src/diagnostic/mod.rs` | Lexical/grouping/grammar diagnostic data, short messages, and stable merging. |
 | `src/lexer/mod.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
-| `src/parser/mod.rs` | Public single-construct entry points and private cursor/list helpers. |
+| `src/parser/mod.rs` | Public parse entry points and private cursor/list helpers. |
+| `src/parser/blocks/mod.rs` | Context-neutral brace blocks and the `{;}` special case. |
+| `src/parser/statements/mod.rs` | Shared file and block lists, item dispatch, and terminators. |
 | `src/parser/types/mod.rs` | Union/intersection/reference/tuple/collection/literal rules, permissive definition operands, and local recovery. |
 | `src/parser/types/annotations/mod.rs` | Optional type parameter prefixes followed by full types, with annotation-local recovery. |
 | `src/parser/types/definitions/mod.rs` | Type-definition headers, optional bodies, and local recovery. |
@@ -35,9 +37,8 @@ Do not expose implementation modules to create documentation namespaces.
 | `src/parser/types/parameters/mod.rs` | Identifier-only type parameter lists shared by type definitions and annotations. |
 | `src/parser/types/records/mod.rs` | Record types with identifier properties, full property types, and `..` markers. |
 | `src/parser/values/mod.rs` | Internal entry points for expressions and value declarations. |
-| `src/parser/values/blocks/mod.rs` | Brace disambiguation, block statements, and optional terminators. |
 | `src/parser/values/declarations/mod.rs` | Shared `def`/`let` headers, optional type annotations, expression initializers, and local recovery. |
-| `src/parser/values/expressions/mod.rs` | Primary/postfix expressions, iterative operator recognition, and local recovery under the expression nesting budget. |
+| `src/parser/values/expressions/mod.rs` | Value brace disambiguation, primary/postfix expressions, and iterative operator recognition under the expression nesting budget. |
 | `src/parser/values/records/mod.rs` | Record expressions with identifier fields, full expressions, and recovery within each brace group. |
 | `src/parser/grammar.rs` | Shared grammar events, recovery state, and iterative synchronization helpers. |
 | `src/parser/build.rs` | Iterative grammar-node construction from balanced boundaries and completed-operand wrap events. |
@@ -141,13 +142,18 @@ Do not expose implementation modules to create documentation namespaces.
   to the current brace scope; nested groups use their own rules.
 - For value braces, choose a record only for an empty significant interior or
   an opening `name:`. Decide without entering nested groups or backtracking
-  after recovery. Keep `{;}` as the empty block. Only block statements and
-  standalone value constructs allow one optional terminator; the brace group
-  or root owns it. Do not insert empty statement nodes.
-- Leave direct `;`, `def`, and `let` to the block's statement loop, even in
-  malformed angle text. When bounding a declaration's cursor, preserve its
-  original scope offsets and never treat a marker inside a fixed group as an
-  outer boundary.
+  after recovery. Keep `{;}` as the empty block: its semicolon belongs to the
+  brace group and it has no `StatementList`. Keep block parsing separate from
+  this value-specific disambiguation.
+- Share statement recognition between the file root and block interiors. Lists
+  own their `type`, `def`, `let`, and expression items and optional semicolons.
+  Do not insert empty list or statement nodes. Standalone value terminators
+  still belong to the root.
+- Leave direct `;`, `def`, and `let` to the statement loop, even in malformed
+  angle text. Bound declarations at those markers without rescanning the same
+  suffix or treating nested groups as outer boundaries. Preserve a following
+  `type` where it cannot continue the current item, but never cut off a type
+  body, operand, or annotation that can consume it.
 - Keep postfix chains flat under `PostfixExpression`, with one primary followed
   by `ProjectionSuffix`, `CallSuffix`, and `IndexSuffix` nodes in source order.
   Suffixes apply to the accumulated prefix, not a direct receiver child. Reserve
@@ -299,6 +305,7 @@ Use these authoritative homes when consolidating or extending documentation:
 | Tokenization-result ownership, access, and transfer | `Lexed` and its methods in `src/lexer/mod.rs`. |
 | Token representations and fixed vocabulary | `Token`, `NumericLiteral`, `Delimiter`, and vocabulary constants in `src/token/mod.rs`. |
 | Delimiter grouping and its recovery | `group` in `src/cst/group/mod.rs`. |
+| Source files, shared statement lists, and terminators | `parse_source_file` in `src/parser/mod.rs`. |
 | Supported type forms, precedence, and grouping | `parse_type` in `src/parser/mod.rs`. |
 | Type-definition syntax, shared identifier-only parameter lists, body association, and singleton wrappers | `parse_type_definition` in `src/parser/mod.rs`. |
 | Optional parameter prefixes and annotation boundaries | `parse_type_annotation` in `src/parser/mod.rs`; link to shared type and parameter-list rules. |

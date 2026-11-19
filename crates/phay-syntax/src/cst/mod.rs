@@ -36,7 +36,8 @@ pub use tree::RenderedTree;
 /// every grammar node has a complete, valid shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CstKind {
-    /// The complete source, including leading and trailing trivia.
+    /// The complete source, including trivia. See [`crate::parse_source_file`]
+    /// for the root's statement list in a parsed file.
     Root,
     /// A delimiter group, possibly missing its closing token.
     Group(Delimiter),
@@ -113,14 +114,18 @@ pub enum CstKind {
     /// See [`crate::parse_expression`] for field inspection and recovery examples.
     RecordExpression,
     /// A block whose sole child is its original brace group.
-    /// The group contains [`Self::Definition`], [`Self::LetBinding`], and
-    /// [`Self::Expression`] statement nodes in source order. Semicolon
-    /// terminators are separate token children of the group, not part of the
-    /// statements. Recovery can retain skipped input under [`Self::Error`].
-    /// `{;}` has no statement nodes; `{}` is an empty record.
+    /// The group contains a [`Self::StatementList`] in an ordinary block, or a
+    /// bare semicolon token in `{;}`. In expression position, `{}` is an empty
+    /// record, not a block.
     /// The span matches the group; delimiter accessors belong to that group.
-    /// See [`crate::parse_expression`] for an example of inspecting statements.
-    BlockExpression,
+    Block,
+    /// The contents of a source file's root or an ordinary block's brace group.
+    /// Contains [`Self::TypeDefinition`], [`Self::Definition`],
+    /// [`Self::LetBinding`], and [`Self::Expression`] children in source order,
+    /// with semicolon terminators, consumed trivia, and any [`Self::Error`] nodes.
+    /// Empty and trivia-only files and the block `{;}` have no list node.
+    /// See [`crate::parse_source_file`] for syntax and an inspection example.
+    StatementList,
     /// An identifier field name, real `:`, and full `Expression` value in a record.
     /// The name and colon are direct token children; the name is not an
     /// `IdentifierExpression`. The field includes consumed leading trivia, and
@@ -316,6 +321,7 @@ impl CstNode {
 ///
 /// Construct with [`crate::group`], [`crate::parse_type`],
 /// [`crate::parse_type_definition`], [`crate::parse_type_annotation`],
+/// [`crate::parse_source_file`],
 /// [`crate::parse_expression`], [`crate::parse_definition`], or
 /// [`crate::parse_let_binding`]. Walk tokens with [`Self::leaves`].
 /// Grouping, traversal, and destruction do not recurse through nesting; type and

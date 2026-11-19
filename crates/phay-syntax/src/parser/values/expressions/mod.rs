@@ -7,10 +7,11 @@
 //! Prefix/infix operations use an explicit stack and completed-operand wrap events;
 //! operator count adds neither recursive recognition nor recursive ownership.
 
-use super::blocks;
+use super::records;
+use crate::parser::blocks;
 use crate::parser::grammar::{
-    Event, GrammarKind, Recovery, at_group, at_parentheses, parse_group, parse_group_items,
-    parse_node, record_error, skip_to,
+    Event, GrammarKind, GroupBudget, Recovery, at_group, at_parentheses, parse_group,
+    parse_group_items, parse_node, record_error, skip_to,
 };
 use crate::parser::{Cursor, Expected, MAX_EXPRESSION_NESTING, ParseError};
 use crate::token::{Delimiter, Token};
@@ -33,7 +34,7 @@ pub(in crate::parser) fn parse_expression(
 /// Boundaries apply during operand and projection recovery as well as recognition.
 /// Nested groups use their own expression rules.
 /// Initial failure leaves the cursor, events, and recovery unchanged.
-pub(super) fn parse_expression_until(
+pub(in crate::parser) fn parse_expression_until(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
@@ -201,6 +202,7 @@ fn parse_postfix(
             };
             parse_group(
                 kind,
+                GroupBudget::Expression,
                 cursor,
                 events,
                 recovery,
@@ -227,11 +229,20 @@ fn parse_primary(
         return parse_parentheses(cursor, events, recovery);
     }
     if at_group(cursor, Delimiter::Brace) {
-        return blocks::parse_braced_expression(cursor, events, recovery);
+        // At the limit neither form needs interior lookahead; the group parser
+        // keeps the rejected brace group intact.
+        if recovery.expression_depth < MAX_EXPRESSION_NESTING {
+            let interior = Cursor::new(cursor.cst, cursor.peek().unwrap()).unwrap();
+            if records::starts_record(&interior) {
+                return records::parse_record(cursor, events, recovery);
+            }
+        }
+        return blocks::parse_block(cursor, events, recovery, GroupBudget::Expression);
     }
     if at_group(cursor, Delimiter::Bracket) {
         return parse_group(
             GrammarKind::CollectionExpression,
+            GroupBudget::Expression,
             cursor,
             events,
             recovery,
@@ -283,7 +294,15 @@ fn parse_projection(
                             || starts_suffix(cursor)
                             || binary_precedence(cursor.peek_token()).is_some()
                     },
-                    |_| false,
+                    // An unmatched `<` in skipped text cannot hide a direct
+                    // statement boundary. Keep comma recovery angle-local.
+                    |cursor| {
+                        boundary(cursor)
+                            && matches!(
+                                cursor.peek_token(),
+                                Some(Token::Semicolon | Token::Type | Token::Def | Token::Let)
+                            )
+                    },
                 );
             }
             if !boundary(cursor) && matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
@@ -322,6 +341,7 @@ fn parse_parentheses(
     if recovery.expression_depth >= MAX_EXPRESSION_NESTING {
         return parse_group(
             GrammarKind::ParenthesizedExpression,
+            GroupBudget::Expression,
             cursor,
             events,
             recovery,
@@ -343,6 +363,7 @@ fn parse_parentheses(
     };
     parse_group(
         kind,
+        GroupBudget::Expression,
         cursor,
         events,
         recovery,

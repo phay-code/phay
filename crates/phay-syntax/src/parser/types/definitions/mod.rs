@@ -7,7 +7,8 @@
 
 use super::{parameters, parse_tuple, parse_type, starts_type};
 use crate::parser::grammar::{
-    Event, GrammarKind, Recovery, at_parentheses, can_descend, parse_group, parse_node, skip_to,
+    Event, GrammarKind, GroupBudget, Recovery, at_parentheses, can_descend, parse_group,
+    parse_node, skip_to,
 };
 use crate::parser::{Cursor, Expected, ParseError};
 use crate::token::Token;
@@ -26,6 +27,7 @@ pub(in crate::parser) fn parse_definition(
     if at_parentheses(cursor) {
         return parse_group(
             GrammarKind::Tuple,
+            GroupBudget::Type,
             cursor,
             events,
             recovery,

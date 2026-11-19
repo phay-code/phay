@@ -37,7 +37,9 @@ pub(super) enum GrammarKind {
     /// A record value around its original brace group.
     RecordExpression,
     /// A block around its original brace group.
-    BlockExpression,
+    Block,
+    /// A nonempty range of statements, terminators, and recovery errors.
+    StatementList,
     /// An identifier field name, colon, and full expression value, possibly
     /// incomplete after recovery.
     RecordField,
@@ -179,8 +181,15 @@ pub(super) fn can_descend(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool 
     false
 }
 
+/// The nesting budget charged for entering a fixed group.
+#[derive(Clone, Copy)]
+pub(super) enum GroupBudget {
+    Type,
+    Expression,
+}
+
 /// Wraps a real group in a grammar node and parses its interior. `kind` determines
-/// both the delimiter and whether the type or expression nesting budget applies.
+/// the delimiter; the caller selects the nesting budget independently.
 /// Grouping, tuples, and calls require parentheses; collections and indices
 /// require brackets; records and blocks require braces.
 /// The wrapper starts at the opener, leaving preceding trivia with its parent.
@@ -190,6 +199,7 @@ pub(super) fn can_descend(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool 
 /// the whole group stays under Error, with no wrapper or recursive descent.
 pub(super) fn parse_group(
     kind: GrammarKind,
+    budget: GroupBudget,
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
@@ -204,21 +214,12 @@ pub(super) fn parse_group(
         GrammarKind::Collection | GrammarKind::CollectionExpression | GrammarKind::IndexSuffix => {
             Delimiter::Bracket
         }
-        GrammarKind::Record | GrammarKind::RecordExpression | GrammarKind::BlockExpression => {
+        GrammarKind::Record | GrammarKind::RecordExpression | GrammarKind::Block => {
             Delimiter::Brace
         }
         _ => unreachable!("only fixed-group grammar forms have parsed interiors"),
     };
-    let expression = matches!(
-        kind,
-        GrammarKind::ParenthesizedExpression
-            | GrammarKind::TupleExpression
-            | GrammarKind::CollectionExpression
-            | GrammarKind::RecordExpression
-            | GrammarKind::BlockExpression
-            | GrammarKind::CallSuffix
-            | GrammarKind::IndexSuffix
-    );
+    let expression = matches!(budget, GroupBudget::Expression);
     debug_assert!(at_group(cursor, delimiter));
     let position = cursor.significant_index().unwrap();
     let start = cursor.position();

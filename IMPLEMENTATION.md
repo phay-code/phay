@@ -17,8 +17,9 @@ singleton types and standalone annotations with optional type parameters.
 Expression parsing recognizes scalar literals, identifiers, grouping, tuples,
 collections, records, and blocks with left-to-right projection, call, and index chains,
 unary negation, and arithmetic/comparison/equality/boolean binary operators,
-including in `def`/`let` initializers. Other expression forms and a program-level
-parser remain.
+including in `def`/`let` initializers. Add other expression forms and in-source
+module declarations. Source files and blocks share a statement list grammar;
+which items are permitted in each context belongs to later validation.
 Keep recovery local as more grammatical contexts become available; the standalone
 type, type-definition, annotation, expression, and value-declaration entry points
 reject additional significant input rather than parsing another construct.

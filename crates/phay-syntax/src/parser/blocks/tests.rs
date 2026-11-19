@@ -1,4 +1,4 @@
-use crate::cst::{Cst, CstKind};
+use crate::cst::{Cst, CstKind, CstNode};
 use crate::diagnostic::{DiagnosticKind, ExpectedSyntax};
 use crate::parser::tests::assert_parse_with;
 use crate::source::CstId;
@@ -13,13 +13,21 @@ fn form(cst: &Cst) -> CstId {
 
 fn statements(cst: &Cst) -> Vec<(CstKind, &str)> {
     let block = cst.node(form(cst)).unwrap();
-    assert_eq!(block.kind(), CstKind::BlockExpression);
+    assert_eq!(block.kind(), CstKind::Block);
+    list(cst, block)
+        .map_or(&[][..], CstNode::children)
+        .iter()
+        .filter_map(|id| Some((cst.node(*id)?.kind(), cst.source().slice(*id)?.trim())))
+        .collect()
+}
+
+fn list<'a>(cst: &'a Cst, block: &CstNode) -> Option<&'a CstNode> {
     cst.node(block.children()[0])
         .unwrap()
         .children()
         .iter()
-        .filter_map(|id| Some((cst.node(*id)?.kind(), cst.source().slice(*id)?.trim())))
-        .collect()
+        .filter_map(|id| cst.node(*id))
+        .find(|node| node.kind() == CstKind::StatementList)
 }
 
 #[test]
@@ -27,11 +35,11 @@ fn braces_choose_records_or_blocks_from_their_direct_children() {
     for (source, kind) in [
         ("{}", CstKind::RecordExpression),
         ("{/* empty */}", CstKind::RecordExpression),
-        ("{;}", CstKind::BlockExpression),
-        ("{ /*é*/ ; //tail\n }", CstKind::BlockExpression),
+        ("{;}", CstKind::Block),
+        ("{ /*é*/ ; //tail\n }", CstKind::Block),
         ("{a /* gap */ : 1}", CstKind::RecordExpression),
-        ("{a}", CstKind::BlockExpression),
-        ("{{a: 1}}", CstKind::BlockExpression),
+        ("{a}", CstKind::Block),
+        ("{{a: 1}}", CstKind::Block),
     ] {
         let before = group(lex(source));
         let cst = assert_parse_with(source, parse_expression);
@@ -50,7 +58,7 @@ fn braces_choose_records_or_blocks_from_their_direct_children() {
             before.node(id).unwrap().closing_delimiter()
         );
         if source.contains(';') {
-            assert!(statements(&cst).is_empty());
+            assert!(list(&cst, wrapper).is_none());
             assert!(
                 braces
                     .children()
@@ -58,6 +66,33 @@ fn braces_choose_records_or_blocks_from_their_direct_children() {
                     .any(|id| cst.token(*id) == Some(&Token::Semicolon))
             );
         }
+    }
+}
+
+#[test]
+fn explicit_block_parsing_uses_the_block_grammar_without_record_lookahead() {
+    fn parse(lexed: crate::Lexed) -> Cst {
+        use crate::parser::{grammar::GroupBudget, parse_root};
+        parse_root(lexed, |cursor, events, recovery| {
+            super::parse_block(cursor, events, recovery, GroupBudget::Expression).unwrap();
+        })
+    }
+
+    let cst = assert_parse_with("{;}", parse);
+    let block = cst
+        .node(cst.node(cst.root()).unwrap().children()[0])
+        .unwrap();
+    assert_eq!(block.kind(), CstKind::Block);
+    assert!(cst.diagnostics().is_empty());
+    assert!(list(&cst, block).is_none());
+
+    for source in ["{}", "{name: value}"] {
+        let cst = assert_parse_with(source, parse);
+        let block = cst
+            .node(cst.node(cst.root()).unwrap().children()[0])
+            .unwrap();
+        assert_eq!(block.kind(), CstKind::Block);
+        assert!(!cst.diagnostics().is_empty());
     }
 }
 
@@ -74,10 +109,9 @@ fn blocks_keep_declarations_expressions_and_real_terminators_in_order() {
             (CstKind::Expression, "x + 1"),
         ],
     );
-    let group = cst.node(form(&cst)).unwrap().children()[0];
+    let items = list(&cst, cst.node(form(&cst)).unwrap()).unwrap();
     assert_eq!(
-        cst.node(group)
-            .unwrap()
+        items
             .children()
             .iter()
             .filter(|id| cst.token(**id) == Some(&Token::Semicolon))
@@ -282,10 +316,9 @@ fn malformed_declarations_leave_terminators_and_later_statements() {
             "{source:?}",
         );
         if next.starts_with(';') {
-            let group = cst.node(form(&cst)).unwrap().children()[0];
+            let items = list(&cst, cst.node(form(&cst)).unwrap()).unwrap();
             assert!(
-                cst.node(group)
-                    .unwrap()
+                items
                     .children()
                     .iter()
                     .any(|id| { cst.token(*id) == Some(&Token::Semicolon) }),
@@ -372,7 +405,7 @@ fn standalone_declarations_keep_block_initializers_and_outer_terminators() {
             .iter()
             .find(|id| {
                 cst.node(**id)
-                    .is_some_and(|node| node.kind() == CstKind::BlockExpression)
+                    .is_some_and(|node| node.kind() == CstKind::Block)
             })
             .unwrap();
         assert_eq!(cst.source().slice(*block), Some(initializer));
@@ -430,18 +463,15 @@ fn wide_blocks_keep_statements_and_terminators_flat() {
     let source = format!("{{ {} }}", "def f = 1 let x = f; f x; ".repeat(repetitions));
     let cst = assert_parse_with(&source, parse_expression);
     assert!(cst.diagnostics().is_empty());
-    let group = cst.node(form(&cst)).unwrap().children()[0];
-    let significant: Vec<_> = cst
-        .node(group)
-        .unwrap()
+    let items = list(&cst, cst.node(form(&cst)).unwrap()).unwrap();
+    let significant: Vec<_> = items
         .children()
         .iter()
         .copied()
         .filter(|id| !matches!(cst.token(*id), Some(Token::Trivia(_))))
         .collect();
-    let interior = &significant[1..significant.len() - 1];
-    assert_eq!(interior.len(), 6 * repetitions);
-    for items in interior.as_chunks::<6>().0 {
+    assert_eq!(significant.len(), 6 * repetitions);
+    for items in significant.as_chunks::<6>().0 {
         assert_eq!(cst.node(items[0]).unwrap().kind(), CstKind::Definition);
         assert_eq!(cst.node(items[1]).unwrap().kind(), CstKind::LetBinding);
         assert_eq!(cst.token(items[2]), Some(&Token::Semicolon));
@@ -471,7 +501,7 @@ fn very_deep_blocks_are_only_parsed_to_the_expression_limit() {
         let id = cst.source().id(index).unwrap();
         let node = cst.node(id).unwrap();
         match node.kind() {
-            CstKind::BlockExpression => blocks += 1,
+            CstKind::Block => blocks += 1,
             CstKind::Error => {
                 let group = *node.children().last().unwrap();
                 let original = grouped.node(group).unwrap();
@@ -527,14 +557,14 @@ proptest! {
         }
         let kind = |keyword| if keyword == "let" { CstKind::LetBinding } else { CstKind::Definition };
         let block = cst.node(form(&cst)).unwrap();
-        let group = cst.node(block.children()[0]).unwrap();
-        let statements: Vec<_> = group.children().iter().filter_map(|id| cst.node(*id)).collect();
+        let items = list(&cst, block).unwrap();
+        let statements: Vec<_> = items.children().iter().filter_map(|id| cst.node(*id)).collect();
         prop_assert_eq!(statements.iter().map(|node| node.kind()).collect::<Vec<_>>(),
             [kind(bad_keyword), kind(next_keyword), CstKind::Expression]);
         let initializer = statements[1].children().iter().copied().find(|id|
             cst.node(*id).is_some_and(|node| node.kind() == CstKind::Expression)).unwrap();
         prop_assert_eq!(cst.source().slice(initializer), Some(" {item: {f; (x)}}"));
-        let semicolons = group.children().iter().filter(|id| cst.token(**id) == Some(&Token::Semicolon)).count();
+        let semicolons = items.children().iter().filter(|id| cst.token(**id) == Some(&Token::Semicolon)).count();
         prop_assert_eq!(semicolons, 1 + usize::from(terminated));
     }
 
@@ -559,8 +589,9 @@ proptest! {
             let block_owns_terminator = (cst.tokens().len()..cst.source().span_count())
                 .filter_map(|index| cst.source().id(index))
                 .filter_map(|id| cst.node(id))
-                .filter(|node| node.kind() == CstKind::BlockExpression)
-                .any(|node| cst.node(node.children()[0]).unwrap().children().contains(&semicolons[0]));
+                .filter(|node| node.kind() == CstKind::Block)
+                .filter_map(|block| list(&cst, block))
+                .any(|items| items.children().contains(&semicolons[0]));
             prop_assert_eq!(block_owns_terminator, accepted);
         }
     }

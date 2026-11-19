@@ -10,11 +10,12 @@
 //! Fixed delimiter groups instead get their own cursor;
 //! their real opener and closer are outside that cursor's input range.
 //!
-//! Public entry points group lexical input before invoking `types` or `values`.
+//! Public entry points group lexical input before recognizing syntax.
 //! `types` recognizes types, type definitions, and type annotations.
 //! `values` recognizes expressions and `def`/`let` declarations, delegating
-//! declaration annotations to `types`. Types and expressions have separate
-//! nesting budgets but share event and recovery support in `grammar`.
+//! declaration annotations to `types`. `statements` shares these rules between
+//! files and `blocks`. Types and expressions have separate nesting budgets but
+//! share event and recovery support in `grammar`.
 //! `build` appends grammar nodes only after immutable recognition cursors drop.
 
 use crate::cst::{Cst, CstKind};
@@ -22,8 +23,10 @@ use crate::diagnostic::{Diagnostic, DiagnosticKind, ExpectedSyntax as Expected};
 use crate::source::{CstId, Span};
 use crate::token::Token;
 
+mod blocks;
 mod build;
 mod grammar;
+mod statements;
 mod types;
 mod values;
 
@@ -45,6 +48,52 @@ pub const MAX_TYPE_NESTING: usize = 64;
 /// interior. The budget is restored for following elements and suffixes. It
 /// bounds group entry, not CST depth: operator nodes can nest more deeply.
 pub const MAX_EXPRESSION_NESTING: usize = 64;
+
+/// Parses a source file into a lossless CST.
+///
+/// A file contains zero or more items: a `type` definition, a `def` declaration,
+/// a `let` binding, or an expression. Except for the empty-block spelling
+/// `{;}`, blocks use the same list grammar:
+///
+/// ```text
+/// SourceFile    = [ StatementList ] EOF
+/// StatementList = Item [ ";" ] { Item [ ";" ] }
+/// Item          = TypeDefinition | Definition | LetBinding | Expression
+/// ```
+///
+/// Brackets mean optional syntax and braces mean repetition. Each item may end
+/// with one semicolon; a semicolon alone is not an item. Newlines are trivia
+/// and cannot end an item that can continue: `f\n(x)` is one call, while
+/// `f; (x)` is two expressions. A `type` definition uses the same greedy body
+/// rule as [`parse_type_definition`]; e.g. `type A = type B` is one item.
+///
+/// The root contains a [`CstKind::StatementList`] unless the file is empty or
+/// trivia-only. Items and real terminators are direct children of the list;
+/// trailing trivia normally remains at the root. Recovery retains skipped
+/// input under [`CstKind::Error`] and can resume at later items. Inspect
+/// [`Cst::diagnostics`] for lexical, grouping, and grammar errors. The parser
+/// does not decide which recognized items are semantically valid in a given scope.
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, lex, parse_source_file};
+///
+/// let cst = parse_source_file(lex("type Count = Int; def zero: Count = 0\nlet x = zero; x"));
+/// assert!(cst.diagnostics().is_empty());
+/// let root = cst.node(cst.root()).unwrap();
+/// let list = cst.node(root.children()[0]).unwrap();
+/// assert_eq!(list.kind(), CstKind::StatementList);
+/// let kinds: Vec<_> = list.children().iter().filter_map(|id|
+///     cst.node(*id).map(|item| item.kind())).collect();
+/// assert_eq!(kinds, [
+///     CstKind::TypeDefinition, CstKind::Definition, CstKind::LetBinding, CstKind::Expression,
+/// ]);
+/// ```
+pub fn parse_source_file(lexed: crate::Lexed) -> Cst {
+    parse_root(lexed, |cursor, events, recovery| {
+        statements::parse_statements(cursor, events, recovery)
+            .expect("statement lists recover from invalid input");
+    })
+}
 
 /// Parses one complete type into a lossless CST, recovering from malformed input.
 ///
@@ -457,16 +506,14 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// Collection     = "[" [ ExpressionList ] "]"
 /// Record         = "{" [ RecordField { "," RecordField } [ "," ] ] "}"
 /// RecordField    = Identifier ":" Expression
-/// Block          = "{" ( ";" | Statement { Statement } ) "}"
-/// Statement      = ( Definition | LetBinding | Expression ) [ ";" ]
+/// Block          = "{" ( ";" | StatementList ) "}"
 /// ExpressionList = Expression { "," Expression } [ "," ]
 /// ```
 ///
 /// Brackets above mean optional syntax, braces mean repetition, and quoted
-/// punctuation is literal. `Definition` and `LetBinding` use the declaration
-/// rules described by [`parse_definition`] and [`parse_let_binding`], without
-/// their standalone terminators. The brace selection rule below determines
-/// whether to apply `Record` or `Block`.
+/// punctuation is literal. `StatementList` uses the grammar documented by
+/// [`parse_source_file`]. The brace selection rule below determines whether to
+/// apply `Record` or `Block`.
 ///
 /// # Operators
 ///
@@ -521,7 +568,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// [`CstKind::RecordField`] nodes with identifier tokens, colons, and value
 /// expressions. Commas belong to the brace group, not to individual fields.
 ///
-/// A block holds `def`, `let`, and expression statements. Each statement may end
+/// A block holds `type`, `def`, `let`, and expression statements. Each statement may end
 /// with one `;`. Without it, the expression or initializer continues as far as
 /// its grammar permits: `{f (x)}` is one call, but `{f; (x)}` is two statements.
 /// Newlines do not split calls, indices, or operator expressions. A semicolon
@@ -554,10 +601,10 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// operator as a direct token child. Operands are form nodes rather than extra
 /// `Expression` wrappers. Parenthesized operands retain their grouping nodes.
 ///
-/// Inside a [`CstKind::BlockExpression`]'s original brace group, statements are
-/// direct [`CstKind::Definition`], [`CstKind::LetBinding`], or
-/// [`CstKind::Expression`] children. Semicolons are separate token children of
-/// that group (or of the root for a standalone construct).
+/// Inside a [`CstKind::Block`]'s original brace group, a
+/// [`CstKind::StatementList`] owns the statements and their terminators.
+/// The lone semicolon in `{;}` belongs directly to the group, without a list.
+/// A standalone expression's terminator belongs to the root.
 ///
 /// [`CstKind::PostfixExpression`] stores one primary followed by
 /// [`CstKind::ProjectionSuffix`], [`CstKind::CallSuffix`], or [`CstKind::IndexSuffix`]
@@ -594,7 +641,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// are outside the syntax API.
 ///
 /// [`parse_definition`] and [`parse_let_binding`] use the same expression grammar
-/// for initializers. These entry points parse individual constructs, not programs.
+/// for initializers. Use [`parse_source_file`] to parse a list of items.
 /// The parser does not hoist declarations or evaluate statements, and does not
 /// use semicolons to decide a block's value.
 ///
@@ -634,10 +681,10 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// operand, or projection name. For example, `{bad: a + good: 2}` retains both
 /// fields. Nested groups use their own recovery rules.
 ///
-/// In a block, recovery cannot consume the next `;`, `def`, or `let` at the
-/// block's own brace level, even with unmatched `<` tokens in an annotation.
-/// A statement may be incomplete, but later statements remain available.
-/// Markers inside a nested group do not end the outer statement.
+/// In a statement list, recovery leaves the next direct `;`, `def`, or `let`
+/// to the list, even with unmatched `<` tokens in an annotation. A `type`
+/// keyword can start another item or continue the type currently being parsed.
+/// Markers inside a nested group do not end an outer statement.
 ///
 /// [`Cst::diagnostics`] also retains lexical and grouping errors. Malformed
 /// strings keep their literal-expression shape and lexical diagnostics without
@@ -674,14 +721,16 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// let root = cst.node(cst.root()).unwrap();
 /// let expression = cst.node(root.children()[0]).unwrap();
 /// let block = cst.node(expression.children()[0]).unwrap();
-/// assert_eq!(block.kind(), CstKind::BlockExpression);
+/// assert_eq!(block.kind(), CstKind::Block);
 /// let group = cst.node(block.children()[0]).unwrap();
-/// let statements: Vec<_> = group.children().iter()
+/// let list = group.children().iter().filter_map(|id| cst.node(*id))
+///     .find(|node| node.kind() == CstKind::StatementList).unwrap();
+/// let statements: Vec<_> = list.children().iter()
 ///     .filter_map(|id| cst.node(*id))
 ///     .map(|node| node.kind())
 ///     .collect();
 /// assert_eq!(statements, [CstKind::LetBinding, CstKind::LetBinding, CstKind::Expression]);
-/// let semicolons = group.children().iter()
+/// let semicolons = list.children().iter()
 ///     .filter(|id| cst.token(**id) == Some(&Token::Semicolon))
 ///     .count();
 /// assert_eq!(semicolons, 2);
@@ -916,8 +965,8 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// supported initializer can still be recognized. Unsupported input is skipped
 /// under [`CstKind::Error`], resuming at a later expression start if possible;
 /// an empty or trivia-only remainder produces no expression node.
-/// Recovery leaves a direct `;` for the enclosing root or block. Inside a block
-/// it also leaves the next direct `def` or `let` for the statement loop.
+/// Recovery leaves a direct `;` for the enclosing root or statement list.
+/// In a statement list it also leaves the next direct `def` or `let`.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_let_binding, token::Token};
@@ -960,8 +1009,8 @@ pub fn parse_let_binding(lexed: crate::Lexed) -> Cst {
 /// Returns a [`CstKind::Definition`] rather than a [`CstKind::LetBinding`];
 /// annotation grammar, recovery, losslessness, and initializer behavior are
 /// otherwise identical to [`parse_let_binding`]. Initializers use
-/// [`parse_expression`]'s supported grammar. These entry points do not parse
-/// programs.
+/// [`parse_expression`]'s supported grammar. Use [`parse_source_file`] to parse
+/// a list of declarations and expressions.
 ///
 /// Static resolution, binding, recursion, and mutual recursion are not checked.
 /// For type definitions inside annotations, see [`parse_let_binding`]'s grouping
@@ -1024,12 +1073,23 @@ fn parse_complete(
     ) -> Result<(), ParseError>,
     starts: impl Fn(&Cursor<'_>) -> bool,
 ) -> Cst {
+    parse_root(lexed, |cursor, events, recovery| {
+        parse_scope(cursor, events, recovery, parse, starts);
+    })
+}
+
+/// Groups the input, runs a grammar over the immutable root, then applies the
+/// resulting events and diagnostics.
+fn parse_root(
+    lexed: crate::Lexed,
+    parse: impl FnOnce(&mut Cursor<'_>, &mut Vec<grammar::Event>, &mut grammar::Recovery),
+) -> Cst {
     let mut cst = crate::group(lexed);
     let mut events = Vec::new();
     let mut recovery = grammar::Recovery::default();
     {
         let mut cursor = Cursor::new(&cst, cst.root()).unwrap();
-        parse_scope(&mut cursor, &mut events, &mut recovery, parse, starts);
+        parse(&mut cursor, &mut events, &mut recovery);
     }
     build::apply(&mut cst, &events, recovery.diagnostics);
     cst
@@ -1138,23 +1198,14 @@ impl<'a> Cursor<'a> {
         })
     }
 
-    /// Runs a rule with a temporary end before the next matching direct token.
-    /// Nested groups remain atomic. Keeping the same start of `children` lets
-    /// events use the original raw offsets, so only the consumed position needs
-    /// to transfer back. The rule sees a zero-width end before the marker.
-    fn parse_before<T>(
-        &mut self,
-        stop: impl Fn(&Token) -> bool,
-        parse: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        let Some(offset) = self
-            .remaining()
-            .iter()
-            .position(|id| self.cst.token(*id).is_some_and(&stop))
-        else {
+    /// Runs a rule up to (but excluding) an optional direct-child boundary.
+    /// Keeping the same start of `children` lets events use the original raw
+    /// offsets. The rule sees a zero-width end before the marker.
+    fn parse_to<T>(&mut self, end: Option<usize>, parse: impl FnOnce(&mut Self) -> T) -> T {
+        let Some(end) = end else {
             return parse(self);
         };
-        let end = self.position + offset;
+        debug_assert!((self.position..self.children.len()).contains(&end));
         let mut prefix = Self {
             cst: self.cst,
             children: &self.children[..end],

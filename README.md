@@ -13,10 +13,11 @@ general-purpose use.
 
 The workspace contains [phay-typing](crates/phay-typing/README.md), the generic
 type-system library, and [phay-syntax](crates/phay-syntax/README.md), the language's
-lossless syntax front end with tokenization, delimiter grouping, type and
-annotation parsing, expressions with blocks and operators, and value declarations.
-Other expression forms and whole-program parsing are not implemented. See the
-[implementation notes](IMPLEMENTATION.md) for planned work and open investigations.
+lossless syntax front end with tokenization, delimiter grouping, and parsing
+for source files, types, annotations, expressions, and declarations. Source
+files and blocks share statement syntax. Modules and function expressions are
+not implemented; see the [implementation notes](IMPLEMENTATION.md) for planned
+work and open investigations.
 
 ## License
 

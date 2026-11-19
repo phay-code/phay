@@ -12,7 +12,7 @@ fn assert_parse(source: &str) -> Cst {
     assert_parse_with(source, super::parse_type)
 }
 
-/// Shared end-to-end invariants for single-construct parser entry points.
+/// Shared end-to-end invariants for parser entry points.
 pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) -> Cst {
     let lexed = lex(source);
     let tokens = lexed.tokens().to_vec();
@@ -235,7 +235,7 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                         | CstKind::TupleExpression
                         | CstKind::CollectionExpression
                         | CstKind::RecordExpression
-                        | CstKind::BlockExpression
+                        | CstKind::Block
                         | CstKind::PostfixExpression
                         | CstKind::UnaryExpression
                         | CstKind::BinaryExpression
@@ -319,7 +319,7 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                         | CstKind::TupleExpression
                         | CstKind::CollectionExpression
                         | CstKind::RecordExpression
-                        | CstKind::BlockExpression
+                        | CstKind::Block
                         | CstKind::Error
                 ));
                 assert!(forms[1..].iter().all(|kind| matches!(
@@ -339,7 +339,7 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                     | CstKind::TupleExpression
                     | CstKind::CollectionExpression
                     | CstKind::RecordExpression
-                    | CstKind::BlockExpression
+                    | CstKind::Block
                     | CstKind::CallSuffix
                     | CstKind::IndexSuffix
             ) {
@@ -355,12 +355,31 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                         CstKind::Collection
                         | CstKind::CollectionExpression
                         | CstKind::IndexSuffix => crate::token::Delimiter::Bracket,
-                        CstKind::Record | CstKind::RecordExpression | CstKind::BlockExpression =>
+                        CstKind::Record | CstKind::RecordExpression | CstKind::Block =>
                             crate::token::Delimiter::Brace,
                         _ => unreachable!(),
                     })
                 );
                 assert_eq!(cst.source().span(group), Some(span));
+            }
+            if node.kind() == CstKind::StatementList {
+                for child in node.children() {
+                    if let Some(item) = cst.node(*child) {
+                        assert!(matches!(
+                            item.kind(),
+                            CstKind::TypeDefinition
+                                | CstKind::Definition
+                                | CstKind::LetBinding
+                                | CstKind::Expression
+                                | CstKind::Error
+                        ));
+                    } else {
+                        assert!(matches!(
+                            cst.token(*child),
+                            Some(Token::Semicolon | Token::Trivia(_))
+                        ));
+                    }
+                }
             }
             if node.kind() == CstKind::FunctionType {
                 let mut significant = node

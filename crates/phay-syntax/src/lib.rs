@@ -8,6 +8,8 @@
 //!
 //! - **Tokenize and group:** [`lex`] produces a flat token stream; [`group`]
 //!   organizes parentheses, brackets, and braces into a tree.
+//! - **Parse source files:** [`parse_source_file`] recognizes type definitions,
+//!   `def`/`let` declarations, and expressions in the same lists used by blocks.
 //! - **Parse types:** [`parse_type`], [`parse_type_definition`], and
 //!   [`parse_type_annotation`] recognize individual types, type definitions,
 //!   and type annotations. Supported forms include type references, unions,
@@ -35,9 +37,8 @@
 //!
 //! # Limits
 //!
-//! Parsers handle individual constructs, not complete programs. Expression
-//! grammar, including value initializers, does not support function expressions,
-//! unary `+`, logical `!`, or bitwise operators.
+//! Expression grammar, including value initializers, does not support function
+//! expressions, unary `+`, logical `!`, or bitwise operators.
 //! Name resolution, type checking, and semantic validation are not provided.
 //! This crate is specific to phay syntax and independent of `phay-typing`.
 //!
@@ -61,5 +62,5 @@ pub use cst::{Cst, group};
 pub use lexer::{Lexed, lex};
 pub use parser::{
     MAX_EXPRESSION_NESTING, MAX_TYPE_NESTING, parse_definition, parse_expression,
-    parse_let_binding, parse_type, parse_type_annotation, parse_type_definition,
+    parse_let_binding, parse_source_file, parse_type, parse_type_annotation, parse_type_definition,
 };

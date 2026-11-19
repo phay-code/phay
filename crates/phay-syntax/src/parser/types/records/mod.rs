@@ -6,7 +6,7 @@
 
 use super::{parse_type, starts_type};
 use crate::parser::grammar::{
-    Event, GrammarKind, Recovery, parse_group, parse_group_items, parse_node, skip_to,
+    Event, GrammarKind, GroupBudget, Recovery, parse_group, parse_group_items, parse_node, skip_to,
 };
 use crate::parser::{Cursor, Expected, ParseError};
 use crate::token::Token;
@@ -20,6 +20,7 @@ pub(super) fn parse_record(
 ) -> Result<(), ParseError> {
     parse_group(
         GrammarKind::Record,
+        GroupBudget::Type,
         cursor,
         events,
         recovery,

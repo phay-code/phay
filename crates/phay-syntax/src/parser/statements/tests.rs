@@ -1,0 +1,296 @@
+use crate::cst::{Cst, CstKind};
+use crate::diagnostic::{DiagnosticKind, ExpectedSyntax};
+use crate::parser::tests::assert_parse_with;
+use crate::source::CstId;
+use crate::token::{Delimiter, Token};
+use crate::{parse_expression, parse_source_file, parse_type_definition};
+
+fn child(cst: &Cst, parent: CstId, kind: CstKind) -> Option<CstId> {
+    cst.node(parent)?
+        .children()
+        .iter()
+        .copied()
+        .find(|id| cst.node(*id).is_some_and(|node| node.kind() == kind))
+}
+
+fn list(cst: &Cst, in_block: bool) -> CstId {
+    let root = cst.root();
+    let scope = if in_block {
+        let expression = child(cst, root, CstKind::Expression).unwrap();
+        let block = child(cst, expression, CstKind::Block).unwrap();
+        child(cst, block, CstKind::Group(Delimiter::Brace)).unwrap()
+    } else {
+        root
+    };
+    child(cst, scope, CstKind::StatementList).unwrap()
+}
+
+fn items(cst: &Cst, in_block: bool) -> Vec<(CstKind, &str)> {
+    cst.node(list(cst, in_block))
+        .unwrap()
+        .children()
+        .iter()
+        .filter_map(|id| Some((cst.node(*id)?.kind(), cst.source().slice(*id)?.trim())))
+        .collect()
+}
+
+/// Feed the same direct items into both contexts. Use input that does not select
+/// the record grammar when surrounded with braces.
+fn in_both_scopes(source: &str, check: impl Fn(&Cst, bool)) {
+    check(&assert_parse_with(source, parse_source_file), false);
+    check(
+        &assert_parse_with(&format!("{{{source}}}"), parse_expression),
+        true,
+    );
+}
+
+#[test]
+fn files_and_blocks_use_the_same_mixed_statement_list() {
+    for separator in ["\n", "; "] {
+        let source = [
+            "type T<U,>(U) = U | N",
+            "def f: T<N> = g",
+            "let x = f(1)",
+            "{value: x}",
+        ]
+        .join(separator);
+        let source = format!(" {source}; /* tail */ ");
+        in_both_scopes(&source, |cst, in_block| {
+            assert!(cst.diagnostics().is_empty(), "{:?}", cst.diagnostics());
+            assert_eq!(
+                items(cst, in_block),
+                [
+                    (CstKind::TypeDefinition, "type T<U,>(U) = U | N"),
+                    (CstKind::Definition, "def f: T<N> = g"),
+                    (CstKind::LetBinding, "let x = f(1)"),
+                    (CstKind::Expression, "{value: x}"),
+                ]
+            );
+            let id = list(cst, in_block);
+            let list = cst.node(id).unwrap();
+            assert_eq!(
+                list.children()
+                    .iter()
+                    .filter(|id| cst.token(**id) == Some(&Token::Semicolon))
+                    .count(),
+                1 + 3 * usize::from(separator.starts_with(';'))
+            );
+            assert!(cst.source().slice(id).unwrap().ends_with(';'));
+        });
+    }
+}
+
+#[test]
+fn greedy_types_and_expressions_can_cross_newlines() {
+    for (source, expected) in [
+        (
+            "type A = type B\ntype C = D\n(x)",
+            vec![
+                (CstKind::TypeDefinition, "type A = type B"),
+                (CstKind::TypeDefinition, "type C = D\n(x)"),
+            ],
+        ),
+        (
+            "type A = (X) -> type B",
+            vec![(CstKind::TypeDefinition, "type A = (X) -> type B")],
+        ),
+        (
+            "type A = F<type B>",
+            vec![(CstKind::TypeDefinition, "type A = F<type B>")],
+        ),
+        (
+            "let x: type A = type B = N = f\n(x)",
+            vec![(CstKind::LetBinding, "let x: type A = type B = N = f\n(x)")],
+        ),
+        (
+            "type A = B;\n(x); f\n(y)",
+            vec![
+                (CstKind::TypeDefinition, "type A = B"),
+                (CstKind::Expression, "(x)"),
+                (CstKind::Expression, "f\n(y)"),
+            ],
+        ),
+    ] {
+        in_both_scopes(source, |cst, in_block| {
+            assert!(
+                cst.diagnostics().is_empty(),
+                "{source:?}: {:?}",
+                cst.diagnostics()
+            );
+            assert_eq!(items(cst, in_block), expected);
+        });
+    }
+}
+
+#[test]
+fn only_the_block_can_use_a_lone_semicolon_as_an_empty_marker() {
+    for source in ["", " /*é*/ \n// comment"] {
+        let cst = assert_parse_with(source, parse_source_file);
+        assert!(cst.diagnostics().is_empty());
+        assert!(child(&cst, cst.root(), CstKind::StatementList).is_none());
+    }
+    let cst = assert_parse_with(";", parse_source_file);
+    assert_eq!(cst.diagnostics().len(), 1);
+    assert_eq!(items(&cst, false), [(CstKind::Error, ";")]);
+    for source in ["x;;", ";x", ";;"] {
+        in_both_scopes(source, |cst, in_block| {
+            assert!(!cst.diagnostics().is_empty());
+            assert!(items(cst, in_block).contains(&(CstKind::Error, ";")));
+        });
+    }
+    assert!(
+        !assert_parse_with("type A;", parse_type_definition)
+            .diagnostics()
+            .is_empty()
+    );
+}
+
+#[test]
+fn recovery_keeps_later_items_in_both_scopes() {
+    for (source, first_kind, next_kind, next) in [
+        (
+            "type A = Box<Broken let y = 2",
+            CstKind::TypeDefinition,
+            CstKind::LetBinding,
+            "let y = 2",
+        ),
+        (
+            "type A = Box<Broken; y",
+            CstKind::TypeDefinition,
+            CstKind::Expression,
+            "y",
+        ),
+        (
+            "type A = X | <broken def y = 2",
+            CstKind::TypeDefinition,
+            CstKind::Definition,
+            "def y = 2",
+        ),
+        (
+            "type A = ; type B",
+            CstKind::TypeDefinition,
+            CstKind::TypeDefinition,
+            "type B",
+        ),
+        (
+            "let x = <broken type A",
+            CstKind::LetBinding,
+            CstKind::TypeDefinition,
+            "type A",
+        ),
+        (
+            "let x = * y + type A",
+            CstKind::LetBinding,
+            CstKind::TypeDefinition,
+            "type A",
+        ),
+        (
+            "type A = N:: type B",
+            CstKind::TypeDefinition,
+            CstKind::TypeDefinition,
+            "type B",
+        ),
+        (
+            "def type A",
+            CstKind::Definition,
+            CstKind::TypeDefinition,
+            "type A",
+        ),
+        (
+            "f + * type A",
+            CstKind::Expression,
+            CstKind::TypeDefinition,
+            "type A",
+        ),
+        (
+            "f. type A",
+            CstKind::Expression,
+            CstKind::TypeDefinition,
+            "type A",
+        ),
+        (
+            "f.<broken type A",
+            CstKind::Expression,
+            CstKind::TypeDefinition,
+            "type A",
+        ),
+        (
+            "f.<broken; y",
+            CstKind::Expression,
+            CstKind::Expression,
+            "y",
+        ),
+        (
+            "<broken type A",
+            CstKind::Error,
+            CstKind::TypeDefinition,
+            "type A",
+        ),
+    ] {
+        in_both_scopes(source, |cst, in_block| {
+            let items = items(cst, in_block);
+            assert_eq!(items.len(), 2, "{source:?}: {items:?}");
+            assert_eq!(items[0].0, first_kind, "{source:?}");
+            assert_eq!(items[1], (next_kind, next), "{source:?}");
+            assert!(
+                cst.diagnostics().iter().any(|diagnostic| matches!(
+                    diagnostic.kind,
+                    DiagnosticKind::ExpectedSyntax { .. }
+                )),
+                "{source:?}"
+            );
+        });
+    }
+}
+
+#[test]
+fn recovery_does_not_let_inner_markers_split_an_outer_item() {
+    let source = "let x = f({ type A = ; let y = 2; y }); type B = N; x";
+    in_both_scopes(source, |cst, in_block| {
+        assert_eq!(
+            items(cst, in_block),
+            [
+                (
+                    CstKind::LetBinding,
+                    "let x = f({ type A = ; let y = 2; y })"
+                ),
+                (CstKind::TypeDefinition, "type B = N"),
+                (CstKind::Expression, "x"),
+            ],
+        );
+        assert_eq!(cst.diagnostics().len(), 1);
+        assert_eq!(
+            cst.diagnostics()[0].kind,
+            DiagnosticKind::ExpectedSyntax {
+                expected: ExpectedSyntax::Item("type")
+            }
+        );
+    });
+}
+
+#[test]
+fn source_file_truncations_preserve_all_source() {
+    let source = "// é\n type A<T> = Box<T>; def f: A<N> = {type B = \"🦀\"; let x = 1; x}\n f()";
+    for end in source
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain([source.len()])
+    {
+        assert_parse_with(&source[..end], parse_source_file);
+    }
+}
+
+#[test]
+fn wide_files_keep_semicolon_free_type_definitions_flat() {
+    let count = 4096;
+    let source = "type T = N\n".repeat(count);
+    let cst = assert_parse_with(&source, parse_source_file);
+    assert!(cst.diagnostics().is_empty());
+    let items = items(&cst, false);
+    assert_eq!(items.len(), count);
+    assert!(
+        items
+            .iter()
+            .all(|item| *item == (CstKind::TypeDefinition, "type T = N"))
+    );
+}

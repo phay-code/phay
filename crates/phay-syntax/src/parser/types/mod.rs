@@ -15,7 +15,7 @@
 //! skipped ranges as error nodes and leaving enclosing punctuation to its owner.
 
 use super::grammar::{
-    Event, GrammarKind, Recovery, at_group, at_parentheses, can_descend, parse_group,
+    Event, GrammarKind, GroupBudget, Recovery, at_group, at_parentheses, can_descend, parse_group,
     parse_group_items, parse_node, record_error, skip_to, skip_unexpected,
 };
 use super::{Cursor, Expected, ParseError};
@@ -252,6 +252,7 @@ fn parse_tuple(
 ) -> Result<(), ParseError> {
     parse_group(
         GrammarKind::Tuple,
+        GroupBudget::Type,
         cursor,
         events,
         recovery,
@@ -269,6 +270,7 @@ fn parse_collection(
 ) -> Result<(), ParseError> {
     parse_group(
         GrammarKind::Collection,
+        GroupBudget::Type,
         cursor,
         events,
         recovery,
@@ -314,6 +316,7 @@ fn parse_type_ref(
                                 Some(
                                     Token::Identifier(_)
                                         | Token::ColonColon
+                                        | Token::Type
                                         | Token::Comma
                                         | Token::GreaterThan
                                         | Token::Pipe
