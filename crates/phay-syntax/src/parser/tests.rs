@@ -116,7 +116,6 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                         | CstKind::Intersection
                         | CstKind::TypeDefinition
                         | CstKind::Tuple
-                        | CstKind::Collection
                         | CstKind::FunctionType
                         | CstKind::Record
                         | CstKind::Error
@@ -233,7 +232,6 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                         | CstKind::IdentifierExpression
                         | CstKind::ParenthesizedExpression
                         | CstKind::TupleExpression
-                        | CstKind::CollectionExpression
                         | CstKind::RecordExpression
                         | CstKind::Block
                         | CstKind::PostfixExpression
@@ -317,31 +315,24 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                         | CstKind::IdentifierExpression
                         | CstKind::ParenthesizedExpression
                         | CstKind::TupleExpression
-                        | CstKind::CollectionExpression
                         | CstKind::RecordExpression
                         | CstKind::Block
                         | CstKind::Error
                 ));
                 assert!(forms[1..].iter().all(|kind| matches!(
                     kind,
-                    CstKind::ProjectionSuffix
-                        | CstKind::CallSuffix
-                        | CstKind::IndexSuffix
-                        | CstKind::Error
+                    CstKind::ProjectionSuffix | CstKind::CallSuffix | CstKind::Error
                 )));
             }
             if matches!(
                 node.kind(),
                 CstKind::Tuple
-                    | CstKind::Collection
                     | CstKind::Record
                     | CstKind::ParenthesizedExpression
                     | CstKind::TupleExpression
-                    | CstKind::CollectionExpression
                     | CstKind::RecordExpression
                     | CstKind::Block
                     | CstKind::CallSuffix
-                    | CstKind::IndexSuffix
             ) {
                 assert_eq!(node.children().len(), 1);
                 let group = node.children()[0];
@@ -352,9 +343,6 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                         | CstKind::ParenthesizedExpression
                         | CstKind::TupleExpression
                         | CstKind::CallSuffix => crate::token::Delimiter::Parenthesis,
-                        CstKind::Collection
-                        | CstKind::CollectionExpression
-                        | CstKind::IndexSuffix => crate::token::Delimiter::Bracket,
                         CstKind::Record | CstKind::RecordExpression | CstKind::Block =>
                             crate::token::Delimiter::Brace,
                         _ => unreachable!(),
@@ -529,7 +517,7 @@ fn argument_recovery_retains_later_items_without_cascading() {
         (
             "A<B [C, D], E>",
             Expected::Token(&Token::Comma),
-            vec!["B", " [C, D]", " E"],
+            vec!["B", " E"],
         ),
         (
             "A<B = <X,Y>, C>",
@@ -537,11 +525,7 @@ fn argument_recovery_retains_later_items_without_cascading() {
             vec!["B", " C"],
         ),
         ("A<::B,C>", Expected::Item("type"), vec!["B", "C"]),
-        (
-            "A<,[\"x,y>\"],B>",
-            Expected::Item("type"),
-            vec!["[\"x,y>\"]", "B"],
-        ),
+        ("A<,[\"x,y>\"],B>", Expected::Item("type"), vec!["B"]),
     ] {
         let cst = assert_parse(source);
         assert_eq!(cst.diagnostics().len(), 1, "{source:?}");

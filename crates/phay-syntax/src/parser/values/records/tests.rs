@@ -130,9 +130,8 @@ fn field_values_use_the_full_expression_rule_including_nested_records() {
         ("()", CstKind::TupleExpression),
         ("(x)", CstKind::ParenthesizedExpression),
         ("(x, y,)", CstKind::TupleExpression),
-        ("[x, x,]", CstKind::CollectionExpression),
         ("{x: 1, nested: {y: 2},}", CstKind::RecordExpression),
-        ("compute(x)[i].value", CstKind::PostfixExpression),
+        ("compute(x)(i).value", CstKind::PostfixExpression),
     ] {
         let source = format!("{{field: /*value*/ {value},}}");
         let cst = checked(&source);
@@ -242,18 +241,18 @@ fn field_recovery_preserves_real_values_and_following_fields() {
             vec![(Some("bad"), None), (Some("good"), Some("2"))],
         ),
         (
-            "{first: 0, bad | & : f()[i], good: 2}",
+            "{first: 0, bad | & : f()(i), good: 2}",
             vec![(Expected::Token(&Token::Colon), "|")],
             vec![
                 (Some("first"), Some("0")),
-                (Some("bad"), Some("f()[i]")),
+                (Some("bad"), Some("f()(i)")),
                 (Some("good"), Some("2")),
             ],
         ),
         (
-            "{bad: @ f()[i], good: 2}",
+            "{bad: @ f()(i), good: 2}",
             vec![(Expected::Item("expression"), "@")],
-            vec![(Some("bad"), Some("f()[i]")), (Some("good"), Some("2"))],
+            vec![(Some("bad"), Some("f()(i)")), (Some("good"), Some("2"))],
         ),
         (
             "{first: 0,, good: 2}",
@@ -416,7 +415,7 @@ fn record_value_boundaries_do_not_leak_into_nested_expression_scopes() {
     for value in [
         "f(item: 1).field",
         "(f.good: 1)",
-        "f[{item: g().field}].next",
+        "f({item: g().field}).next",
     ] {
         let standalone = checked(&format!(" {value}"));
         let cst = checked(&format!("{{value: {value}, next: 2}}"));
@@ -441,13 +440,13 @@ fn record_value_boundaries_do_not_leak_into_nested_expression_scopes() {
 fn records_compose_with_postfix_operations_and_all_expression_containers() {
     for source in [
         "{x: 1}.x",
-        "{handler: f}.handler(arg)[i]",
+        "{handler: f}.handler(arg)(i)",
         "make({x: 1}, {y: 2},).point",
-        "foo[{i: 0}][{j: 1}]",
-        "[{x: 1}, {y: 2},]",
+        "foo({i: 0})({j: 1})",
+        "({x: 1}, {y: 2},)",
         "({x: 1},)",
         "({x: 1})",
-        "{nested: {x: 1}.x, call: f({y: 2})[{i: 0}]}",
+        "{nested: {x: 1}.x, call: f({y: 2})({i: 0})}",
     ] {
         assert!(checked(source).diagnostics().is_empty(), "{source:?}");
     }
@@ -484,7 +483,7 @@ fn rejected_record_values_stay_atomic_and_restore_later_fields_and_suffixes() {
         "{inner:".repeat(limit - 1),
         "}".repeat(limit - 1)
     );
-    let source = format!("{{first: {nested}, second: {{ok: x}}}}.second()[i]");
+    let source = format!("{{first: {nested}, second: {{ok: x}}}}.second()(i)");
     let original = group(lex(&source));
     let cst = checked(&source);
     assert_eq!(cst.diagnostics().len(), 1);
@@ -526,11 +525,7 @@ fn rejected_record_values_stay_atomic_and_restore_later_fields_and_suffixes() {
         .unwrap();
     let value = child(&cst, second, CstKind::Expression);
     child(&cst, value, CstKind::RecordExpression);
-    for kind in [
-        CstKind::ProjectionSuffix,
-        CstKind::CallSuffix,
-        CstKind::IndexSuffix,
-    ] {
+    for kind in [CstKind::ProjectionSuffix, CstKind::CallSuffix] {
         child(&cst, chain, kind);
     }
 }
@@ -538,16 +533,10 @@ fn rejected_record_values_stay_atomic_and_restore_later_fields_and_suffixes() {
 #[test]
 fn record_and_other_expression_interiors_share_and_restore_one_budget() {
     let limit = MAX_EXPRESSION_NESTING;
-    for (open, close) in [
-        ("(", ")"),
-        ("(", ",)"),
-        ("[", "]"),
-        ("f(", ")"),
-        ("f[", "]"),
-    ] {
+    for (open, close) in [("(", ")"), ("(", ",)"), ("f(", ")"), ("{", ";}")] {
         for depth in [limit - 1, limit] {
             let source = format!(
-                "{{first: {}x{}, next: {{ok: y}}}}.next[]",
+                "{{first: {}x{}, next: {{ok: y}}}}.next()",
                 open.repeat(depth),
                 close.repeat(depth)
             );
@@ -573,7 +562,7 @@ fn record_recognition_borrows_the_tree_and_preserves_existing_recovery_state() {
     use crate::parser::grammar::{Event, Recovery};
 
     let cst = group(lex(
-        "name = /*lead*/ {x: f({y: z})[i], other: 2} /*gap*/ , outside",
+        "name = /*lead*/ {x: f({y: z})(i), other: 2} /*gap*/ , outside",
     ));
     let before = cst.tree(cst.root()).unwrap().to_string();
     let spans = cst.source().span_count();
@@ -595,7 +584,7 @@ fn record_recognition_borrows_the_tree_and_preserves_existing_recovery_state() {
         .iter()
         .map(|id| cst.source().slice(*id).unwrap())
         .collect();
-    assert_eq!(consumed, " /*lead*/ {x: f({y: z})[i], other: 2}");
+    assert_eq!(consumed, " /*lead*/ {x: f({y: z})(i), other: 2}");
     assert!(cursor.at(&Token::Comma));
     assert_eq!(events[0], Event::Placeholder);
     assert_eq!(recovery.depth, crate::MAX_TYPE_NESTING);
@@ -626,7 +615,7 @@ fn record_recognition_borrows_the_tree_and_preserves_existing_recovery_state() {
 
 #[test]
 fn record_trivia_and_duplicate_label_occurrences_keep_original_ids_and_groups() {
-    let source = " /*é🦀*/ { /*label*/ x /*colon*/ : /*value*/ { /*inner*/ y: f()[i], }, x: 2, } /*dot*/ .x //tail\n";
+    let source = " /*é🦀*/ { /*label*/ x /*colon*/ : /*value*/ { /*inner*/ y: f()(i), }, x: 2, } /*dot*/ .x //tail\n";
     let original = group(lex(source));
     let cst = checked(source);
     assert!(cst.diagnostics().is_empty());
@@ -636,7 +625,7 @@ fn record_trivia_and_duplicate_label_occurrences_keep_original_ids_and_groups() 
     let group = cst.node(record).unwrap().children()[0];
     assert_eq!(
         cst.source().slice(record),
-        Some("{ /*label*/ x /*colon*/ : /*value*/ { /*inner*/ y: f()[i], }, x: 2, }")
+        Some("{ /*label*/ x /*colon*/ : /*value*/ { /*inner*/ y: f()(i), }, x: 2, }")
     );
     let fields: Vec<_> = cst
         .node(group)
@@ -651,13 +640,13 @@ fn record_trivia_and_duplicate_label_occurrences_keep_original_ids_and_groups() 
         .collect();
     assert_eq!(
         cst.source().slice(fields[0]),
-        Some(" /*label*/ x /*colon*/ : /*value*/ { /*inner*/ y: f()[i], }")
+        Some(" /*label*/ x /*colon*/ : /*value*/ { /*inner*/ y: f()(i), }")
     );
     assert_eq!(cst.source().slice(fields[1]), Some(" x: 2"));
     let value = child(&cst, fields[0], CstKind::Expression);
     assert_eq!(
         cst.source().slice(value),
-        Some(" /*value*/ { /*inner*/ y: f()[i], }")
+        Some(" /*value*/ { /*inner*/ y: f()(i), }")
     );
     let labels: Vec<_> = fields
         .iter()
@@ -698,7 +687,7 @@ fn record_trivia_and_duplicate_label_occurrences_keep_original_ids_and_groups() 
             match delimiter {
                 Delimiter::Brace => CstKind::RecordExpression,
                 Delimiter::Parenthesis => CstKind::CallSuffix,
-                Delimiter::Bracket => CstKind::IndexSuffix,
+                Delimiter::Bracket => unreachable!("no bracket groups in this fixture"),
             }
         );
         assert_eq!(cst.source().span(wrappers[0]), original.source().span(id));
@@ -815,7 +804,7 @@ fn incomplete_records_keep_lexical_grouping_and_zero_width_grammar_errors_ordere
 fn field_errors_at_full_depth_restore_the_budget_for_following_suffixes() {
     let leaf = "{bad: f. next: x, : y, final: z}";
     let source = format!(
-        "{}{leaf}.final()[]{}",
+        "{}{leaf}.final()(ok){}",
         "{nested:".repeat(MAX_EXPRESSION_NESTING - 1),
         "}".repeat(MAX_EXPRESSION_NESTING - 1)
     );
@@ -845,11 +834,12 @@ fn field_errors_at_full_depth_restore_the_budget_for_following_suffixes() {
             (Some("final"), Some("z"))
         ]
     );
-    for (kind, text) in [(CstKind::CallSuffix, "()"), (CstKind::IndexSuffix, "[]")] {
+    for text in ["()", "(ok)"] {
         let suffix = (cst.tokens().len()..cst.source().span_count())
             .map(|index| cst.source().id(index).unwrap())
             .find(|id| {
-                cst.node(*id).unwrap().kind() == kind && cst.source().slice(*id) == Some(text)
+                cst.node(*id).unwrap().kind() == CstKind::CallSuffix
+                    && cst.source().slice(*id) == Some(text)
             })
             .unwrap();
         let group = cst.node(suffix).unwrap().children()[0];
@@ -859,7 +849,7 @@ fn field_errors_at_full_depth_restore_the_budget_for_following_suffixes() {
 
 #[test]
 fn wide_duplicate_field_lists_do_not_accumulate_expression_depth() {
-    let source = format!("{{{}}}", "x: f()[i],".repeat(2048));
+    let source = format!("{{{}}}", "x: f()(i),".repeat(2048));
     let cst = checked(&source);
     assert!(cst.diagnostics().is_empty());
     let fields = field_parts(&cst, record_group(&cst));
@@ -867,6 +857,6 @@ fn wide_duplicate_field_lists_do_not_accumulate_expression_depth() {
     assert!(
         fields
             .iter()
-            .all(|field| *field == (Some("x"), Some("f()[i]")))
+            .all(|field| *field == (Some("x"), Some("f()(i)")))
     );
 }

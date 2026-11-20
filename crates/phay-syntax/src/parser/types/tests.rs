@@ -2,7 +2,6 @@ use std::ops::Range;
 
 use super::{Event, GrammarKind, Recovery};
 use crate::cst::CstKind;
-use crate::diagnostic::DiagnosticKind;
 use crate::parser::tests::assert_parse_with;
 use crate::parser::{Cursor, Expected, ParseError};
 use crate::source::Span;
@@ -48,497 +47,33 @@ fn elements(cst: &Cst, tuple: crate::source::CstId) -> Vec<crate::source::CstId>
     )
 }
 
-/// Returns element and recovery nodes within a collection's original group.
-fn collection_elements(cst: &Cst, collection: crate::source::CstId) -> Vec<crate::source::CstId> {
-    operands(
-        cst,
-        child(cst, collection, CstKind::Group(Delimiter::Bracket)),
-    )
-}
-
 #[test]
-fn collections_are_full_type_atoms_in_every_type_position() {
-    for source in [
-        "[]",
-        "[ /*empty*/ ]",
-        "[A]",
-        "[A,]",
-        "[A, B, A]",
-        "[[A], [], (B, C), {value: D}, \"tag\", -1/0, type E, (F) -> G,]",
-        "[A] | [B] & [C]",
-        "Box<[A], [B, C],>",
-        "module::Outer<[A]>::Inner<[B]>([C],)",
-        "([A], [B, C],)",
-        "([A], [B]) -> [C, D]",
-        "(A) -> [B] | [C]",
-        "{value: [A | B, {nested: [C]}], ..}",
-        "type Alias<T>([T],) = [T, type Tag = A | B]",
-        "[type Alias = [A, B] | [C], D]",
-    ] {
-        assert!(checked(source).diagnostics().is_empty(), "{source:?}");
-    }
-    for source in [
-        "type Empty = []",
-        "type Alias<T>([T],) = [T, type Tag = A | B]",
-        "(type Alias = [[A], [B, C]],)",
-    ] {
-        assert!(
-            assert_parse_with(source, parse_type_definition)
-                .diagnostics()
-                .is_empty(),
-            "{source:?}"
-        );
-    }
-    for source in [
-        "A[]",
-        "A[B]",
-        "[A](B)",
-        "[A]<B>",
-        "[A]::B",
-        "[A] -> B",
-        "[..]",
-        "[A, ..]",
-        "[<T> (T) -> T]",
-        "[def x = value]",
-        "[let x = value]",
-    ] {
+fn brackets_are_not_type_atoms_or_reference_suffixes() {
+    for source in ["[]", "[A]", "[A, B]", "A[B]", "Box<[A]>", "type L<T> = [T]"] {
         assert!(!checked(source).diagnostics().is_empty(), "{source:?}");
     }
-    for source in ["[]", "[type Alias]", "([type Alias],)"] {
-        assert!(
-            !assert_parse_with(source, parse_type_definition)
-                .diagnostics()
-                .is_empty(),
-            "{source:?}"
-        );
-    }
+    assert!(checked("Box<(A, B)>").diagnostics().is_empty());
 }
 
 #[test]
-fn collection_shapes_keep_empty_singleton_and_nested_collections() {
-    let a = Shape::Ref(vec![]);
-    for (source, expected) in [
-        ("[]", Shape::Collection(vec![])),
-        ("[A]", Shape::Collection(vec![a.clone()])),
-        ("[A,]", Shape::Collection(vec![a.clone()])),
-        (
-            "[[A], [], [A, A]]",
-            Shape::Collection(vec![
-                Shape::Collection(vec![a.clone()]),
-                Shape::Collection(vec![]),
-                Shape::Collection(vec![a.clone(), a.clone()]),
-            ]),
-        ),
-    ] {
-        let cst = checked(source);
-        assert!(cst.diagnostics().is_empty());
-        assert_eq!(
-            lowered(&cst, child(&cst, cst.root(), CstKind::Type)),
-            expected,
-            "{source:?}"
-        );
-    }
-}
-
-#[test]
-fn collection_nodes_retain_group_identity_delimiters_trivia_order_and_duplicates() {
-    let source = " /*lead*/ [ /*first*/ A, /*second*/ B, A, /*end*/ ] //tail\n";
+fn unsupported_brackets_stay_atomic_in_type_recovery() {
+    let source = "([A, B], C)";
     let grouped = group(lex(source));
-    let group = *grouped
-        .node(grouped.root())
-        .unwrap()
-        .children()
-        .iter()
-        .find(|id| {
-            grouped
-                .node(**id)
-                .is_some_and(|node| node.kind() == CstKind::Group(Delimiter::Bracket))
-        })
-        .unwrap();
     let cst = checked(source);
-    assert!(cst.diagnostics().is_empty());
-    let ty = child(&cst, cst.root(), CstKind::Type);
-    let collection = child(&cst, ty, CstKind::Collection);
-    assert_eq!(cst.node(collection).unwrap().children(), &[group]);
-    assert_eq!(cst.source().span(collection), cst.source().span(group));
-    assert_eq!(
-        cst.source().slice(collection),
-        Some("[ /*first*/ A, /*second*/ B, A, /*end*/ ]")
-    );
-    let original = grouped.node(group).unwrap();
-    let parsed = cst.node(group).unwrap();
-    assert_eq!(parsed.opening_delimiter(), original.opening_delimiter());
-    assert_eq!(parsed.closing_delimiter(), original.closing_delimiter());
-    assert_eq!(
-        cst.token(parsed.opening_delimiter().unwrap()),
-        Some(&Token::OpenBracket)
-    );
-    assert_eq!(
-        cst.token(parsed.closing_delimiter().unwrap()),
-        Some(&Token::CloseBracket)
-    );
-    let elements: Vec<_> = collection_elements(&cst, collection)
-        .into_iter()
-        .map(|id| cst.source().slice(id).unwrap())
-        .collect();
-    assert_eq!(elements, [" /*first*/ A", " /*second*/ B", " A"]);
-    assert_eq!(
-        cst.source().slice(ty),
-        Some(" /*lead*/ [ /*first*/ A, /*second*/ B, A, /*end*/ ]")
-    );
-    assert!(
-        cst.tree(cst.root())
-            .unwrap()
-            .to_string()
-            .contains("Collection\n")
-    );
-}
-
-#[test]
-fn collection_elements_preserve_precedence_function_returns_and_definition_bodies() {
-    let a = Shape::Ref(vec![]);
-    let collection = || Shape::Collection(vec![a.clone()]);
-    for (source, expected) in [
-        (
-            "[A | B & C, D]",
-            Shape::Collection(vec![
-                Shape::Union(vec![
-                    a.clone(),
-                    Shape::Intersection(vec![a.clone(), a.clone()]),
-                ]),
-                a.clone(),
-            ]),
-        ),
-        (
-            "[A] | [B] & [C]",
-            Shape::Union(vec![
-                collection(),
-                Shape::Intersection(vec![collection(), collection()]),
-            ]),
-        ),
-        (
-            "[type B = C | D, E]",
-            Shape::Collection(vec![
-                Shape::Declaration(Some(Box::new(Shape::Union(vec![a.clone(), a.clone()])))),
-                a.clone(),
-            ]),
-        ),
-        (
-            "[type B = (C) | D, E]",
-            Shape::Collection(vec![
-                Shape::Declaration(Some(Box::new(Shape::Union(vec![a.clone(), a.clone()])))),
-                a.clone(),
-            ]),
-        ),
-        (
-            "[A & type B = C | D, E]",
-            Shape::Collection(vec![
-                Shape::Intersection(vec![
-                    a.clone(),
-                    Shape::Declaration(Some(Box::new(Shape::Union(vec![a.clone(), a.clone()])))),
-                ]),
-                a.clone(),
-            ]),
-        ),
-        (
-            "[A | (type B = C) | D, E]",
-            Shape::Collection(vec![
-                Shape::Union(vec![
-                    a.clone(),
-                    Shape::Declaration(Some(Box::new(a.clone()))),
-                    a.clone(),
-                ]),
-                a.clone(),
-            ]),
-        ),
-        (
-            "[(A) -> (B) -> C | D, E]",
-            Shape::Collection(vec![
-                Shape::Function(
-                    vec![a.clone()],
-                    Box::new(Shape::Function(
-                        vec![a.clone()],
-                        Box::new(Shape::Union(vec![a.clone(), a.clone()])),
-                    )),
-                ),
-                a.clone(),
-            ]),
-        ),
-        (
-            "([A]) -> [B] | [C]",
-            Shape::Function(
-                vec![collection()],
-                Box::new(Shape::Union(vec![collection(), collection()])),
-            ),
-        ),
-    ] {
-        let cst = checked(source);
-        assert!(cst.diagnostics().is_empty(), "{source:?}");
-        assert_eq!(
-            lowered(&cst, child(&cst, cst.root(), CstKind::Type)),
-            expected,
-            "{source:?}"
-        );
-    }
-}
-
-#[test]
-fn collection_recovery_keeps_later_elements_and_nested_separators_local() {
-    for (source, expected, focus, contents) in [
-        ("[,]", Expected::Item("type"), ",", vec![]),
-        ("[,A]", Expected::Item("type"), ",", vec!["A"]),
-        ("[A,,]", Expected::Item("type"), ",", vec!["A"]),
-        ("[A,,B]", Expected::Item("type"), ",", vec!["A", "B"]),
-        (
-            "[A B,C]",
-            Expected::Token(&Token::Comma),
-            "B",
-            vec!["A", " B", "C"],
-        ),
-        (
-            "[A [B,C], D]",
-            Expected::Token(&Token::Comma),
-            "[",
-            vec!["A", " [B,C]", " D"],
-        ),
-        ("[A |, B]", Expected::Item("type"), ",", vec!["A |", " B"]),
-        ("[A &, B]", Expected::Item("type"), ",", vec!["A &", " B"]),
-        (
-            "[type = A, B]",
-            Expected::Item("identifier"),
-            "=",
-            vec!["type = A", " B"],
-        ),
-        (
-            "[A, =<B,C>, D]",
-            Expected::Item("type"),
-            "=",
-            vec!["A", " D"],
-        ),
-        ("[A, >, D]", Expected::Item("type"), ">", vec!["A", " D"]),
-        (
-            "[A, [B,,C], D]",
-            Expected::Item("type"),
-            ",",
-            vec!["A", " [B,,C]", " D"],
-        ),
-        (
-            "[A, (B,,C), D]",
-            Expected::Item("type"),
-            ",",
-            vec!["A", " (B,,C)", " D"],
-        ),
-    ] {
-        let cst = checked(source);
-        assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
-        let error = cst.diagnostics()[0];
-        assert_eq!(error.kind, DiagnosticKind::ExpectedSyntax { expected });
-        assert_eq!(&source[error.span.range()], focus);
-        let ty = child(&cst, cst.root(), CstKind::Type);
-        let collection = child(&cst, ty, CstKind::Collection);
-        let actual: Vec<_> = collection_elements(&cst, collection)
-            .into_iter()
-            .filter(|id| cst.node(*id).unwrap().kind() == CstKind::Type)
-            .map(|id| cst.source().slice(id).unwrap())
-            .collect();
-        assert_eq!(actual, contents, "{source:?}");
-        let group = child(&cst, collection, CstKind::Group(Delimiter::Bracket));
-        assert!(cst.node(group).unwrap().closing_delimiter().is_some());
-    }
-}
-
-#[test]
-fn collection_delimiter_recovery_keeps_enclosing_closers_and_diagnostic_order() {
-    for source in ["[", "[A", "[A,", "[[A], B"] {
-        let cst = checked(source);
-        assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
-        assert!(matches!(
-            cst.diagnostics()[0].kind,
-            DiagnosticKind::MissingClosingDelimiter {
-                delimiter: Delimiter::Bracket,
-                ..
-            }
-        ));
-        let ty = child(&cst, cst.root(), CstKind::Type);
-        let collection = child(&cst, ty, CstKind::Collection);
-        let group = child(&cst, collection, CstKind::Group(Delimiter::Bracket));
-        assert_eq!(cst.node(group).unwrap().closing_delimiter(), None);
-        assert_eq!(
-            cst.diagnostics()[0].span,
-            Span {
-                start: source.len(),
-                end: source.len()
-            }
-        );
-    }
-
-    let cst = checked("([A)");
-    assert_eq!(cst.diagnostics().len(), 1);
     let ty = child(&cst, cst.root(), CstKind::Type);
     let tuple = child(&cst, ty, CstKind::Tuple);
-    let parens = child(&cst, tuple, CstKind::Group(Delimiter::Parenthesis));
-    let collection = child(&cst, elements(&cst, tuple)[0], CstKind::Collection);
-    let brackets = child(&cst, collection, CstKind::Group(Delimiter::Bracket));
-    assert_eq!(cst.source().slice(brackets), Some("[A"));
-    assert_eq!(cst.node(brackets).unwrap().closing_delimiter(), None);
-    assert_eq!(cst.diagnostics()[0].span, Span { start: 3, end: 3 });
-    assert_eq!(
-        cst.token(cst.node(parens).unwrap().closing_delimiter().unwrap()),
-        Some(&Token::CloseParen)
-    );
-
-    let cst = checked("[A]]");
-    assert_eq!(cst.diagnostics().len(), 2);
-    assert!(matches!(
-        cst.diagnostics()[0].kind,
-        DiagnosticKind::UnexpectedClosingDelimiter {
-            delimiter: Delimiter::Bracket
-        }
-    ));
-    assert_eq!(
-        cst.diagnostics()[1].kind,
-        DiagnosticKind::ExpectedSyntax {
-            expected: Expected::EndOfInput
-        }
-    );
-    assert_eq!(cst.diagnostics()[0].span, cst.diagnostics()[1].span);
-
-    let cst = checked("[A, @, B]");
-    assert_eq!(cst.diagnostics().len(), 2);
-    assert_eq!(
-        cst.diagnostics()[0].kind,
-        DiagnosticKind::UnrecognizedCharacter { character: '@' }
-    );
-    assert_eq!(
-        cst.diagnostics()[1].kind,
-        DiagnosticKind::ExpectedSyntax {
-            expected: Expected::Item("type")
-        }
-    );
-    assert_eq!(cst.diagnostics()[0].span, cst.diagnostics()[1].span);
-}
-
-#[test]
-fn collections_share_type_depth_and_restore_the_budget_between_elements() {
-    let limit = crate::MAX_TYPE_NESTING;
-    for (prefix, suffix) in [
-        ("", ""),
-        ("Box<", ">"),
-        ("(", ")"),
-        ("[", "]"),
-        ("{value: ", "}"),
-        ("type Alias = ", ""),
-        ("(A) -> ", ""),
-    ] {
-        let available = limit - usize::from(!prefix.is_empty());
-        for depth in [available, available + 1] {
-            let source = format!(
-                "{prefix}{}A{}{suffix}",
-                "[".repeat(depth),
-                "]".repeat(depth)
-            );
-            let cst = checked(&source);
-            assert_eq!(
-                cst.diagnostics().len(),
-                usize::from(depth > available),
-                "{source:?}"
-            );
-            if depth > available {
-                assert_eq!(
-                    cst.diagnostics()[0].kind,
-                    DiagnosticKind::TypeNestingLimitExceeded { limit }
-                );
-                let start = prefix.len() + available;
-                assert_eq!(
-                    cst.diagnostics()[0].span,
-                    Span {
-                        start,
-                        end: start + 1
-                    }
-                );
-            }
-        }
-    }
-    let nested = format!("{}A{}", "[".repeat(limit - 1), "]".repeat(limit - 1));
-    assert!(
-        checked(&format!("[{nested}, {nested}]"))
-            .diagnostics()
-            .is_empty()
-    );
-
-    let source = format!("[{}A{}, [B, C]]", "[".repeat(4096), "]".repeat(4096));
-    let cst = checked(&source);
+    let items = elements(&cst, tuple);
+    let error = items[0];
+    let later = *items.last().unwrap();
     assert_eq!(cst.diagnostics().len(), 1);
+    assert_eq!(cst.node(error).unwrap().kind(), CstKind::Error);
+    let brackets = child(&cst, error, CstKind::Group(Delimiter::Bracket));
     assert_eq!(
-        cst.diagnostics()[0].kind,
-        DiagnosticKind::TypeNestingLimitExceeded { limit }
+        cst.node(brackets).unwrap().children(),
+        grouped.node(brackets).unwrap().children()
     );
-    let ty = child(&cst, cst.root(), CstKind::Type);
-    let collection = child(&cst, ty, CstKind::Collection);
-    let items = collection_elements(&cst, collection);
-    assert_eq!(items.len(), 2);
-    let later = child(&cst, items[1], CstKind::Collection);
-    assert_eq!(collection_elements(&cst, later).len(), 2);
-
-    let source = format!(
-        "[{}]",
-        std::iter::repeat_n("A", 4096).collect::<Vec<_>>().join(",")
-    );
-    let cst = checked(&source);
-    assert!(cst.diagnostics().is_empty());
-    let ty = child(&cst, cst.root(), CstKind::Type);
-    let collection = child(&cst, ty, CstKind::Collection);
-    assert_eq!(collection_elements(&cst, collection).len(), 4096);
-}
-
-#[test]
-fn collection_recognition_is_immutable_and_leaves_enclosing_punctuation() {
-    let source = " /*lead*/ [A, type B = C | D, [E]], Next";
-    let cst = group(lex(source));
-    let before = cst.tree(cst.root()).unwrap().to_string();
-    let spans = cst.source().span_count();
-    let mut cursor = Cursor::new(&cst, cst.root()).unwrap();
-    let mut events = Vec::new();
-    let mut recovery = Recovery::default();
-    super::parse_type(&mut cursor, &mut events, &mut recovery).unwrap();
-    assert!(recovery.diagnostics.is_empty());
-    assert_eq!(recovery.depth, 0);
-    assert!(cursor.at(&Token::Comma));
-    assert_eq!(
-        text(&cst, &cursor, 0..cursor.position()),
-        " /*lead*/ [A, type B = C | D, [E]]"
-    );
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| matches!(
-                event,
-                Event::Start {
-                    kind: GrammarKind::Collection,
-                    ..
-                }
-            ))
-            .count(),
-        2
-    );
-    assert_eq!(cst.source().span_count(), spans);
-    assert_eq!(cst.tree(cst.root()).unwrap().to_string(), before);
-}
-
-#[test]
-fn collection_utf8_truncations_preserve_valid_and_malformed_source() {
-    for source in [
-        " /*é🦀*/ [Box<A,>, (A) -> [B | C], type D = {x: \"é\"}, -1/0,] //tail",
-        "[A,, Box<type Tag = [\"é\\q\", B]>, C]",
-        "[A, (B, C], D)",
-        "[type Tag<T = [A, [B, C]], D]",
-    ] {
-        for end in 0..=source.len() {
-            if source.is_char_boundary(end) {
-                checked(&source[..end]);
-            }
-        }
-    }
+    assert_eq!(cst.source().slice(later), Some(" C"));
+    assert_eq!(cst.node(later).unwrap().kind(), CstKind::Type);
 }
 
 #[test]
@@ -1240,7 +775,7 @@ fn reference_suffix_recovery_keeps_later_elements_and_path_errors_local() {
         ("Foo(A,,B)", Expected::Item("type"), 2),
         ("Foo(A,,)", Expected::Item("type"), 1),
         ("Foo(A |, B)", Expected::Item("type"), 2),
-        ("Foo(A, [B,,C], D)", Expected::Item("type"), 3),
+        ("Foo(A, [B,,C], D)", Expected::Item("type"), 2),
         ("Foo(= <X,Y>, B)", Expected::Item("type"), 1),
         ("Foo::(A, B)", Expected::Item("identifier"), 2),
     ] {
@@ -1575,11 +1110,7 @@ fn tuple_recovery_retains_later_elements_and_keeps_nested_commas_local() {
             Expected::Token(&Token::Comma),
             vec!["A", " B", " C"],
         ),
-        (
-            "(A, [B,, C], D)",
-            Expected::Item("type"),
-            vec!["A", " [B,, C]", " D"],
-        ),
+        ("(A, [B,, C], D)", Expected::Item("type"), vec!["A", " D"]),
         ("(A, = <B, C>, D)", Expected::Item("type"), vec!["A", " D"]),
         ("(A, >, D)", Expected::Item("type"), vec!["A", " D"]),
         ("(A |, B)", Expected::Item("type"), vec!["A |", " B"]),
@@ -1846,7 +1377,7 @@ fn long_unions_and_deep_mixed_forms_have_bounded_recursive_recognition() {
     }
     for source in [
         format!("{}A{}", "(".repeat(4096), ")".repeat(4096)),
-        format!("{}A{}", "[".repeat(4096), "]".repeat(4096)),
+        format!("{}A{}", "Box<".repeat(4096), ">".repeat(4096)),
         format!("{}A", "type T = ".repeat(4096)),
         format!("{}A{}", "Box<(type T = ".repeat(40), ")>".repeat(40)),
     ] {
@@ -1860,7 +1391,7 @@ fn long_unions_and_deep_mixed_forms_have_bounded_recursive_recognition() {
     for depth in [crate::MAX_TYPE_NESTING, crate::MAX_TYPE_NESTING + 1] {
         for source in [
             format!("{}A{}", "(".repeat(depth), ")".repeat(depth)),
-            format!("{}A{}", "[".repeat(depth), "]".repeat(depth)),
+            format!("{}A{}", "Box<".repeat(depth), ">".repeat(depth)),
             format!("{}A", "type T = ".repeat(depth)),
         ] {
             let cst = checked(&source);
@@ -1939,8 +1470,6 @@ fn reference_type(tokens: &[&str]) -> bool {
                 && (!eat(tokens, position, "=") || ty(tokens, position))
         } else if tokens.get(*position) == Some(&"{") {
             record(tokens, position)
-        } else if tokens.get(*position) == Some(&"[") {
-            type_list(tokens, position, "[", "]")
         } else {
             tuple(tokens, position) && (!eat(tokens, position, "->") || ty(tokens, position))
         }
@@ -2068,7 +1597,6 @@ enum Shape {
     Declaration(Option<Box<Shape>>),
     DeclarationWithTuple(Vec<Shape>, Option<Box<Shape>>),
     Tuple(Vec<Shape>),
-    Collection(Vec<Shape>),
     Function(Vec<Shape>, Box<Shape>),
     /// None is a `..` item; Some is a property's type, preserving item order.
     Record(Vec<Option<Shape>>),
@@ -2222,7 +1750,6 @@ impl Shape {
                     .unwrap_or_default()
             ),
             Self::Tuple(elements) => format!("({})", list(elements)),
-            Self::Collection(elements) => format!("[{}]", list(elements)),
             Self::Function(parameters, returned) => format!(
                 "({}) -> {}",
                 list(parameters),
@@ -2256,9 +1783,6 @@ impl Shape {
             Self::NumericLiteral(literal) => Self::NumericLiteral(literal.clone()),
             Self::Tuple(elements) if elements.len() == 1 => elements[0].normalized(),
             Self::Tuple(elements) => Self::Tuple(elements.iter().map(Self::normalized).collect()),
-            Self::Collection(elements) => {
-                Self::Collection(elements.iter().map(Self::normalized).collect())
-            }
             Self::Function(parameters, returned) => Self::Function(
                 parameters.iter().map(Self::normalized).collect(),
                 Box::new(returned.normalized()),
@@ -2292,12 +1816,6 @@ impl Shape {
 fn lowered(cst: &Cst, id: crate::source::CstId) -> Shape {
     let node = cst.node(id).unwrap();
     match node.kind() {
-        CstKind::Collection => Shape::Collection(
-            collection_elements(cst, id)
-                .into_iter()
-                .map(|id| lowered(cst, id))
-                .collect(),
-        ),
         CstKind::FunctionType => Shape::Function(
             elements(cst, child(cst, id, CstKind::Tuple))
                 .into_iter()
@@ -2464,7 +1982,6 @@ fn shapes() -> BoxedStrategy<Shape> {
             prop::collection::vec(inner.clone(), 2..5).prop_map(Shape::Union),
             prop::collection::vec(inner.clone(), 2..5).prop_map(Shape::Intersection),
             prop::collection::vec(inner.clone(), 0..5).prop_map(Shape::Tuple),
-            prop::collection::vec(inner.clone(), 0..5).prop_map(Shape::Collection),
             prop::collection::vec(prop::option::of(inner.clone()), 0..5).prop_map(Shape::Record),
             (prop::collection::vec(inner.clone(), 0..4), inner.clone())
                 .prop_map(|(parameters, returned)| Shape::Function(parameters, Box::new(returned))),
@@ -2631,23 +2148,10 @@ proptest! {
     }
 
     #[test]
-    fn generated_collections_preserve_every_element_and_optional_trailing_commas(
-        members in prop::collection::vec(shapes(), 0..8),
-    ) {
-        let shape = Shape::Collection(members);
-        for source in [shape.source(), shape.source_with_trailing_commas(true)] {
-            let cst = checked(&source);
-            prop_assert!(cst.diagnostics().is_empty());
-            let ty = child(&cst, cst.root(), CstKind::Type);
-            prop_assert_eq!(lowered(&cst, ty), shape.normalized());
-        }
-    }
-
-    #[test]
     fn malformed_infix_streams_preserve_all_scopes(parts in prop::collection::vec(prop::sample::select(vec!["A", "type", "=", "->", "|", "&", "::", ":", "..", "<", ">", ",", "(", ")", "[", "]", "{", "}", "/*é*/", "@", "\"|&):..}\"", "42", "-001.0200", "-1/2", "1/0", "1e3", "- 1", "--1"]), 0..100)) {
         let source = parts.join(" ");
         checked(&source);
-        checked(&format!("[{source}]"));
+        checked(&format!("({source})"));
     }
 }
 
@@ -2927,33 +2431,6 @@ fn committed_path_and_argument_failures_report_the_first_local_error() {
         }
         assert_eq!(tree.diagnostics(), diagnostics);
         assert_eq!(tree.source().span_count(), spans);
-    }
-}
-
-#[test]
-fn collection_arguments_keep_their_bracket_group_and_local_commas() {
-    for (source, count) in [
-        ("A<[]>", 0),
-        ("A<[B]>", 1),
-        ("A<[B,C,]>", 2),
-        (
-            "A<[[B], C | D, () -> E, type F = G | H, {x: \"tag\"}, -1/2]>",
-            6,
-        ),
-    ] {
-        let cst = checked(source);
-        assert!(cst.diagnostics().is_empty(), "{source:?}");
-        let ty = child(&cst, cst.root(), CstKind::Type);
-        let reference = child(&cst, ty, CstKind::TypeRef);
-        let segment = child(&cst, reference, CstKind::TypeSegment);
-        let arguments = child(&cst, segment, CstKind::GenericArguments);
-        let arguments = operands(&cst, arguments);
-        assert_eq!(arguments.len(), 1);
-        let collection = child(&cst, arguments[0], CstKind::Collection);
-        let group = child(&cst, collection, CstKind::Group(Delimiter::Bracket));
-        assert_eq!(operands(&cst, group).len(), count);
-        assert_eq!(cst.node(collection).unwrap().children(), &[group]);
-        assert_eq!(cst.source().span(group), cst.source().span(collection));
     }
 }
 

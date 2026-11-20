@@ -99,12 +99,6 @@ pub enum CstKind {
     /// `(x,)` is a one-element tuple, distinct from grouping `(x)`.
     /// The wrapper span matches the group; delimiter accessors belong to the group.
     TupleExpression,
-    /// A collection value whose sole child is its original bracket group.
-    /// Full `Expression` elements, commas, trivia, and any errors remain inside
-    /// the group in source order. Empty and singleton collections keep this shape;
-    /// order and duplicates remain uninterpreted. Distinct from [`Self::Collection`].
-    /// The wrapper span matches the group; delimiter accessors belong to the group.
-    CollectionExpression,
     /// A record value whose sole child is its original brace group.
     /// The group contains `RecordField` nodes, real commas, trivia, and any errors
     /// in source order. Empty records and one trailing comma are allowed; duplicate
@@ -141,7 +135,7 @@ pub enum CstKind {
     /// property [`Self::RecordProperty`]. No binding or duplicate-field rules are
     /// applied here.
     RecordField,
-    /// A flat, source-ordered primary followed by projection/call/index suffixes
+    /// A flat, source-ordered primary followed by projection and call suffixes
     /// and intervening trivia. Each suffix operates on the accumulated value to
     /// its left; suffix nodes do not contain a separate receiver child.
     /// Emitted only when at least one suffix occurs. Recovery can retain
@@ -159,11 +153,6 @@ pub enum CstKind {
     /// accessors belong to the group, not this suffix.
     /// The callee is the preceding prefix of [`Self::PostfixExpression`].
     CallSuffix,
-    /// An index suffix whose sole child is its original bracket group.
-    /// Its shape follows [`Self::CallSuffix`], with full expressions as indices.
-    /// Zero indices, multiple indices, and one tuple/collection-valued index
-    /// remain distinct syntax; their validity and meaning are not checked here.
-    IndexSuffix,
     /// A `type` keyword and identifier name, with optional direct `TypeParameters`,
     /// header `Tuple`, and body `Type` children. Real punctuation and trivia
     /// remain between them. See [`crate::parse_type_definition`] for syntax.
@@ -176,7 +165,7 @@ pub enum CstKind {
     /// and trivia. Empty lists and trailing commas after a name are valid.
     TypeParameters,
     /// A type expression wrapping one reference, union, intersection, definition,
-    /// tuple, collection, record, function, or literal-type node, with any attached
+    /// tuple, record, function, or literal-type node, with any attached
     /// trivia.
     /// A depth-rejected form is retained under `Error` instead.
     Type,
@@ -197,15 +186,6 @@ pub enum CstKind {
     /// comma; it denotes its element's type.
     /// Delimiter accessors belong to the child group, not this wrapper.
     Tuple,
-    /// A collection whose sole child is its original bracket group. Parsed full
-    /// type elements are children of that group, interleaved with commas and trivia.
-    /// Empty and singleton collections retain this shape; elements stay in source
-    /// order, including duplicates, without semantic interpretation.
-    /// The wrapper's span matches the group, excluding preceding trivia.
-    /// Delimiter accessors belong to the child group, not this wrapper; recovery
-    /// may leave it incomplete or retain skipped input under `Error` nodes.
-    /// See [`crate::parse_type`] for collection syntax and an inspection example.
-    Collection,
     /// A parameter `Tuple`, `->`, and a full return `Type`, with intervening trivia.
     /// Parameters remain inside the tuple's original parenthesis group.
     /// Return types consume complete unions and intersections; chained arrows
@@ -288,7 +268,7 @@ impl CstNode {
 
     /// Returns the real opener for a fixed group, generic argument list, or type
     /// parameter list. Other node kinds return `None`; for record values, blocks, and
-    /// call/index suffixes, inspect their child group instead.
+    /// call suffixes, inspect their child group instead.
     pub fn opening_delimiter(&self) -> Option<CstId> {
         match self.kind {
             CstKind::Group(_) | CstKind::GenericArguments | CstKind::TypeParameters => {
@@ -299,7 +279,7 @@ impl CstNode {
     }
 
     /// Returns a fixed group's, generic argument list's, or type parameter list's
-    /// real closer. Record values, blocks, and call/index suffixes expose their delimiters
+    /// real closer. Record values, blocks, and call suffixes expose their delimiters
     /// on the child group.
     /// Incomplete groups/lists and other node kinds return `None`.
     /// Inspect [`Self::kind`] to distinguish those cases.

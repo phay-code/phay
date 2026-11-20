@@ -64,9 +64,6 @@ fn annotations_accept_every_type_form_but_do_not_extend_the_type_atom_grammar() 
         "A | B & C",
         "()",
         "(A, B,)",
-        "[]",
-        "[T]",
-        "[T, (T) -> [U], type Alias = [T, U],]",
         "{ value: T, .. }",
         r#""ok""#,
         "-001.0200",
@@ -169,15 +166,12 @@ fn incomplete_parameter_lists_and_types_recover_without_synthetic_nodes() {
         ("<T T> A", Expected::Token(&Token::Comma)),
         ("<T,,U> A", Expected::Item("identifier")),
         ("<T (T) -> T", Expected::Token(&Token::GreaterThan)),
-        ("<T [T]", Expected::Token(&Token::GreaterThan)),
-        ("<T, [T]", Expected::Token(&Token::GreaterThan)),
-        ("<T<Bad [T]", Expected::Token(&Token::Comma)),
         ("<T {x: T}", Expected::Token(&Token::GreaterThan)),
         ("<T \"ok\"", Expected::Token(&Token::GreaterThan)),
         ("<T -1/2", Expected::Token(&Token::GreaterThan)),
         ("<T type U = A", Expected::Token(&Token::GreaterThan)),
         ("<T> = A", Expected::Item("type")),
-        ("<T> [Bad] A", Expected::EndOfInput),
+        ("<T> [Bad] A", Expected::Item("type")),
         ("<T> | A", Expected::Item("type")),
         ("<T> <Bad> A", Expected::Item("type")),
     ] {
@@ -200,9 +194,6 @@ fn incomplete_parameter_lists_and_types_recover_without_synthetic_nodes() {
     }
     for (source, kind) in [
         ("<T (T) -> T", CstKind::FunctionType),
-        ("<T [T]", CstKind::Collection),
-        ("<T, [T]", CstKind::Collection),
-        ("<T<Bad [T]", CstKind::Collection),
         ("<T {x: T}", CstKind::Record),
         ("<T \"ok\"", CstKind::StringLiteralType),
         ("<T -1/2", CstKind::NumericLiteralType),
@@ -217,7 +208,7 @@ fn incomplete_parameter_lists_and_types_recover_without_synthetic_nodes() {
 fn immutable_prefix_recognition_preserves_equals_and_type_definition_body_rules() {
     for (source, boundary, errors) in [
         ("<T> (T) -> T = remaining", Token::Equals, 0),
-        ("<T> [type Alias = T, [T]] = remaining", Token::Equals, 0),
+        ("<T> (type Alias = T, U) = remaining", Token::Equals, 0),
         ("<T> (type Alias) = remaining", Token::Equals, 0),
         ("<T> = remaining", Token::Equals, 1),
         ("<T>, A", Token::Comma, 1),
@@ -278,7 +269,7 @@ fn parameter_width_is_iterative_and_prefixes_add_no_type_nesting_cost() {
         .len(),
         4096
     );
-    for (prefix, suffix) in [("Box<", ">"), ("(", ")"), ("[", "]"), ("(A) -> ", "")] {
+    for (prefix, suffix) in [("Box<", ">"), ("(", ")"), ("(A) -> ", "")] {
         for depth in [MAX_TYPE_NESTING, MAX_TYPE_NESTING + 1] {
             let cst = checked(&format!(
                 "<T,> {}A{}",
@@ -318,7 +309,7 @@ proptest! {
     fn generated_annotation_prefixes_preserve_names_and_full_types(
         parameters in prop::option::of(prop::collection::vec(prop::sample::select(vec!["T", "U", "_X", "forall"]), 0..8)),
         trailing in any::<bool>(),
-        body in prop::sample::select(vec!["A", "module::Box<T>", "A | B & C", "()", "(A, B,)", "[]", "[T]", "[T, (T) -> [U], type Alias = [T, U],]", "{value: T, ..}", "\"ok\"", "-1/0", "(T) -> T | U", "type Alias<U> = Box<T, U>"]),
+        body in prop::sample::select(vec!["A", "module::Box<T>", "A | B & C", "()", "(A, B,)", "(T, (T) -> Box<U>, type Alias = Box<T, U>,)", "{value: T, ..}", "\"ok\"", "-1/0", "(T) -> T | U", "type Alias<U> = Box<T, U>"]),
     ) {
         let prefix = parameters.as_ref().map(|names|
             format!("< /*params*/ {}{} > ", names.join(" /*sep*/ , "), if trailing && !names.is_empty() { "," } else { "" })

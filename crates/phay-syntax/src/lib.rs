@@ -14,10 +14,10 @@
 //! - **Parse types:** [`parse_type`], [`parse_type_definition`], and
 //!   [`parse_type_annotation`] recognize individual types, type definitions,
 //!   and type annotations. Supported forms include type references, unions,
-//!   intersections, tuple and collection types, record types, function types,
+//!   intersections, tuple types, record types, function types,
 //!   and string and numeric singleton types.
 //! - **Parse values:** [`parse_expression`] recognizes literals, identifiers,
-//!   grouping, tuples, collections, records, blocks, projection/call/index chains,
+//!   grouping, tuples, records, blocks, projection/call chains,
 //!   unary negation, and binary operators.
 //!   [`parse_definition`] and [`parse_let_binding`] recognize `def` and `let`
 //!   declarations with optional type annotations and expression initializers.

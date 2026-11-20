@@ -13,10 +13,10 @@ Language features must remain useful outside mathematics, geometry, and CAD.
 
 - `crates/phay-syntax`: lossless tokenization, delimiter grouping with error
   recovery, type parsing (references, unions, intersections, definitions, tuples,
-  collections, records, function types, and singleton types for strings and numbers),
+  records, function types, and singleton types for strings and numbers),
   standalone type annotations with optional identifier-only parameters, `def`/`let`
   declarations with expression initializers, primary expression parsing (literals,
-  identifiers, grouping, tuples, collections, records, and blocks) with projection/call/index
+  identifiers, grouping, tuples, records, and blocks) with projection/call
   chains, unary negation, binary operators, source-location storage, and syntax
   diagnostics. Source files, expression blocks, and in-source module bodies
   share statement lists. Function expressions are not implemented.

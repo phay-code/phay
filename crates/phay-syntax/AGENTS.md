@@ -30,7 +30,7 @@ Do not expose implementation modules to create documentation namespaces.
 | `src/parser/blocks/mod.rs` | Context-neutral brace blocks, including the empty forms `{}` and `{;}`. |
 | `src/parser/modules/mod.rs` | In-source `mod` items with an identifier and explicit block body. |
 | `src/parser/statements/mod.rs` | Shared file and block lists, item dispatch, and terminators. |
-| `src/parser/types/mod.rs` | Union/intersection/reference/tuple/collection/literal rules, permissive definition operands, and local recovery. |
+| `src/parser/types/mod.rs` | Union/intersection/reference/tuple/literal rules, permissive definition operands, and local recovery. |
 | `src/parser/types/annotations/mod.rs` | Optional type parameter prefixes followed by full types, with annotation-local recovery. |
 | `src/parser/types/definitions/mod.rs` | Type-definition headers, optional bodies, and local recovery. |
 | `src/parser/types/functions/mod.rs` | Tuple-prefixed function types, full return types, and local recovery. |
@@ -82,7 +82,7 @@ Do not expose implementation modules to create documentation namespaces.
   end-of-input error at a token already explained by a missing path segment.
 - Keep type-reference segments and operands within unions/intersections flat, with
   separate parsers for grammar rules. Intersections bind tighter than unions.
-  Generic arguments, tuple/collection/record interiors, definition bodies, and
+  Generic arguments, tuple and record interiors, definition bodies, and
   function returns recurse back into type parsing; leave name resolution and
   generic arity checks to later compiler stages.
 - Parse every recognized parenthesis type group as a tuple, including singletons.
@@ -90,11 +90,9 @@ Do not expose implementation modules to create documentation namespaces.
   inside the group. Empty tuples and trailing commas after elements are valid. Do not normalize
   singleton tuples away in the lossless CST. The standalone type-definition entry
   accepts only singleton wrappers around one definition, not multi-element tuples.
-- Parse bracket type groups as collections of full types. Retain one original
-  bracket group under each `Collection`, including empty and singleton collections.
-  Share tuple comma-list recovery and the recursive type budget; preserve element
-  order and duplicates without assigning collection semantics. Brackets are not
-  reference suffixes or function parameter lists.
+- Keep square brackets in fixed delimiter grouping. The grammar does not
+  recognize bracketed collections or indexing; skipped bracket groups remain
+  intact under `Error` without parsing their interiors.
 - Parse `Tuple "->" Type` as a function type only in type-atom positions.
   Retain the parameter `Tuple` under `FunctionType`; reference and definition-header
   suffixes remain tuples, not functions. Complete return types make arrows
@@ -126,8 +124,8 @@ Do not expose implementation modules to create documentation namespaces.
   without name resolution. Leave trailing trivia and enclosing punctuation
   unconsumed; expression parsing must not consume the type budget.
   Unsupported expression forms must produce diagnostics, not opaque expressions.
-- Preserve original groups under `ParenthesizedExpression`, `TupleExpression`,
-  and `CollectionExpression`. For primary parentheses, empty significant interiors
+- Preserve original groups under `ParenthesizedExpression` and `TupleExpression`.
+  For primary parentheses, empty significant interiors
   or real direct commas indicate tuples; other interiors indicate grouping, even
   during recovery. `(x)` and `(x,)` must remain distinct value forms.
   Elements are full expressions and share group-local list recovery with types.
@@ -158,7 +156,7 @@ Do not expose implementation modules to create documentation namespaces.
   leave visible later items to the containing list if the body is missing.
   Do not add modules to expression syntax or validate item placement.
 - Keep postfix chains flat under `PostfixExpression`, with one primary followed
-  by `ProjectionSuffix`, `CallSuffix`, and `IndexSuffix` nodes in source order.
+  by `ProjectionSuffix` and `CallSuffix` nodes in source order.
   Suffixes apply to the accumulated prefix, not a direct receiver child. Reserve
   one provisional chain event before the primary; activate it only for a suffix.
   Never shift prior events or recurse once per successive suffix.
@@ -173,12 +171,12 @@ Do not expose implementation modules to create documentation namespaces.
 - Projection names are identifier tokens after a real dot. Missing names retain
   an incomplete suffix and recover locally, preserving binary operators, later
   suffixes, and commas.
-  Call/index suffixes retain their original group and full expression arguments,
-  including empty lists and one trailing comma. Do not validate receiver support
-  or index arity, or conflate multiple indices with one tuple/collection index.
+  Call suffixes retain their original group and full expression arguments,
+  including empty lists and one trailing comma. Do not validate receiver
+  support or call arity, or conflate multiple arguments with one tuple argument.
 - Check `MAX_EXPRESSION_NESTING` before entering grouping,
-  tuple, collection, record, block (including module bodies), call-argument,
-  or index interiors. Restore its budget for following items, elements, and
+  tuple, record, block (including module bodies), or call-argument interiors.
+  Restore its budget for following items, elements, and
   suffixes; flat chains themselves consume no
   depth, nor do operator chains. Keep the type budget separate; retain rejected
   groups atomically under `Error` without interior lookahead.
@@ -214,12 +212,12 @@ Do not expose implementation modules to create documentation namespaces.
   Preserve punctuation and trivia through original child ranges. Emit only
   nonempty nodes, and leave trivia before `<` outside argument/parameter-list nodes.
 - Keep recovery synchronization local to path/list/infix punctuation and type
-  starts. Enter parenthesis groups for tuples, bracket groups for collections,
-  and brace groups for records. Skip malformed angle lists iteratively; preserve
+  starts. Enter parenthesis groups for tuples and brace groups for records.
+  Skip malformed angle lists iteratively; preserve
   skipped ranges as error nodes. Strict list helpers themselves do not recover.
   Intersection recovery must leave union pipes to the enclosing union parser.
 - Check `MAX_TYPE_NESTING` before entering an argument list,
-  tuple/collection/record interior, definition body, or function return type.
+  tuple or record interior, definition body, or function return type.
   All share one budget; restore it for following elements.
   Skip rejected lists/bodies iteratively and rejected groups atomically.
 - Materialize events only after immutable cursors drop. Retain the existing root

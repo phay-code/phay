@@ -35,14 +35,14 @@ mod values;
 ///
 /// Deeper input is preserved in an error node and skipped iteratively, rather
 /// than descending further on the call stack. Generic argument lists,
-/// tuple/collection/record interiors, definition bodies, and function return types
+/// tuple and record interiors, definition bodies, and function return types
 /// share this budget. Flat unions and intersections, paths, and parameter
 /// declarations do not consume it.
 pub const MAX_TYPE_NESTING: usize = 64;
 
 /// Maximum simultaneously active expression groups and module bodies.
 ///
-/// Grouping, tuple, collection, record, block, call-argument, and index
+/// Grouping, tuple, record, block, and call-argument
 /// interiors share this budget with module bodies, independently of
 /// [`MAX_TYPE_NESTING`]. Literals, identifiers, and successive postfix
 /// operations and operator chains do not themselves consume it.
@@ -108,7 +108,7 @@ pub fn parse_source_file(lexed: crate::Lexed) -> Cst {
 /// Consumes lexical output and groups fixed delimiters before recognizing type
 /// syntax. [`Cst`] describes source preservation and [`CstKind`] describes node
 /// shapes. The supported forms are type references, unions, intersections,
-/// tuple and collection types, function and record types, string and numeric
+/// tuple, function, and record types, string and numeric
 /// singleton types, and type definitions. Value declarations use separate
 /// entry points; function-expression grammar is not implemented.
 ///
@@ -160,45 +160,6 @@ pub fn parse_source_file(lexed: crate::Lexed) -> Cst {
 /// // The intersection is one operand of the outer union.
 /// assert!(union.children().iter().any(|id|
 ///     cst.node(*id).is_some_and(|node| node.kind() == CstKind::Intersection)));
-/// ```
-///
-/// # Collections
-///
-/// Collections are bracket-delimited lists of full types: `[]`, `[A]`, or
-/// `[A | B, (C) -> D, [E, F], type Alias = G | H,]`. Empty collections and one
-/// trailing comma are allowed. A singleton `[A]` retains its collection structure,
-/// rather than grouping its element as `(A)` does. Element order and duplicates
-/// are preserved without assigning list/set, uniqueness, or length semantics.
-///
-/// Elements use the same precedence, complete function return types, and greedy
-/// type-definition bodies as other type positions. The collection's commas
-/// and closing bracket bound its elements; punctuation inside nested groups
-/// stays local. Type parameter prefixes are not element types. Collections are
-/// neither reference suffixes (`A[]`) nor parameter tuples for function types:
-/// use `([A]) -> B`, not `[A] -> B`.
-///
-/// Inspect elements inside the original bracket group, not directly under
-/// [`CstKind::Collection`]:
-///
-/// ```
-/// use phay_syntax::{cst::CstKind, lex, parse_type, token::Delimiter};
-///
-/// let source = "[A | B, (C) -> D, [E, F], type Alias = G | H, A | B,]";
-/// let cst = parse_type(lex(source));
-/// assert!(cst.diagnostics().is_empty());
-/// let ty = cst.node(cst.root()).unwrap().children()[0];
-/// let collection = cst.node(cst.node(ty).unwrap().children()[0]).unwrap();
-/// assert_eq!(collection.kind(), CstKind::Collection);
-/// let group = cst.node(collection.children()[0]).unwrap();
-/// assert_eq!(group.kind(), CstKind::Group(Delimiter::Bracket));
-/// let elements: Vec<_> = group.children().iter().filter_map(|id|
-///     cst.node(*id).filter(|node| node.kind() == CstKind::Type)
-///         .map(|_| cst.source().slice(*id).unwrap().trim())).collect();
-/// // Nested commas stay in their element, duplicates remain, and the trailing
-/// // comma adds no element.
-/// assert_eq!(elements, ["A | B", "(C) -> D", "[E, F]", "type Alias = G | H", "A | B"]);
-/// assert!(parse_type(lex("([A]) -> B")).diagnostics().is_empty());
-/// assert!(!parse_type(lex("[A] -> B")).diagnostics().is_empty());
 /// ```
 ///
 /// # Function types
@@ -356,7 +317,7 @@ pub fn parse_type(lexed: crate::Lexed) -> Cst {
 /// with lexical, grouping, and grammar errors in [`Cst::diagnostics`].
 /// A missing type produces a diagnostic, not an empty placeholder node. When a
 /// parameter list lacks `>`, recovery preserves non-identifier type starts such
-/// as tuples, collections, records, literals, and `type` for the following type.
+/// as tuples, records, literals, and `type` for the following type.
 /// Identifiers remain ambiguous with additional parameter names and are recovered
 /// list-locally.
 ///
@@ -503,15 +464,13 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// Multiplication = Negation { ("*" | "/" | "%") Negation }
 /// Negation       = "-" Negation | Power
 /// Power          = Postfix [ "^" Negation ]
-/// Postfix        = Primary { Projection | Call | Index }
+/// Postfix        = Primary { Projection | Call }
 /// Primary        = StringLiteral | NumericLiteral | Identifier
-///                | Grouping | Tuple | Collection | Record | Block
+///                | Grouping | Tuple | Record | Block
 /// Projection     = "." Identifier
 /// Call           = "(" [ ExpressionList ] ")"
-/// Index          = "[" [ ExpressionList ] "]"
 /// Grouping       = "(" Expression ")"
 /// Tuple          = "(" ")" | "(" Expression "," [ ExpressionList ] ")"
-/// Collection     = "[" [ ExpressionList ] "]"
 /// Record         = "{" [ RecordField { "," RecordField } [ "," ] ] "}"
 /// RecordField    = Identifier ":" Expression
 /// Block          = "{" [ ";" | StatementList ] "}"
@@ -527,7 +486,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///
 /// Precedence, from strongest to weakest:
 ///
-/// 1. Projection, call, and index
+/// 1. Projection and call
 /// 2. Exponentiation `^`
 /// 3. Unary negation `-`
 /// 4. Multiplication `*`, division `/`, and remainder `%`
@@ -552,8 +511,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// Identifiers are bare names, without name resolution.
 /// Grouping `(x)` retains a [`CstKind::ParenthesizedExpression`]; `(x,)` is a
 /// one-element [`CstKind::TupleExpression`], and `()` is an empty tuple.
-/// Collections may be empty or singleton, and retain order and duplicates without
-/// list/set interpretation. Elements use the full expression rule. One trailing
+/// Tuple elements use the full expression rule. One trailing
 /// comma after an element is allowed; comma-only and repeated-comma lists are errors.
 ///
 /// # Records and blocks
@@ -567,7 +525,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// [record grammar](crate::parse_type).
 ///
 /// Records use identifier names and full expression values: `{}`, `{x: 1}`, and
-/// `{point: {x: 1, y: 2}, result: compute(x)[i].value,}`. One trailing comma is
+/// `{point: {x: 1, y: 2}, result: compute(x).value,}`. One trailing comma is
 /// allowed. Duplicate fields remain in source order; their validity and meaning
 /// belong to later stages.
 /// Shorthand, quoted/computed names, spreading, and the record-type openness
@@ -579,29 +537,26 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// A block holds the same items as a [source file](parse_source_file), each
 /// with one optional `;`. Without it, an expression or initializer continues as far as
 /// its grammar permits: `{f (x)}` is one call, but `{f; (x)}` is two statements.
-/// Newlines do not split calls, indices, or operator expressions. A semicolon
+/// Newlines do not split calls or operator expressions. A semicolon
 /// alone does not make a statement; the lone `;` in `{;}` is an empty-block marker.
 ///
 /// Semicolons terminate statements and standalone value constructs, not
-/// expressions inside an argument, index, element, record field, or grouping.
+/// expressions inside an argument, tuple element, record field, or grouping.
 /// `f(x;)` is invalid, while `f({x;})` is valid because the semicolon belongs
 /// to the inner block.
 ///
 /// # Postfix operations
 ///
-/// Projections, calls, and indices apply left to right to any primary or previous
-/// operation's result: `foo.bar(x)[i].next`. Spaces, comments, and newlines do not
+/// Projections and calls apply left to right to any primary or previous
+/// operation's result: `foo.bar(x)(i).next`. Spaces, comments, and newlines do not
 /// prevent suffix attachment. Projection names must be identifiers, not numbers
-/// or keywords. Calls and indices accept zero or more full expressions, including
-/// one trailing comma after an argument. `foo[]` is retained without an arity check.
-/// `foo[a, b]`, `foo[(a, b)]`, and `foo[[a, b]]` are distinct: two indices, one
-/// tuple-valued index, and one collection-valued index. Likewise `foo(a, b)` has
-/// two arguments, while `foo((a, b))` has one tuple argument. `foo[a][b]` performs
-/// two successive index operations. `foo()` has no arguments; `foo(())` has one
-/// empty-tuple argument.
+/// or keywords. Calls accept zero or more full expressions, including one
+/// trailing comma after an argument. `foo(a, b)` has two arguments, while
+/// `foo((a, b))` has one tuple argument. `foo()` has no arguments; `foo(())`
+/// has one empty-tuple argument.
 ///
-/// The parser does not check whether a value supports projection, calling, or
-/// indexing, or whether argument/index counts are valid. Even `42()` is valid syntax.
+/// The parser does not check whether a value supports projection or calling,
+/// or whether argument counts are valid. Even `42()` is valid syntax.
 ///
 /// # Tree structure and source preservation
 ///
@@ -615,7 +570,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// A standalone expression's terminator belongs to the root.
 ///
 /// [`CstKind::PostfixExpression`] stores one primary followed by
-/// [`CstKind::ProjectionSuffix`], [`CstKind::CallSuffix`], or [`CstKind::IndexSuffix`]
+/// [`CstKind::ProjectionSuffix`] or [`CstKind::CallSuffix`]
 /// nodes in source order, with trivia. Each suffix operates on the accumulated
 /// value to its left, rather than containing a receiver child. With no suffix,
 /// the primary appears without a chain node, possibly as an operator operand.
@@ -623,7 +578,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// [`CstKind::Expression`] wraps one recognized form and consumed leading trivia.
 /// Group-based forms retain their original delimiter group. Trivia preceding
 /// the group stays outside the form with its enclosing node.
-/// For calls and indices, inspect the suffix's sole group child for arguments,
+/// For calls, inspect the suffix's sole group child for arguments,
 /// commas, trivia, and real delimiters. Delimiter accessors on the suffix itself
 /// return `None`. Trailing trivia stays under the root unless recovery includes it
 /// in skipped source. Token variants, IDs, spans, and spelling remain unchanged.
@@ -638,7 +593,8 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///
 /// Strings, integers, and decimals use the spellings documented by [`crate::lex`].
 /// Unary `+`, logical `!`, bitwise operators, names qualified with `::`, and
-/// function expressions are not supported.
+/// function expressions are not supported. Square brackets do not introduce
+/// collection literals or index expressions.
 ///
 /// Comparison and equality chains such as `a < b < c` and `a == b == c`
 /// are accepted and nest left. Unlike `(a < b) < c`, the former comparison
@@ -663,7 +619,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// If the expression cannot start, recovery reports `expected expression`,
 /// retains skipped source under [`CstKind::Error`], and can resume at a later
 /// start outside skipped groups or angle-delimited text. Grouping,
-/// tuple, collection, record, block, call, and index interiors recover within their own
+/// tuple, record, block, and call interiors recover within their own
 /// delimiter scope. Missing projection names produce an identifier expectation,
 /// preserving binary operators, later suffixes, and enclosing list separators
 /// where possible.
@@ -708,7 +664,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///     ("(name)", CstKind::ParenthesizedExpression),
 ///     ("(name,)", CstKind::TupleExpression),
 ///     ("()", CstKind::TupleExpression),
-///     ("[1, name, (\"foo\",)]", CstKind::CollectionExpression),
+///     ("(1, name, (\"foo\",))", CstKind::TupleExpression),
 ///     ("{point: {x: 1, y: 2},}", CstKind::RecordExpression),
 /// ] {
 ///     let cst = parse_expression(lex(source));
@@ -754,7 +710,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// use phay_syntax::{cst::CstKind, lex, parse_expression};
 /// use phay_syntax::token::{Delimiter, Token};
 ///
-/// let cst = parse_expression(lex("{x: 1, x: f()[i], missing: next: 2}"));
+/// let cst = parse_expression(lex("{x: 1, x: f()(i), missing: next: 2}"));
 /// assert_eq!(cst.diagnostics().len(), 1); // `missing` needs a value.
 /// let expression = cst.node(cst.root()).unwrap().children()[0];
 /// let record = cst.node(cst.node(expression).unwrap().children()[0]).unwrap();
@@ -778,7 +734,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///         (name, value)
 ///     }).collect();
 /// assert_eq!(fields, [
-///     (Some("x"), Some("1")), (Some("x"), Some("f()[i]")),
+///     (Some("x"), Some("1")), (Some("x"), Some("f()(i)")),
 ///     (Some("missing"), None), (Some("next"), Some("2")),
 /// ]);
 /// ```
@@ -788,7 +744,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_expression};
 ///
-/// let cst = parse_expression(lex("foo.bar(x)[i, j][]"));
+/// let cst = parse_expression(lex("foo.bar(i, j)()"));
 /// assert!(cst.diagnostics().is_empty());
 /// let expression = cst.node(cst.root()).unwrap().children()[0];
 /// let chain = cst.node(cst.node(expression).unwrap().children()[0]).unwrap();
@@ -797,13 +753,13 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///     .filter_map(|id| cst.node(*id).map(|node| node.kind())).collect();
 /// assert_eq!(forms, [
 ///     CstKind::IdentifierExpression, CstKind::ProjectionSuffix,
-///     CstKind::CallSuffix, CstKind::IndexSuffix, CstKind::IndexSuffix,
+///     CstKind::CallSuffix, CstKind::CallSuffix,
 /// ]);
 ///
-/// // Index expressions live inside each suffix's original bracket group.
-/// let index_counts: Vec<_> = chain.children().iter()
+/// // Arguments live inside each suffix's original parenthesis group.
+/// let argument_counts: Vec<_> = chain.children().iter()
 ///     .filter_map(|id| cst.node(*id))
-///     .filter(|node| node.kind() == CstKind::IndexSuffix)
+///     .filter(|node| node.kind() == CstKind::CallSuffix)
 ///     .map(|suffix| {
 ///         assert_eq!(suffix.opening_delimiter(), None);
 ///         let group = cst.node(suffix.children()[0]).unwrap();
@@ -812,7 +768,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///             cst.node(**id).is_some_and(|node| node.kind() == CstKind::Expression)
 ///         ).count()
 ///     }).collect();
-/// assert_eq!(index_counts, [2, 0]); // `[i, j]`, then `[]`.
+/// assert_eq!(argument_counts, [2, 0]); // `(i, j)`, then `()`.
 /// ```
 ///
 /// Inspect the operator tokens and their operands in `-2^-3`:

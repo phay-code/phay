@@ -1,9 +1,9 @@
 //! Recursive-descent recognition of unions, intersections, references, definitions,
-//! tuples, collections, records, and literal types.
+//! tuples, records, and literal types.
 //!
 //! Each grammar rule has its own parser. Type references keep path segments as
 //! siblings, as do operands within a union or intersection. Intersections bind
-//! tighter than unions. Generic arguments, tuple/collection/record interiors,
+//! tighter than unions. Generic arguments, tuple and record interiors,
 //! definition bodies, and function returns recurse under one shared depth limit.
 //! Record types and function types delegate to their own modules. Type
 //! definitions and annotations share the identifier-only type parameter parser.
@@ -50,7 +50,7 @@ pub(super) fn parse_type(
     })
 }
 
-/// Types can begin with a reference, declaration, tuple, collection, record, or literal.
+/// Types can begin with a reference, declaration, tuple, record, or literal.
 /// This deliberately permits declarations in generic arguments and both infix forms.
 pub(super) fn starts_type(cursor: &Cursor<'_>) -> bool {
     matches!(
@@ -63,7 +63,6 @@ pub(super) fn starts_type(cursor: &Cursor<'_>) -> bool {
                 | Token::Minus
         )
     ) || at_parentheses(cursor)
-        || at_group(cursor, Delimiter::Bracket)
         || at_group(cursor, Delimiter::Brace)
 }
 
@@ -163,8 +162,6 @@ fn parse_atom(
 ) -> Result<(), ParseError> {
     if at_parentheses(cursor) {
         functions::parse_tuple_or_function(cursor, events, recovery)
-    } else if at_group(cursor, Delimiter::Bracket) {
-        parse_collection(cursor, events, recovery)
     } else if at_group(cursor, Delimiter::Brace) {
         records::parse_record(cursor, events, recovery)
     } else if cursor.at(&Token::Type) {
@@ -261,25 +258,7 @@ fn parse_tuple(
     )
 }
 
-/// Parses a possibly empty collection, retaining its original bracket group.
-/// Elements use full types; singleton collections remain collections, not grouping.
-fn parse_collection(
-    cursor: &mut Cursor<'_>,
-    events: &mut Vec<Event>,
-    recovery: &mut Recovery,
-) -> Result<(), ParseError> {
-    parse_group(
-        GrammarKind::Collection,
-        GroupBudget::Type,
-        cursor,
-        events,
-        recovery,
-        parse_type_elements,
-        starts_type,
-    )
-}
-
-/// Recognizes comma-separated full types within one tuple or collection scope.
+/// Recognizes comma-separated full types within one tuple scope.
 /// Missing items and separators recover locally; empty lists and one trailing
 /// comma are valid.
 /// Each iteration consumes input, changes the expected slot, or ends at the
@@ -474,7 +453,7 @@ fn recover_arguments(
     }
 }
 
-/// Local list synchronization points, including tuple, collection, and record starts.
+/// Local list synchronization points, including tuple and record starts.
 fn argument_boundary(cursor: &Cursor<'_>) -> bool {
     starts_type(cursor) || matches!(cursor.peek_token(), Some(Token::Comma | Token::GreaterThan))
 }

@@ -1,7 +1,7 @@
 //! Operator, primary, and postfix recognition within one cursor scope.
 //!
 //! Literals and identifiers retain original tokens. Grouping, tuples,
-//! collections, records, blocks, calls, and indices enter groups under one expression-only
+//! records, blocks, and calls enter groups under the shared expression
 //! depth budget. Postfix suffixes form a flat, left-to-right chain without recursive
 //! descent per suffix or shifting already-emitted events.
 //! Prefix/infix operations use an explicit stack and completed-operand wrap events;
@@ -196,13 +196,8 @@ fn parse_postfix(
         if cursor.at(&Token::Dot) {
             parse_projection(cursor, events, recovery, boundary)?;
         } else {
-            let kind = if at_parentheses(cursor) {
-                GrammarKind::CallSuffix
-            } else {
-                GrammarKind::IndexSuffix
-            };
             parse_group(
-                kind,
+                GrammarKind::CallSuffix,
                 GroupBudget::Expression,
                 cursor,
                 events,
@@ -240,17 +235,6 @@ fn parse_primary(
         }
         return parse_block(cursor, events, recovery);
     }
-    if at_group(cursor, Delimiter::Bracket) {
-        return parse_group(
-            GrammarKind::CollectionExpression,
-            GroupBudget::Expression,
-            cursor,
-            events,
-            recovery,
-            parse_elements,
-            starts_expression,
-        );
-    }
     let kind = match cursor.peek_token() {
         Some(Token::StringLiteral(_)) => GrammarKind::StringLiteralExpression,
         Some(Token::NumericLiteral(_)) => GrammarKind::NumericLiteralExpression,
@@ -264,9 +248,9 @@ fn parse_primary(
 }
 
 /// Suffix lookahead ignores trivia, including newlines. After a primary,
-/// parentheses and brackets are operations rather than new primary expressions.
+/// parentheses are calls rather than new primary expressions.
 fn starts_suffix(cursor: &Cursor<'_>) -> bool {
-    cursor.at(&Token::Dot) || at_parentheses(cursor) || at_group(cursor, Delimiter::Bracket)
+    cursor.at(&Token::Dot) || at_parentheses(cursor)
 }
 
 /// A dot commits to projection. Missing names recover at identifiers or later
@@ -318,7 +302,6 @@ fn starts_primary(cursor: &Cursor<'_>) -> bool {
         cursor.peek_token(),
         Some(Token::StringLiteral(_) | Token::NumericLiteral(_) | Token::Identifier(_))
     ) || at_parentheses(cursor)
-        || at_group(cursor, Delimiter::Bracket)
         || at_group(cursor, Delimiter::Brace)
 }
 

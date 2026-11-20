@@ -12,10 +12,10 @@ test inventories, or historical benchmark logs.
 Diagnostics in `phay-syntax` provide structured syntax errors and short messages,
 but no source excerpts, line/column conversion, or terminal/editor rendering.
 Add the remaining type grammar beyond references, unions, intersections,
-definitions, tuples, collections, records, function types, and string and numeric
+definitions, tuples, records, function types, and string and numeric
 singleton types and standalone annotations with optional type parameters.
 Expression parsing recognizes scalar literals, identifiers, grouping, tuples,
-collections, records, and blocks with left-to-right projection, call, and index chains,
+records and blocks with left-to-right projection and call chains,
 unary negation, and arithmetic/comparison/equality/boolean binary operators,
 including in `def`/`let` initializers. Add other expression forms. Source files,
 blocks, and in-source module bodies share a statement list grammar. Which items
@@ -63,13 +63,13 @@ and `||` when evaluation is available. Diagnose invalid unparenthesized
 comparison and equality chains above syntax parsing, using explicit grouping
 to distinguish them from parenthesized expressions. Unary `+`, logical `!`, and
 bitwise operators remain unsupported.
-Receiver support for projection, calling, and indexing, and argument/index arity
-checks likewise belong to later stages; syntax accepts empty index lists.
-Collection syntax preserves element order and duplicates; collection-type
-semantics remain to be defined.
+Receiver support for projection and calls, and call arity checks, belong to
+later stages. Move type argument and parameter lists from angles to square
+brackets, then add static paths and projections with explicit type arguments
+to value expressions.
 
 Type parsing limits active recursive constructs to 64: argument lists,
-tuple, collection, and record interiors, definition bodies, and function return
+tuple and record interiors, definition bodies, and function return
 types share the budget. Supporting deeper valid types requires revisiting that
 limit or replacing recursive recognition; rejected text is retained and skipped
 iteratively.

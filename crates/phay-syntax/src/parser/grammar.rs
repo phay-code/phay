@@ -32,8 +32,6 @@ pub(super) enum GrammarKind {
     ParenthesizedExpression,
     /// A tuple value around its original parenthesis group, including empty tuples.
     TupleExpression,
-    /// A collection value around its original bracket group.
-    CollectionExpression,
     /// A record value around its original brace group.
     RecordExpression,
     /// A block around its original brace group.
@@ -51,8 +49,6 @@ pub(super) enum GrammarKind {
     ProjectionSuffix,
     /// Call arguments inside one original parenthesis group, possibly empty.
     CallSuffix,
-    /// Index arguments inside one original bracket group, possibly empty.
-    IndexSuffix,
     /// One `type` declaration, possibly incomplete after recovery.
     TypeDefinition,
     /// An optional parameter prefix followed by a full type, possibly incomplete.
@@ -67,8 +63,6 @@ pub(super) enum GrammarKind {
     NumericLiteralType,
     /// A tuple around one original parenthesis group, including empty/singleton tuples.
     Tuple,
-    /// A collection around one original bracket group, including empty/singleton collections.
-    Collection,
     /// A parameter tuple, real arrow, and complete return type, possibly recovered.
     FunctionType,
     /// A record around its original brace group.
@@ -96,7 +90,7 @@ pub(super) enum GrammarKind {
 pub(super) struct Recovery {
     /// Emission-ordered errors, with innermost-first missing closers at shared EOF.
     pub(super) diagnostics: Vec<Diagnostic>,
-    /// Active generic argument lists, type tuple/collection/record interiors,
+    /// Active generic argument lists, type tuple and record interiors,
     /// definition bodies, and function returns.
     pub(super) depth: usize,
     /// Active expression-group interiors and module bodies. Sharing a budget
@@ -168,7 +162,7 @@ pub(super) fn at_group(cursor: &Cursor<'_>, delimiter: Delimiter) -> bool {
     })
 }
 
-/// Checks the type recursion budget before entering a list, tuple/collection/record
+/// Checks the type recursion budget before entering a list, tuple or record
 /// interior, definition body, or function return. The caller owns increment/
 /// decrement and the iterative skip policy when this returns false.
 pub(super) fn can_descend(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool {
@@ -194,8 +188,8 @@ pub(super) enum GroupBudget {
 
 /// Wraps a real group in a grammar node and parses its interior. `kind` determines
 /// the delimiter; the caller selects the nesting budget independently.
-/// Grouping, tuples, and calls require parentheses; collections and indices
-/// require brackets; records and blocks require braces.
+/// Grouping, tuples, and calls require parentheses; records and blocks require
+/// braces.
 /// The wrapper starts at the opener, leaving preceding trivia with its parent.
 /// The callback recognizes a list, a grouped expression, a sequence of block
 /// statements, or one standalone definition with its optional comma.
@@ -215,9 +209,6 @@ pub(super) fn parse_group(
         | GrammarKind::TupleExpression
         | GrammarKind::ParenthesizedExpression
         | GrammarKind::CallSuffix => Delimiter::Parenthesis,
-        GrammarKind::Collection | GrammarKind::CollectionExpression | GrammarKind::IndexSuffix => {
-            Delimiter::Bracket
-        }
         GrammarKind::Record | GrammarKind::RecordExpression | GrammarKind::Block => {
             Delimiter::Brace
         }

@@ -14,11 +14,11 @@ input. Errors are reported separately so callers can inspect incomplete input.
   `def`/`let` declarations, in-source modules, and expressions. Blocks and
   module bodies use the same list grammar.
 - **Parse types:** recognize individual types, type definitions, and annotations.
-  Supported forms include type references, unions, intersections, tuple and
-  collection types, record types, function types, and string and numeric
+  Supported forms include type references, unions, intersections, tuples,
+  record types, function types, and string and numeric
   singleton types.
-- **Parse values:** recognize literals, identifiers, grouping, tuples, collections,
-  records, blocks, projection/call/index chains, unary negation, and binary operators.
+- **Parse values:** recognize literals, identifiers, grouping, tuples, records,
+  blocks, projection/call chains, unary negation, and binary operators.
   Parse standalone expressions and `def`/`let` declarations, each with an
   optional semicolon.
 - **Inspect source:** read tree structure, source locations, and structured

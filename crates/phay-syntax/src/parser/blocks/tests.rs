@@ -168,7 +168,7 @@ fn standalone_terminators_stay_outside_the_value_node() {
 
 #[test]
 fn blocks_fit_expression_slots_but_bare_terminators_do_not() {
-    for source in ["f({x;})[{;}]", "{x: {1;}}", "{f}.call() + {2}", "({x;},)"] {
+    for source in ["f({x;})({;})", "{x: {1;}}", "{f}.call() + {2}", "({x;},)"] {
         assert!(
             assert_parse_with(source, parse_expression)
                 .diagnostics()
@@ -269,7 +269,7 @@ fn malformed_declarations_leave_terminators_and_later_statements() {
             ExpectedSyntax::Token(&Token::GreaterThan),
         ),
         ("def x: A | <Bad", "; y", ExpectedSyntax::Item("type")),
-        ("let x: [A] |", "; y", ExpectedSyntax::Item("type")),
+        ("let x: Box<A> |", "; y", ExpectedSyntax::Item("type")),
     ] {
         let source = format!("{{ {first} /* gap */ {next} }}");
         let cst = assert_parse_with(&source, parse_expression);
@@ -564,8 +564,8 @@ proptest! {
     #[test]
     fn only_a_nested_block_can_own_a_terminator_inside_an_expression_slot(
         slot in prop::sample::select(vec![
-            ("(", ")"), ("f(", ", tail)"), ("f[", "]"), ("(", ",)"),
-            ("[", ", tail]"), ("{value: ", ", next: 0}"),
+            ("(", ")"), ("f(", ", tail)"), ("(", ",)"),
+            ("(", ", tail)"), ("{value: ", ", next: 0}"),
         ]),
         value in prop::sample::select(vec!["x", "f(y)", "-x^2", "\"é;🦀\""]),
         trivia in prop::sample::select(vec!["", " /*é;*/ ", " //gap;\r\n"]),
