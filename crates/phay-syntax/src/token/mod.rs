@@ -86,12 +86,16 @@ pub enum Token {
     LessThan,
     /// `>`.
     GreaterThan,
+    /// The `axiom` keyword.
+    Axiom,
     /// The `def` keyword.
     Def,
     /// The `let` keyword.
     Let,
     /// The `mod` keyword.
     Mod,
+    /// The `ruleset` keyword.
+    Ruleset,
     /// The `type` keyword.
     Type,
     /// An identifier's original spelling.
@@ -176,9 +180,11 @@ pub const OPERATORS: &[(&str, Token)] = &[
 /// Match only after scanning a complete identifier. Entries contain only fixed
 /// tokens, never variants with string payloads.
 pub const KEYWORDS: &[(&str, Token)] = &[
+    ("axiom", Token::Axiom),
     ("def", Token::Def),
     ("let", Token::Let),
     ("mod", Token::Mod),
+    ("ruleset", Token::Ruleset),
     ("type", Token::Type),
 ];
 

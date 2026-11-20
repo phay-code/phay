@@ -1027,6 +1027,16 @@ fn identifiers_are_complete_before_keyword_lookup() {
         "mod1",
         "Mod",
         "MOD",
+        "axiomatic",
+        "axiom_name",
+        "axiom1",
+        "Axiom",
+        "AXIOM",
+        "rulesets",
+        "ruleset_name",
+        "ruleset1",
+        "Ruleset",
+        "RULESET",
     ] {
         assert_tokens(name, &[Token::Identifier(name.into())]);
     }
@@ -1038,33 +1048,38 @@ fn identifiers_are_complete_before_keyword_lookup() {
             Token::Identifier("Type".into()),
         ],
     );
+    let source = "axiom def let mod ruleset type";
     assert_tokens(
-        "def let mod type",
+        source,
         &[
+            Token::Axiom,
+            Token::Trivia(" ".into()),
             Token::Def,
             Token::Trivia(" ".into()),
             Token::Let,
             Token::Trivia(" ".into()),
             Token::Mod,
             Token::Trivia(" ".into()),
+            Token::Ruleset,
+            Token::Trivia(" ".into()),
             Token::Type,
         ],
     );
-    assert_diagnostics("def let mod type", &[]);
+    assert_diagnostics(source, &[]);
 }
 
 #[test]
-fn new_keywords_preserve_trivia_and_stay_inside_string_and_comment_payloads() {
-    let source = "def/*mod*/let//def mod\n\"def let mod\"";
+fn keywords_preserve_trivia_and_stay_inside_string_and_comment_payloads() {
+    let source = "axiom/*ruleset*/ruleset//axiom ruleset\n\"axiom ruleset\"";
     assert_tokens(
         source,
         &[
-            Token::Def,
-            Token::Trivia("/*mod*/".into()),
-            Token::Let,
-            Token::Trivia("//def mod".into()),
+            Token::Axiom,
+            Token::Trivia("/*ruleset*/".into()),
+            Token::Ruleset,
+            Token::Trivia("//axiom ruleset".into()),
             Token::Trivia("\n".into()),
-            Token::StringLiteral("\"def let mod\"".into()),
+            Token::StringLiteral("\"axiom ruleset\"".into()),
         ],
     );
     assert_diagnostics(source, &[]);

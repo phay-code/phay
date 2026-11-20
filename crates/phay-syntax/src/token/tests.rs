@@ -66,9 +66,11 @@ fn non_delimiters_and_delimiter_text_in_payloads_are_not_classified_as_pairs() {
         Token::LessThan,
         Token::GreaterThan,
         Token::Slash,
+        Token::Axiom,
         Token::Def,
         Token::Let,
         Token::Mod,
+        Token::Ruleset,
         Token::Type,
         Token::Identifier("(".into()),
         Token::StringLiteral("\"()\"".into()),
@@ -159,7 +161,9 @@ fn vocabulary_tables_contain_the_right_fixed_token_categories() {
             | Token::Equals
             | Token::LessThan
             | Token::GreaterThan => Some(OPERATORS),
-            Token::Def | Token::Let | Token::Mod | Token::Type => Some(KEYWORDS),
+            Token::Axiom | Token::Def | Token::Let | Token::Mod | Token::Ruleset | Token::Type => {
+                Some(KEYWORDS)
+            }
             Token::Identifier(_)
             | Token::StringLiteral(_)
             | Token::NumericLiteral(_)
@@ -222,9 +226,11 @@ fn operator_spellings_map_to_their_tokens() {
 #[test]
 fn keyword_spellings_map_to_their_tokens() {
     for entry in [
+        ("axiom", Token::Axiom),
         ("def", Token::Def),
         ("let", Token::Let),
         ("mod", Token::Mod),
+        ("ruleset", Token::Ruleset),
         ("type", Token::Type),
     ] {
         assert!(KEYWORDS.contains(&entry), "missing keyword {entry:?}");

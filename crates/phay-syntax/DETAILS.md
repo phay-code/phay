@@ -64,9 +64,9 @@ the scanning implementation. Adding a fixed token requires an enum variant and
 a table entry, not a change to scanning control flow. The operator table is
 longest-first so the scanner takes the first match without sorting at runtime.
 Keyword lookup follows scanning of a complete identifier and is case-sensitive.
-The keywords are `def`, `let`, `mod`, and `type`; longer names such as `define`,
-`let_value`, and `mode` remain identifiers. Modules are recognized as items,
-not through a standalone entry point.
+The keywords are `axiom`, `def`, `let`, `mod`, `ruleset`, and `type`. Longer
+names such as `axiomatic` and `ruleset_name` remain identifiers. The lexer
+reserves `axiom` and `ruleset`, but the parser does not yet accept them as items.
 
 `->` is one `Arrow` token, not a minus followed by `>`. Two-character boolean,
 equality, and comparison operators likewise take priority over their prefixes.

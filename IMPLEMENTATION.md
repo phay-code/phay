@@ -21,6 +21,8 @@ including in `def`/`let` initializers. Add other expression forms. Source files,
 blocks, and in-source module bodies share a statement list grammar. Which items
 are permitted in each context and how module names and members resolve belong
 to later validation and name resolution.
+Add `ruleset Identifier Block` and a keyword-only `axiom` stub as items.
+The lexer already reserves both keywords; axiom payload syntax remains undecided.
 Keep recovery local as more grammatical contexts become available; the standalone
 type, type-definition, annotation, expression, and value-declaration entry points
 reject additional significant input rather than parsing another construct.
