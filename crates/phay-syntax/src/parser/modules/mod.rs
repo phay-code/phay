@@ -1,4 +1,4 @@
-//! In-source module declarations with explicit brace bodies.
+//! Module and ruleset items with explicit brace bodies.
 
 use super::blocks::parse_block;
 use super::grammar::{Event, GrammarKind, Recovery, at_group, parse_node, skip_to};
@@ -6,18 +6,24 @@ use super::statements::{at_statement_marker, starts_statement};
 use super::{Cursor, Expected, ParseError};
 use crate::token::{Delimiter, Token};
 
-/// Recognizes `mod Identifier Block`. The caller bounds
-/// the cursor at the next hard item marker in the current scope. A real `mod`
-/// commits recognition even if the name or body is missing.
-pub(super) fn parse_module(
+/// Recognizes `keyword Identifier Block` for `mod` or `ruleset`. The caller
+/// bounds the cursor at the next hard item marker in the current scope.
+/// A real keyword commits recognition even if the name or body is missing.
+pub(super) fn parse_named_block(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
+    keyword: &'static Token,
 ) -> Result<(), ParseError> {
-    if !cursor.at(&Token::Mod) {
-        return Err(cursor.error(Expected::Token(&Token::Mod)));
+    let kind = match keyword {
+        Token::Mod => GrammarKind::Module,
+        Token::Ruleset => GrammarKind::Ruleset,
+        _ => unreachable!("only modules and rulesets have named block bodies"),
+    };
+    if !cursor.at(keyword) {
+        return Err(cursor.error(Expected::Token(keyword)));
     }
-    parse_node(GrammarKind::Module, cursor, events, |cursor, events| {
+    parse_node(kind, cursor, events, |cursor, events| {
         cursor.bump();
         let at_name =
             |cursor: &Cursor<'_>| matches!(cursor.peek_token(), Some(Token::Identifier(_)));

@@ -9,8 +9,8 @@
 //! - **Tokenize and group:** [`lex`] produces a flat token stream; [`group`]
 //!   organizes parentheses, brackets, and braces into a tree.
 //! - **Parse source files:** [`parse_source_file`] recognizes type definitions,
-//!   `def`/`let` declarations, inline modules, and expressions. Blocks use the
-//!   same lists.
+//!   `def`/`let` declarations, inline modules, rulesets, keyword-only axioms,
+//!   and expressions. Blocks use the same lists.
 //! - **Parse types:** [`parse_type`], [`parse_type_definition`], and
 //!   [`parse_type_annotation`] recognize individual types, type definitions,
 //!   and type annotations. Supported forms include type references, unions,
@@ -43,7 +43,7 @@
 //! Name resolution, type checking, and semantic validation are not provided.
 //! This crate is specific to phay syntax and independent of `phay-typing`.
 //!
-//! Recursive types have a separate limit from expressions and module bodies:
+//! Recursive types have a separate limit from expressions and block bodies:
 //! [`MAX_TYPE_NESTING`] and [`MAX_EXPRESSION_NESTING`]. [`diagnostic`] provides structured errors and
 //! short messages, not source excerpts,
 //! line/column conversion, or terminal/editor rendering.

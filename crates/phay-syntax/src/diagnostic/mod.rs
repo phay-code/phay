@@ -140,9 +140,9 @@ pub enum DiagnosticKind {
         /// definition bodies, and function return types combined.
         limit: usize,
     },
-    /// An expression group or module body would exceed the shared nesting limit.
+    /// An expression group or explicit block body would exceed the shared nesting limit.
     ExpressionNestingLimitExceeded {
-        /// Maximum active expression group interiors and module bodies combined,
+        /// Maximum active expression group interiors and explicit block bodies combined,
         /// independent of the type nesting budget.
         limit: usize,
     },

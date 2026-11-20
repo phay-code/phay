@@ -3,7 +3,7 @@
 The phay language's tokenizer, delimiter grouper, and parsers for source files,
 types, annotations, declarations, and expressions. Grouping and parsing build
 lossless concrete syntax trees (CSTs), including malformed input. Source files,
-expression blocks, and in-source module bodies share statement lists.
+expression blocks, module bodies, and ruleset bodies share statement lists.
 
 ## Module map
 
@@ -28,7 +28,7 @@ Do not expose implementation modules to create documentation namespaces.
 | `src/lexer/mod.rs` | Hand-written scanning, source-preserving token boundaries, and `Lexed` storage. |
 | `src/parser/mod.rs` | Public parse entry points and private cursor/list helpers. |
 | `src/parser/blocks/mod.rs` | Context-neutral brace blocks, including the empty forms `{}` and `{;}`. |
-| `src/parser/modules/mod.rs` | In-source `mod` items with an identifier and explicit block body. |
+| `src/parser/modules/mod.rs` | `mod` and `ruleset` items with an identifier and explicit block body. |
 | `src/parser/statements/mod.rs` | Shared file and block lists, item dispatch, and terminators. |
 | `src/parser/types/mod.rs` | Union/intersection/reference/tuple/literal rules, permissive definition operands, and local recovery. |
 | `src/parser/types/annotations/mod.rs` | Optional type parameter prefixes followed by full types, with annotation-local recovery. |
@@ -144,11 +144,13 @@ Do not expose implementation modules to create documentation namespaces.
   to the current brace scope; nested groups use their own rules.
 - For value braces, choose a record only for an empty significant interior or
   an opening `name:`. Decide without entering nested groups or backtracking
-  after recovery. Explicit block positions such as module bodies bypass this
+  after recovery. Module and ruleset bodies bypass this
   decision. The shared block parser accepts `{}` and `{;}` as empty blocks;
   both have no `StatementList`, and the marker belongs to the brace group.
 - Share statement recognition between the file root and block interiors. Lists
-  own their `type`, `def`, `let`, `mod`, and expression items and optional semicolons.
+  own their `type`, `def`, `let`, `mod`, `ruleset`, `axiom`, and expression
+  items and optional semicolons. The `Axiom` node contains only the keyword and
+  its leading trivia.
   Do not insert empty list or statement nodes. Standalone value terminators
   still belong to the root.
 - Leave direct `;`, `def`, `let`, and `mod` to the statement loop, even in malformed
@@ -156,9 +158,9 @@ Do not expose implementation modules to create documentation namespaces.
   suffix or treating nested groups as outer boundaries. Preserve a following
   `type` where it cannot continue the current item, but never cut off a type
   body, operand, or annotation that can consume it.
-- Let a real `mod` commit an item. Retain its body if its name is missing;
+- Let a real `mod` or `ruleset` commit an item. Retain its body if its name is missing;
   leave visible later items to the containing list if the body is missing.
-  Do not add modules to expression syntax or validate item placement.
+  Do not add these items to expression syntax or validate item placement.
 - Keep postfix chains flat under `PostfixExpression`, with one primary followed
   by `ProjectionSuffix` and `CallSuffix` nodes in source order.
   Suffixes apply to the accumulated prefix, not a direct receiver child. Reserve
@@ -181,7 +183,7 @@ Do not expose implementation modules to create documentation namespaces.
   including empty lists and one trailing comma. Do not validate receiver
   support or call arity, or conflate multiple arguments with one tuple argument.
 - Check `MAX_EXPRESSION_NESTING` before entering grouping,
-  tuple, record, block (including module bodies), or call-argument interiors.
+  tuple, record, block (including module and ruleset bodies), or call-argument interiors.
   Restore its budget for following items, elements, and
   suffixes; flat chains themselves consume no
   depth, nor do operator chains. Keep the type budget separate; retain rejected

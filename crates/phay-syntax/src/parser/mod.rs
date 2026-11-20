@@ -11,7 +11,7 @@
 //! Public entry points group lexical input before recognizing syntax.
 //! `types` recognizes types, type definitions, and type annotations.
 //! `values` recognizes expressions and `def`/`let` declarations, delegating
-//! declaration annotations to `types`. `modules` parses declarations with
+//! declaration annotations to `types`. `modules` parses modules and rulesets with
 //! explicit block bodies, and `statements` shares item rules between files
 //! and `blocks`. All use event and recovery support in `grammar`.
 //! `build` appends grammar nodes only after immutable recognition cursors drop.
@@ -39,10 +39,10 @@ mod values;
 /// consume it.
 pub const MAX_TYPE_NESTING: usize = 64;
 
-/// Maximum simultaneously active expression groups and module bodies.
+/// Maximum simultaneously active expression groups and explicit block bodies.
 ///
-/// Grouping, tuple, record, block, and call-argument
-/// interiors share this budget with module bodies, independently of
+/// Grouping, tuple, record, and call-argument interiors share this budget
+/// with expression blocks, module bodies, and ruleset bodies, independently of
 /// [`MAX_TYPE_NESTING`]. Literals, name paths, and successive postfix
 /// operations and operator chains do not themselves consume it.
 /// The parser retains a rejected group under an error node without entering its
@@ -57,8 +57,11 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 /// ```text
 /// SourceFile    = [ StatementList ] EOF
 /// StatementList = Item [ ";" ] { Item [ ";" ] }
-/// Item          = TypeDefinition | Definition | LetBinding | Module | Expression
+/// Item          = TypeDefinition | Definition | LetBinding | Module
+///               | Ruleset | Axiom | Expression
 /// Module        = "mod" Identifier Block
+/// Ruleset       = "ruleset" Identifier Block
+/// Axiom         = "axiom"
 /// Block         = "{" [ ";" | StatementList ] "}"
 /// ```
 ///
@@ -68,23 +71,23 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 /// `f; (x)` is two expressions. A `type` definition uses the same greedy body
 /// rule as [`parse_type_definition`]; e.g. `type A = type B` is one item.
 ///
-/// `mod M {}` and `mod M {;}` both declare an empty module body. After a module
-/// name, braces always enclose a block, never a record. Modules can nest and
-/// are recognized as items in any statement list, not as value expressions.
-/// No module placement, name, or visibility rules are enforced here.
+/// Module and ruleset bodies always use block syntax, not record syntax.
+/// Both `{}` and `{;}` are valid empty bodies. Modules and rulesets can nest,
+/// and their bodies accept every item. `axiom` is a keyword-only item with no
+/// payload and can occur in any statement list, not just inside a ruleset.
 ///
 /// The root contains a [`CstKind::StatementList`] unless the file is empty or
 /// trivia-only. Items and real terminators are direct children of the list;
 /// trailing trivia normally remains at the root. Recovery retains skipped
 /// input under [`CstKind::Error`] and can resume at later items. A module
-/// missing its name or body keeps its [`CstKind::Module`] node. Inspect
+/// or ruleset missing its name or body keeps its item node. Inspect
 /// [`Cst::diagnostics`] for lexical, grouping, and grammar errors. The parser
 /// does not decide which recognized items are semantically valid in a given scope.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_source_file};
 ///
-/// let cst = parse_source_file(lex("type Count = Int; mod Inner { def zero: Count = 0 }\nlet x = 0; x"));
+/// let cst = parse_source_file(lex("type Count = Int; mod Inner { def zero: Count = 0 }\nruleset R { axiom; }\nlet x = 0; x"));
 /// assert!(cst.diagnostics().is_empty());
 /// let root = cst.node(cst.root()).unwrap();
 /// let list = cst.node(root.children()[0]).unwrap();
@@ -92,7 +95,8 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 /// let kinds: Vec<_> = list.children().iter().filter_map(|id|
 ///     cst.node(*id).map(|item| item.kind())).collect();
 /// assert_eq!(kinds, [
-///     CstKind::TypeDefinition, CstKind::Module, CstKind::LetBinding, CstKind::Expression,
+///     CstKind::TypeDefinition, CstKind::Module, CstKind::Ruleset,
+///     CstKind::LetBinding, CstKind::Expression,
 /// ]);
 /// ```
 pub fn parse_source_file(lexed: crate::Lexed) -> Cst {

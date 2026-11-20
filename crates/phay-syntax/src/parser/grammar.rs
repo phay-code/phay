@@ -44,6 +44,10 @@ pub(super) enum GrammarKind {
     StatementList,
     /// One `mod` declaration, possibly incomplete after recovery.
     Module,
+    /// One named `ruleset` with a block, possibly incomplete after recovery.
+    Ruleset,
+    /// The keyword-only `axiom` stub.
+    Axiom,
     /// An identifier field name, colon, and full expression value, possibly
     /// incomplete after recovery.
     RecordField,
@@ -88,7 +92,7 @@ pub(super) enum GrammarKind {
 }
 
 /// Per-parse diagnostics and active nesting. Types have their own budget;
-/// expression groups and module bodies share another. Monotone cursor movement
+/// expression groups and explicit block bodies share another. Monotone cursor movement
 /// keeps primary error positions nondecreasing, including on recovery.
 #[derive(Default)]
 pub(super) struct Recovery {
@@ -97,8 +101,8 @@ pub(super) struct Recovery {
     /// Active generic argument lists, type tuple and record interiors,
     /// definition bodies, and function returns.
     pub(super) depth: usize,
-    /// Active expression-group interiors and module bodies. Sharing a budget
-    /// bounds the stack even when expressions and modules are nested together.
+    /// Active expression-group interiors and explicit block bodies. Sharing a
+    /// budget bounds the stack even when expressions and items nest together.
     pub(super) expression_depth: usize,
 }
 

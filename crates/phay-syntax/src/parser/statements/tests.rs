@@ -81,6 +81,94 @@ fn files_and_blocks_use_the_same_mixed_statement_list() {
 }
 
 #[test]
+fn axioms_are_keyword_only_items_and_lists_own_their_terminators() {
+    in_both_scopes(
+        " /*lead*/ axiom; axiom x; ruleset Empty {}",
+        |cst, in_block| {
+            assert!(cst.diagnostics().is_empty(), "{:?}", cst.diagnostics());
+            assert_eq!(
+                items(cst, in_block),
+                [
+                    (CstKind::Axiom, "/*lead*/ axiom"),
+                    (CstKind::Axiom, "axiom"),
+                    (CstKind::Expression, "x"),
+                    (CstKind::Ruleset, "ruleset Empty {}"),
+                ]
+            );
+            let list = cst.node(list(cst, in_block)).unwrap();
+            assert_eq!(
+                list.children()
+                    .iter()
+                    .filter(|id| cst.token(**id) == Some(&Token::Semicolon))
+                    .count(),
+                2
+            );
+        },
+    );
+}
+
+#[test]
+fn ruleset_bodies_are_explicit_blocks_with_shared_item_syntax() {
+    let cst = assert_parse_with(
+        "ruleset R { axiom; def x = 1; let y = x; type T; mod M {} ruleset Nested { axiom } y }",
+        parse_source_file,
+    );
+    assert!(cst.diagnostics().is_empty(), "{:?}", cst.diagnostics());
+    let ruleset = child(&cst, list(&cst, false), CstKind::Ruleset).unwrap();
+    let block = child(&cst, ruleset, CstKind::Block).unwrap();
+    let group = child(&cst, block, CstKind::Group(Delimiter::Brace)).unwrap();
+    let body = child(&cst, group, CstKind::StatementList).unwrap();
+    assert_eq!(
+        cst.node(body)
+            .unwrap()
+            .children()
+            .iter()
+            .filter_map(|id| cst.node(*id).map(|node| node.kind()))
+            .collect::<Vec<_>>(),
+        [
+            CstKind::Axiom,
+            CstKind::Definition,
+            CstKind::LetBinding,
+            CstKind::TypeDefinition,
+            CstKind::Module,
+            CstKind::Ruleset,
+            CstKind::Expression,
+        ]
+    );
+
+    for source in ["ruleset R {}", "ruleset R {;}"] {
+        let cst = assert_parse_with(source, parse_source_file);
+        assert!(cst.diagnostics().is_empty(), "{source}");
+        let ruleset = child(&cst, list(&cst, false), CstKind::Ruleset).unwrap();
+        let block = child(&cst, ruleset, CstKind::Block).unwrap();
+        let group = child(&cst, block, CstKind::Group(Delimiter::Brace)).unwrap();
+        assert!(child(&cst, group, CstKind::StatementList).is_none());
+    }
+}
+
+#[test]
+fn incomplete_rulesets_retain_their_node_and_available_body() {
+    for (source, expected, has_body) in [
+        (
+            "ruleset { axiom }",
+            ExpectedSyntax::Item("identifier"),
+            true,
+        ),
+        ("ruleset R", ExpectedSyntax::Token(&Token::OpenBrace), false),
+    ] {
+        in_both_scopes(source, |cst, in_block| {
+            assert_eq!(cst.diagnostics().len(), 1, "{source}");
+            assert_eq!(
+                cst.diagnostics()[0].kind,
+                DiagnosticKind::ExpectedSyntax { expected }
+            );
+            let ruleset = child(cst, list(cst, in_block), CstKind::Ruleset).unwrap();
+            assert_eq!(child(cst, ruleset, CstKind::Block).is_some(), has_body);
+        });
+    }
+}
+
+#[test]
 fn greedy_types_and_expressions_can_cross_newlines() {
     for (source, expected) in [
         (

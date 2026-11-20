@@ -19,8 +19,6 @@ use crate::token::{KEYWORDS, NumericLiteral, OPERATORS, Token};
 ///
 /// Identifiers use `[A-Za-z_][A-Za-z0-9_]*`. Keywords match complete identifiers
 /// case-sensitively: `type` is a keyword, but `type_name` and `Type` are identifiers.
-/// `axiom` and `ruleset` are reserved keywords even though the parser does not
-/// yet recognize their items.
 /// See [`KEYWORDS`] and [`OPERATORS`] for the fixed vocabulary.
 /// Symbols use the longest matching spelling. For example, `>=` is one token,
 /// not `>` followed by `=`. Whitespace or comments can separate symbols but

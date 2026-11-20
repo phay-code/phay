@@ -11,8 +11,9 @@ input. Errors are reported separately so callers can inspect incomplete input.
 - **Tokenize and group:** use `lex` for a flat token stream, or pass its result
   to `group` to organize parentheses, brackets, and braces into a tree.
 - **Parse source files:** use `parse_source_file` for lists of type definitions,
-  `def`/`let` declarations, in-source modules, and expressions. Blocks and
-  module bodies use the same list grammar.
+  `def`/`let` declarations, in-source modules, rulesets, keyword-only axiom
+  items, and expressions. Blocks, module bodies, and ruleset bodies use the same
+  list grammar.
 - **Parse types:** recognize individual types, type definitions, and annotations.
   Type arguments and parameter lists use square brackets, as in `Box[Int]`
   and `type Box[T] = T`.
@@ -48,7 +49,7 @@ assert_eq!(reconstructed, source); // Includes the comment and line ending.
   expressions, unary `+`, logical `!`, or bitwise operators.
 - The parser does not resolve names, validate semantics, or evaluate expressions.
   This crate is specific to phay syntax and independent of `phay-typing`.
-- Recursive types have a separate limit from expressions and module bodies;
+- Recursive types have a separate limit from expressions and block bodies;
   see `MAX_TYPE_NESTING` and `MAX_EXPRESSION_NESTING` for recovery behavior.
 - Diagnostics provide source spans and short messages, not source excerpts,
   line/column conversion, or terminal/editor rendering.

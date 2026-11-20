@@ -58,19 +58,34 @@ pub(super) fn parse_statements(
         |cursor, events| {
             while let Some(index) = cursor.significant_index() {
                 match cursor.peek_token() {
-                    Some(token @ (Token::Type | Token::Def | Token::Let | Token::Mod)) => {
+                    Some(
+                        token @ (Token::Type
+                        | Token::Def
+                        | Token::Let
+                        | Token::Mod
+                        | Token::Ruleset),
+                    ) => {
                         let keyword = match token {
                             Token::Type => &Token::Type,
                             Token::Def => &Token::Def,
                             Token::Let => &Token::Let,
                             Token::Mod => &Token::Mod,
+                            Token::Ruleset => &Token::Ruleset,
                             _ => unreachable!(),
                         };
                         while ends.next_if(|end| *end <= index).is_some() {}
                         cursor.parse_to(ends.peek().copied(), |cursor| match keyword {
                             Token::Type => types::parse_definition(cursor, events, recovery),
-                            Token::Mod => modules::parse_module(cursor, events, recovery),
+                            Token::Mod | Token::Ruleset => {
+                                modules::parse_named_block(cursor, events, recovery, keyword)
+                            }
                             _ => values::parse_list_declaration(cursor, events, recovery, keyword),
+                        })?;
+                    }
+                    Some(Token::Axiom) => {
+                        parse_node(GrammarKind::Axiom, cursor, events, |cursor, _| {
+                            cursor.bump();
+                            Ok(())
                         })?;
                     }
                     Some(Token::Semicolon) => {

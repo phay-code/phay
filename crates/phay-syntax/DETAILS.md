@@ -35,8 +35,9 @@ and record expressions, blocks, postfix chains, unary negation, and binary
 operators. `parse_definition` and `parse_let_binding` recognize `def` and `let`
 value declarations with optional type annotations and expression initializers.
 `parse_source_file` recognizes lists of type definitions, value declarations,
-in-source modules, and expressions. These parsers add grammar nodes and recover
-locally. Function expressions are not supported.
+in-source modules, rulesets, keyword-only axioms, and expressions. These
+parsers add grammar nodes and recover locally. Function expressions are not
+supported.
 
 Square bracket groups enclose type arguments in type names, value names, and
 projections, or type parameter declarations in definitions and annotations.
@@ -65,8 +66,7 @@ a table entry, not a change to scanning control flow. The operator table is
 longest-first so the scanner takes the first match without sorting at runtime.
 Keyword lookup follows scanning of a complete identifier and is case-sensitive.
 The keywords are `axiom`, `def`, `let`, `mod`, `ruleset`, and `type`. Longer
-names such as `axiomatic` and `ruleset_name` remain identifiers. The lexer
-reserves `axiom` and `ruleset`, but the parser does not yet accept them as items.
+names such as `axiomatic` and `ruleset_name` remain identifiers.
 
 `->` is one `Arrow` token, not a minus followed by `>`. Two-character boolean,
 equality, and comparison operators likewise take priority over their prefixes.
@@ -366,15 +366,16 @@ nested groups use their own rules.
 
 The context-neutral block parser in `parser/blocks/` accepts either an empty
 interior or the lone `;` marker, and otherwise delegates to the shared statement
-list parser. In a `mod` declaration, the parser already knows the braces enclose
-a block and skips record disambiguation. Block delimiters stay in the original
+list parser. Module and ruleset items require an explicit block and skip record
+disambiguation. Block delimiters stay in the original
 group; only entering the group counts against the shared nesting budget.
 
 ### Statement lists
 
 Files and blocks share an iterative loop that parses `type`, `def`, `let`, `mod`,
-and expression items, each with at most one optional semicolon. Items, terminators,
-and recovery errors belong to one flat `StatementList`; the root still owns
+`ruleset`, `axiom`, and expression items, each with at most one optional
+semicolon. Items, terminators, and recovery errors belong to one flat
+`StatementList`; the root still owns
 the terminator for a standalone value construct. Empty and trivia-only files
 have no list. The `;` in `{;}` belongs directly to the brace group.
 
@@ -386,10 +387,10 @@ may consume it. Expression recovery at statement scope can leave `type` for
 the next item. A malformed annotation can still consume its own initializer's
 `=` before a statement boundary.
 
-A real `mod` commits to a `Module` node. Missing names or bodies produce
-focused expectations, and a visible body can survive a missing name. A later
-item is not consumed to supply a missing brace group. Nested modules reuse the
-same rules without checking placement, visibility, or name resolution.
+`mod` and `ruleset` share the named block parser. Missing names or bodies
+produce focused expectations, and a visible body can survive a missing name.
+Both bodies reuse the statement list without checking item placement.
+The `Axiom` node retains only the keyword and leading trivia.
 
 ### Postfix operations and group representation
 
@@ -452,7 +453,7 @@ The parser retains the operator token even if no operand can be recovered.
 Grouping uses single-expression scope recovery; tuples, records, and calls
 share the group-local comma-list recovery used by type groups.
 Blocks use the shared statement list rather than the comma-list helper.
-The helper enters expression groups and module bodies under the shared
+The helper enters expression groups and explicit block bodies under the shared
 `MAX_EXPRESSION_NESTING`, independently of the type budget. At 64 active groups, it retains the
 next group intact under `Error`, highlighting its opener without entering or
 classifying its interior. Returning from an interior restores its budget for

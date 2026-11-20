@@ -351,6 +351,8 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                                 | CstKind::Definition
                                 | CstKind::LetBinding
                                 | CstKind::Module
+                                | CstKind::Ruleset
+                                | CstKind::Axiom
                                 | CstKind::Expression
                                 | CstKind::Error
                         ));
@@ -362,13 +364,25 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                     }
                 }
             }
-            if node.kind() == CstKind::Module {
+            if matches!(
+                node.kind(),
+                CstKind::Module | CstKind::Ruleset | CstKind::Axiom
+            ) {
                 let mut parts = node
                     .children()
                     .iter()
                     .copied()
                     .filter(|id| !matches!(cst.token(*id), Some(Token::Trivia(_))));
-                assert_eq!(cst.token(parts.next().unwrap()), Some(&Token::Mod));
+                let keyword = match node.kind() {
+                    CstKind::Module => Token::Mod,
+                    CstKind::Ruleset => Token::Ruleset,
+                    CstKind::Axiom => Token::Axiom,
+                    _ => unreachable!(),
+                };
+                assert_eq!(cst.token(parts.next().unwrap()), Some(&keyword));
+                if node.kind() == CstKind::Axiom {
+                    assert!(parts.next().is_none());
+                }
                 let mut seen_name = false;
                 let mut seen_body = false;
                 for part in parts {
@@ -381,9 +395,9 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                         None => match cst.node(part).unwrap().kind() {
                             CstKind::Block => seen_body = true,
                             CstKind::Error => {}
-                            kind => panic!("unexpected module child: {kind:?}"),
+                            kind => panic!("unexpected named block child: {kind:?}"),
                         },
-                        token => panic!("unexpected module token: {token:?}"),
+                        token => panic!("unexpected named block token: {token:?}"),
                     }
                 }
             }

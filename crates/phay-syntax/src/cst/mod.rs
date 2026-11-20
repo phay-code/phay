@@ -123,8 +123,9 @@ pub enum CstKind {
     Block,
     /// The contents of a source file's root or a block's brace group.
     /// Contains [`Self::TypeDefinition`], [`Self::Definition`],
-    /// [`Self::LetBinding`], [`Self::Module`], and [`Self::Expression`] children
-    /// in source order, with semicolons, consumed trivia, and any [`Self::Error`]
+    /// [`Self::LetBinding`], [`Self::Module`], [`Self::Ruleset`], [`Self::Axiom`],
+    /// and [`Self::Expression`] children in source order, with semicolons,
+    /// consumed trivia, and any [`Self::Error`]
     /// nodes. Empty and trivia-only files and empty blocks have no list node.
     /// See [`crate::parse_source_file`] for syntax and an inspection example.
     StatementList,
@@ -133,6 +134,13 @@ pub enum CstKind {
     /// Recovery can omit the name or body, or retain an over-depth body under
     /// [`Self::Error`]. Modules are items, not expressions.
     Module,
+    /// A `ruleset` keyword, identifier name, and [`Self::Block`] body.
+    /// The body accepts the same items as any block. Recovery can omit the name
+    /// or body, or retain an over-depth body under [`Self::Error`].
+    Ruleset,
+    /// An `axiom` keyword with consumed leading trivia and no payload.
+    /// The containing [`Self::StatementList`] owns any following semicolon.
+    Axiom,
     /// An identifier field name, real `:`, and full `Expression` value in a record.
     /// The name and colon are direct token children; the name is not an
     /// `IdentifierExpression`. The field includes consumed leading trivia, and
