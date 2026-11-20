@@ -85,6 +85,14 @@ pub enum CstKind {
     /// One original identifier token used as a value, with consumed leading trivia.
     /// Names are not resolved or checked against declarations.
     IdentifierExpression,
+    /// A value name with `::` qualification or explicit type arguments.
+    /// Contains flat [`Self::NameSegment`] children, real `::` tokens, trivia,
+    /// and any recovery errors in source order. A missing segment adds no node.
+    /// A lone name without arguments uses [`Self::IdentifierExpression`].
+    NamePathExpression,
+    /// An identifier in a value name path, with consumed leading trivia and
+    /// an optional [`Self::GenericArguments`] child. No name or arity checks apply.
+    NameSegment,
     /// Grouping whose sole child is its original parenthesis group. The group
     /// contains one `Expression` with surrounding trivia; recovery may retain
     /// errors or omit the expression. Unlike [`Self::TupleExpression`], there is

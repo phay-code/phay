@@ -19,8 +19,8 @@ input. Errors are reported separately so callers can inspect incomplete input.
   Supported forms include type references, unions, intersections, tuples,
   record types, function types, and string and numeric
   singleton types.
-- **Parse values:** recognize literals, identifiers, grouping, tuples, records,
-  blocks, projection/call chains, unary negation, and binary operators.
+- **Parse values:** recognize literals, names such as `pkg::make[T]`, grouping,
+  tuples, records, blocks, projection/call chains, unary negation, and binary operators.
   Parse standalone expressions and `def`/`let` declarations, each with an
   optional semicolon.
 - **Inspect source:** read tree structure, source locations, and structured

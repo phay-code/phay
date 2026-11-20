@@ -30,7 +30,7 @@ both libraries. `parse_type`, `parse_type_definition`, and `parse_type_annotatio
 group lexical output and recognize one type, type definition, or type annotation.
 Supported forms include unions, intersections, tuple types,
 record types, function types, and string and numeric singleton types.
-`parse_expression` recognizes literals, identifiers, grouping, tuple,
+`parse_expression` recognizes literals, names, grouping, tuple,
 and record expressions, blocks, postfix chains, unary negation, and binary
 operators. `parse_definition` and `parse_let_binding` recognize `def` and `let`
 value declarations with optional type annotations and expression initializers.
@@ -38,9 +38,9 @@ value declarations with optional type annotations and expression initializers.
 in-source modules, and expressions. These parsers add grammar nodes and recover
 locally. Function expressions are not supported.
 
-Square bracket groups enclose generic argument or parameter lists in type
-syntax. They do not introduce a type or value on their own, or a value
-postfix operation.
+Square bracket groups enclose type arguments in type and value names, or type
+parameter declarations in definitions and annotations. Brackets do not form
+standalone types or values, or index into values.
 
 Tokenization, grouping, and grammar parsing are hand-written and specific to
 phay, rather than provided by a configurable parsing library.
@@ -304,12 +304,20 @@ primary/postfix operands with unary negation and binary operators. The public
 caller-visible tree shapes, and recovery behavior.
 
 An `Expression` wraps one recognized form and any attached trivia. Literal and
-identifier nodes keep one original token and consumed leading trivia; names are
-not resolved. Value nodes remain distinct from type nodes using the same tokens.
+bare identifier nodes keep one original token and consumed leading trivia.
+Value nodes remain distinct from type nodes using the same tokens.
 Numeric tokens already distinguish unsigned integers and decimals, so
 expression nodes do not duplicate that classification. Recognition does not
 decode strings, convert numbers, reduce rationals, or validate values.
 Malformed string tokens keep their expression shape and lexical diagnostics.
+
+Names with `::` or explicit type arguments use one `NamePathExpression` with
+flat `NameSegment` children. Type references and value paths share segment and
+argument recognition, while keeping distinct CST kinds. Argument lists enter
+their original bracket group under the type nesting budget; the flat path
+itself adds no depth. After `::`, recovery can resume at a later segment or
+leave an operator, postfix suffix, or caller boundary untouched. Name
+resolution and generic arity checks are outside parsing.
 
 The expression parser keeps pending operators on a stack instead of recursing
 through every prefix or right-hand operand. In an operand slot, a prefix minus
@@ -352,7 +360,7 @@ Field recognition commits on a real name or colon, so recovery can retain
 incomplete and nameless fields without synthetic tokens. Two significant direct
 children, an identifier and `:`, identify a later field rather than a missing
 value. Record values pass that boundary to expression recognition, including
-operand and projection-name recovery. An incomplete `f.` or `f +` cannot consume
+operand and name recovery. An incomplete `f::`, `f.`, or `f +` cannot consume
 the next field's label. The boundary applies only within the current brace scope;
 nested groups use their own rules.
 
@@ -385,9 +393,10 @@ same rules without checking placement, visibility, or name resolution.
 
 ### Postfix operations and group representation
 
-Postfix recognition loops after one primary. The first suffix activates a
-provisional `PostfixExpression` event reserved before that primary; otherwise no
-chain node is allocated. Its children are the primary and `ProjectionSuffix`
+Postfix recognition loops after one primary, including a complete static name
+path. A `::` cannot qualify the result of a postfix operation. The first suffix
+activates a provisional `PostfixExpression` event reserved before that primary;
+otherwise no chain node is allocated. Its children are the primary and `ProjectionSuffix`
 and `CallSuffix` nodes in source order, with intervening trivia.
 Each suffix operates on the accumulated prefix to its left, without storing that
 receiver again under the suffix. This flat representation preserves operation

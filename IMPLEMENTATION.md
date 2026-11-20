@@ -14,7 +14,7 @@ but no source excerpts, line/column conversion, or terminal/editor rendering.
 Add the remaining type grammar beyond references, unions, intersections,
 definitions, tuples, records, function types, and string and numeric
 singleton types and standalone annotations with optional type parameters.
-Expression parsing recognizes scalar literals, identifiers, grouping, tuples,
+Expression parsing recognizes scalar literals, names, grouping, tuples,
 records and blocks with left-to-right projection and call chains,
 unary negation, and arithmetic/comparison/equality/boolean binary operators,
 including in `def`/`let` initializers. Add other expression forms. Source files,
@@ -63,9 +63,9 @@ and `||` when evaluation is available. Diagnose invalid unparenthesized
 comparison and equality chains above syntax parsing, using explicit grouping
 to distinguish them from parenthesized expressions. Unary `+`, logical `!`, and
 bitwise operators remain unsupported.
-Receiver support for projection and calls, and call arity checks, belong to
-later stages. Add static paths and projections with explicit bracketed type
-arguments to value expressions.
+Receiver support for projection and calls, call arity checks, and whether a
+static name segment accepts type arguments belong to later stages. Add explicit
+bracketed type arguments on value projections.
 
 Type parsing limits active recursive constructs to 64: argument lists,
 tuple and record interiors, definition bodies, and function return

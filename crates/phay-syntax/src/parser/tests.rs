@@ -220,6 +220,7 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                     CstKind::StringLiteralExpression
                         | CstKind::NumericLiteralExpression
                         | CstKind::IdentifierExpression
+                        | CstKind::NamePathExpression
                         | CstKind::ParenthesizedExpression
                         | CstKind::TupleExpression
                         | CstKind::RecordExpression
@@ -303,6 +304,7 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                     CstKind::StringLiteralExpression
                         | CstKind::NumericLiteralExpression
                         | CstKind::IdentifierExpression
+                        | CstKind::NamePathExpression
                         | CstKind::ParenthesizedExpression
                         | CstKind::TupleExpression
                         | CstKind::RecordExpression

@@ -32,17 +32,17 @@ mod values;
 /// Maximum simultaneously active recursive type constructs accepted by the parsers.
 ///
 /// Deeper input is preserved in an error node and skipped iteratively, rather
-/// than descending further on the call stack. Generic argument lists,
-/// tuple and record interiors, definition bodies, and function return types
-/// share this budget. Flat unions and intersections, paths, and parameter
-/// declarations do not consume it.
+/// than descending further on the call stack. Type argument lists in both type
+/// and value paths, type tuple and record interiors, definition bodies, and
+/// function return types share this budget. Flat unions, intersections, paths,
+/// and parameter declarations do not themselves consume it.
 pub const MAX_TYPE_NESTING: usize = 64;
 
 /// Maximum simultaneously active expression groups and module bodies.
 ///
 /// Grouping, tuple, record, block, and call-argument
 /// interiors share this budget with module bodies, independently of
-/// [`MAX_TYPE_NESTING`]. Literals, identifiers, and successive postfix
+/// [`MAX_TYPE_NESTING`]. Literals, name paths, and successive postfix
 /// operations and operator chains do not themselves consume it.
 /// The parser retains a rejected group under an error node without entering its
 /// interior. The budget is restored for following elements and suffixes. It
@@ -462,8 +462,11 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// Negation       = "-" Negation | Power
 /// Power          = Postfix [ "^" Negation ]
 /// Postfix        = Primary { Projection | Call }
-/// Primary        = StringLiteral | NumericLiteral | Identifier
+/// Primary        = StringLiteral | NumericLiteral | NamePath
 ///                | Grouping | Tuple | Record | Block
+/// NamePath       = NameSegment { "::" NameSegment }
+/// NameSegment    = Identifier [ TypeArguments ]
+/// TypeArguments  = "[" Type { "," Type } [ "," ] "]"
 /// Projection     = "." Identifier
 /// Call           = "(" [ ExpressionList ] ")"
 /// Grouping       = "(" Expression ")"
@@ -476,8 +479,9 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///
 /// Brackets above mean optional syntax, braces mean repetition, and quoted
 /// punctuation is literal. `StatementList` uses the grammar documented by
-/// [`parse_source_file`]. The brace selection rule below determines whether to
-/// apply `Record` or `Block`.
+/// [`parse_source_file`], and `Type` uses the grammar documented by
+/// [`parse_type`]. The brace selection rule below determines whether to apply
+/// `Record` or `Block`.
 ///
 /// # Operators
 ///
@@ -505,7 +509,12 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///
 /// # Primary forms
 ///
-/// Identifiers are bare names, without name resolution.
+/// A name can be a bare identifier such as `local` or a static path such as
+/// `math::ops::add`. Every segment, including a lone name, can supply type
+/// arguments: `math[A]::add[B, C]` and `add[B]` are both valid. Lists must be
+/// nonempty and may end in one trailing comma. The parser does not resolve
+/// names or check whether a segment accepts type arguments.
+///
 /// Grouping `(x)` retains a [`CstKind::ParenthesizedExpression`]; `(x,)` is a
 /// one-element [`CstKind::TupleExpression`], and `()` is an empty tuple.
 /// Tuple elements use the full expression rule. One trailing
@@ -547,8 +556,12 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// Projections and calls apply left to right to any primary or previous
 /// operation's result: `foo.bar(x)(i).next`. Spaces, comments, and newlines do not
 /// prevent suffix attachment. Projection names must be identifiers, not numbers
-/// or keywords. Calls accept zero or more full expressions, including one
-/// trailing comma after an argument. `foo(a, b)` has two arguments, while
+/// or keywords, and cannot have type arguments. `::` qualifies a name before
+/// any projection or call: `foo[A]::bar[B].corge(x)` is valid, but `foo()::bar`
+/// and `foo.bar::baz` are not.
+///
+/// Calls accept zero or more full expressions, including one trailing comma
+/// after an argument. `foo(a, b)` has two arguments, while
 /// `foo((a, b))` has one tuple argument. `foo()` has no arguments; `foo(())`
 /// has one empty-tuple argument.
 ///
@@ -566,6 +579,11 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// The lone semicolon in `{;}` belongs directly to the group, without a list.
 /// A standalone expression's terminator belongs to the root.
 ///
+/// A bare identifier uses [`CstKind::IdentifierExpression`]. A name with `::`
+/// or type arguments uses [`CstKind::NamePathExpression`], with flat
+/// [`CstKind::NameSegment`] children and real `::` tokens between them. Each
+/// [`CstKind::GenericArguments`] node wraps its original bracket group.
+///
 /// [`CstKind::PostfixExpression`] stores one primary followed by
 /// [`CstKind::ProjectionSuffix`] or [`CstKind::CallSuffix`]
 /// nodes in source order, with trivia. Each suffix operates on the accumulated
@@ -579,8 +597,9 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// commas, trivia, and real delimiters. Delimiter accessors on the suffix itself
 /// return `None`. Trailing trivia stays under the root unless recovery includes it
 /// in skipped source. Token variants, IDs, spans, and spelling remain unchanged.
-/// Group interiors share [`MAX_EXPRESSION_NESTING`], independently of
-/// [`MAX_TYPE_NESTING`]. Postfix and operator chains do not add recursive depth.
+/// Value group interiors share [`MAX_EXPRESSION_NESTING`]. Type argument lists
+/// use [`MAX_TYPE_NESTING`] instead. Paths, postfix chains, and operator chains
+/// do not themselves add recursive depth.
 ///
 /// These nodes describe values, distinct from the type nodes produced by
 /// [`parse_type`], including [`CstKind::StringLiteralType`] and
@@ -589,9 +608,9 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// # Limits
 ///
 /// Strings, integers, and decimals use the spellings documented by [`crate::lex`].
-/// Unary `+`, logical `!`, bitwise operators, names qualified with `::`, and
-/// function expressions are not supported. Square brackets do not introduce
-/// collection literals or index expressions.
+/// Unary `+`, logical `!`, bitwise operators, and function expressions are not
+/// supported. Square brackets do not introduce collection literals or index
+/// expressions.
 ///
 /// Comparison and equality chains such as `a < b < c` and `a == b == c`
 /// are accepted and nest left. Unlike `(a < b) < c`, the former comparison
@@ -617,9 +636,9 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// retains skipped source under [`CstKind::Error`], and can resume at a later
 /// start outside skipped groups or angle-delimited text. Grouping,
 /// tuple, record, block, and call interiors recover within their own
-/// delimiter scope. Missing projection names produce an identifier expectation,
-/// preserving binary operators, later suffixes, and enclosing list separators
-/// where possible.
+/// delimiter scope, as do type argument lists. Missing path segments and
+/// projection names produce an identifier expectation, preserving binary
+/// operators, later suffixes, and enclosing list separators where possible.
 /// Primary parentheses with empty significant interiors or real direct commas
 /// retain tuple shape even during recovery; other primary parentheses retain
 /// grouping shape. Call parentheses are not classified as grouping or tuple values.
@@ -639,8 +658,8 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// In a brace group already recognized as a record, recovery may omit a field's
 /// name, colon, or value. A bare `:` there retains a nameless field. A `name:` at the same
 /// brace scope starts a later field rather than supplying a missing value,
-/// operand, or projection name. For example, `{bad: a + good: 2}` retains both
-/// fields. Nested groups use their own recovery rules.
+/// operand, path segment, or projection name. For example, `{bad: a:: good: 2}`
+/// retains both fields. Nested groups use their own recovery rules.
 ///
 /// In a statement list, recovery leaves the next direct `;`, `def`, `let`, or
 /// `mod` to the list, even if an earlier item is malformed. A `type`
@@ -736,12 +755,12 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// ]);
 /// ```
 ///
-/// Inspect the flat operation order of a postfix chain:
+/// Inspect the flat operation order of a postfix chain on a qualified name:
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_expression};
 ///
-/// let cst = parse_expression(lex("foo.bar(i, j)()"));
+/// let cst = parse_expression(lex("pkg[A]::foo[B].bar(i, j)()"));
 /// assert!(cst.diagnostics().is_empty());
 /// let expression = cst.node(cst.root()).unwrap().children()[0];
 /// let chain = cst.node(cst.node(expression).unwrap().children()[0]).unwrap();
@@ -749,7 +768,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// let forms: Vec<_> = chain.children().iter()
 ///     .filter_map(|id| cst.node(*id).map(|node| node.kind())).collect();
 /// assert_eq!(forms, [
-///     CstKind::IdentifierExpression, CstKind::ProjectionSuffix,
+///     CstKind::NamePathExpression, CstKind::ProjectionSuffix,
 ///     CstKind::CallSuffix, CstKind::CallSuffix,
 /// ]);
 ///

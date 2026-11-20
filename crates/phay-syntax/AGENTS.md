@@ -119,10 +119,15 @@ Do not expose implementation modules to create documentation namespaces.
 - Parse string and numeric value literals under `Expression` and a distinct
   `StringLiteralExpression` or `NumericLiteralExpression` child. Keep singleton
   type nodes separate. Preserve original tokens, leading trivia, and lexical
-  diagnostics without decoding or evaluation. Identifiers use `IdentifierExpression`
-  without name resolution. Leave trailing trivia and enclosing punctuation
-  unconsumed; expression parsing must not consume the type budget.
+  diagnostics without decoding or evaluation. Bare identifiers use
+  `IdentifierExpression` without name resolution. Leave trailing trivia and
+  enclosing punctuation unconsumed.
   Unsupported expression forms must produce diagnostics, not opaque expressions.
+- Use `NamePathExpression` for names with `::` or explicit type arguments.
+  Keep `NameSegment` children flat and reuse type-reference segment recognition
+  and the type budget for bracketed arguments. Recover missing segments without
+  consuming later suffixes, operators, or enclosing boundaries. Only names
+  can use `::`; it is not a postfix operation.
 - Preserve original groups under `ParenthesizedExpression` and `TupleExpression`.
   For primary parentheses, empty significant interiors
   or real direct commas indicate tuples; other interiors indicate grouping, even

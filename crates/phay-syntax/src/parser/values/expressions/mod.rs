@@ -1,6 +1,7 @@
 //! Operator, primary, and postfix recognition within one cursor scope.
 //!
-//! Literals and identifiers retain original tokens. Grouping, tuples,
+//! Literals and names retain original tokens. Name paths are flat and their type
+//! arguments use the type budget. Grouping, tuples,
 //! records, blocks, and calls enter groups under the shared expression
 //! depth budget. Postfix suffixes form a flat, left-to-right chain without recursive
 //! descent per suffix or shifting already-emitted events.
@@ -8,20 +9,22 @@
 //! operator count adds neither recursive recognition nor recursive ownership.
 
 use super::records;
+use crate::cst::CstKind;
 use crate::parser::blocks::parse_block;
 use crate::parser::grammar::{
     Event, GrammarKind, GroupBudget, Recovery, at_group, at_parentheses, parse_group,
     parse_group_items, parse_node, record_error, skip_to,
 };
 use crate::parser::statements::at_statement_marker;
+use crate::parser::types::parse_name_segment;
 use crate::parser::{Cursor, Expected, MAX_EXPRESSION_NESTING, ParseError};
 use crate::token::{Delimiter, Token};
 
 /// Parses one expression, including leading trivia. Trailing trivia stays
 /// unconsumed unless recovery skips through the end of the scope.
 /// Initial failure changes neither cursor nor events. Malformed string tokens
-/// remain recognizable without repeating lexical checks. Group interiors recurse
-/// under the expression budget without consuming recursive type depth.
+/// remain recognizable without repeating lexical checks. Value group interiors
+/// use the expression budget; explicit type arguments use the separate type budget.
 pub(in crate::parser) fn parse_expression(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
@@ -32,7 +35,7 @@ pub(in crate::parser) fn parse_expression(
 
 /// Recognizes an expression without consuming a caller-owned boundary.
 /// The caller can add boundaries to the current scope's commas and closers.
-/// Boundaries apply during operand and projection recovery as well as recognition.
+/// Boundaries apply during operand and name recovery as well as recognition.
 /// Nested groups use their own expression rules.
 /// Initial failure leaves the cursor, events, and recovery unchanged.
 pub(in crate::parser) fn parse_expression_until(
@@ -183,7 +186,7 @@ fn parse_postfix(
     let marker = events.len();
     let position = cursor.position();
     events.push(Event::Placeholder);
-    parse_primary(cursor, events, recovery)?;
+    parse_primary(cursor, events, recovery, boundary)?;
     let mut postfix = false;
     while !boundary(cursor) && starts_suffix(cursor) {
         if !postfix {
@@ -220,6 +223,7 @@ fn parse_primary(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
+    boundary: &impl Fn(&Cursor<'_>) -> bool,
 ) -> Result<(), ParseError> {
     if at_parentheses(cursor) {
         return parse_parentheses(cursor, events, recovery);
@@ -238,13 +242,80 @@ fn parse_primary(
     let kind = match cursor.peek_token() {
         Some(Token::StringLiteral(_)) => GrammarKind::StringLiteralExpression,
         Some(Token::NumericLiteral(_)) => GrammarKind::NumericLiteralExpression,
-        Some(Token::Identifier(_)) => GrammarKind::IdentifierExpression,
+        Some(Token::Identifier(_)) => return parse_name(cursor, events, recovery, boundary),
         _ => unreachable!("expression start must identify a supported primary"),
     };
     parse_node(kind, cursor, events, |cursor, _| {
         cursor.bump();
         Ok(())
     })
+}
+
+/// Keeps a lone bare identifier in its own expression kind. A `::` or bracket
+/// group after the first name commits to a flat path before any value suffixes.
+fn parse_name(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+    boundary: &impl Fn(&Cursor<'_>) -> bool,
+) -> Result<(), ParseError> {
+    let after_name = cursor
+        .remaining()
+        .iter()
+        .copied()
+        .filter(|id| !matches!(cursor.cst.token(*id), Some(Token::Trivia(_))))
+        .nth(1);
+    let is_path = after_name.is_some_and(|id| {
+        cursor.cst.token(id) == Some(&Token::ColonColon)
+            || cursor
+                .cst
+                .node(id)
+                .is_some_and(|node| node.kind() == CstKind::Group(Delimiter::Bracket))
+    });
+    if !is_path {
+        return parse_node(
+            GrammarKind::IdentifierExpression,
+            cursor,
+            events,
+            |cursor, _| {
+                cursor.bump();
+                Ok(())
+            },
+        );
+    }
+
+    parse_node(
+        GrammarKind::NamePathExpression,
+        cursor,
+        events,
+        |cursor, events| {
+            let segment = GrammarKind::NameSegment;
+            parse_name_segment(segment, cursor, events, recovery)?;
+            let at_name =
+                |cursor: &Cursor<'_>| matches!(cursor.peek_token(), Some(Token::Identifier(_)));
+            while !boundary(cursor) && cursor.eat(&Token::ColonColon).is_some() {
+                if boundary(cursor) || !at_name(cursor) {
+                    recovery.report_once(cursor.error(Expected::Item("identifier")));
+                    skip_to(
+                        cursor,
+                        events,
+                        |cursor| {
+                            boundary(cursor)
+                                || at_name(cursor)
+                                || cursor.at(&Token::ColonColon)
+                                || starts_suffix(cursor)
+                                || binary_precedence(cursor.peek_token()).is_some()
+                        },
+                        |_| false, // `<` and `>` are operator stops, not skipped angle text.
+                    );
+                }
+                if !boundary(cursor) && at_name(cursor) {
+                    parse_name_segment(segment, cursor, events, recovery)?;
+                }
+            }
+            Ok(())
+        },
+    )
 }
 
 /// Suffix lookahead ignores trivia, including newlines. After a primary,

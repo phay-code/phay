@@ -1,7 +1,7 @@
 use super::*;
 use crate::cst::{Cst, CstKind};
 use crate::diagnostic::DiagnosticKind;
-use crate::parser::tests::assert_parse_with;
+use crate::parser::tests::{assert_parse_with, bracket_group};
 use crate::source::{CstId, Span};
 use crate::token::{Delimiter, NumericLiteral, Token};
 use crate::{group, lex};
@@ -250,14 +250,18 @@ fn checked(source: &str) -> Cst {
         .filter(|token| !matches!(token, Token::Trivia(_)))
         .collect();
     let mut position = 0;
-    // The flat reference checks expression syntax and unannotated statements,
-    // not the separate type-annotation grammar.
-    if !significant.windows(3).any(|tokens| {
+    // The flat reference checks value syntax, not types in annotations or
+    // explicit type arguments. Typed fixtures assert their results separately.
+    let has_annotation = significant.windows(3).any(|tokens| {
         matches!(
             tokens,
             [Token::Def | Token::Let, Token::Identifier(_), Token::Colon]
         )
-    }) {
+    });
+    let has_type_arguments = significant
+        .windows(2)
+        .any(|tokens| matches!(tokens, [Token::Identifier(_), Token::OpenBracket]));
+    if !has_annotation && !has_type_arguments {
         let accepted = reference_expression(&significant, &mut position, 0)
             && matches!(&significant[position..], [] | [Token::Semicolon])
             && grouped.diagnostics().is_empty();
@@ -308,9 +312,8 @@ fn reference_operator(token: &Token) -> Option<(usize, &'static str)> {
 
 /// Independent recognizer over flat tokens, without CST or recovery.
 /// Precedence affects shape, not acceptance of complete operand sequences.
-/// Parentheses and brackets have the same acceptance rule at this layer;
-/// braces select a record or statement sequence. CST-shape tests
-/// separately distinguish grouping and tuples.
+/// Braces select a record or statement sequence. CST-shape tests separately
+/// distinguish grouping and tuples.
 fn reference_expression(tokens: &[&Token], position: &mut usize, depth: usize) -> bool {
     loop {
         while matches!(tokens.get(*position), Some(Token::Minus)) {
@@ -332,8 +335,18 @@ fn reference_expression(tokens: &[&Token], position: &mut usize, depth: usize) -
 
 fn reference_postfix(tokens: &[&Token], position: &mut usize, depth: usize) -> bool {
     match tokens.get(*position) {
-        Some(Token::StringLiteral(_) | Token::NumericLiteral(_) | Token::Identifier(_)) => {
+        Some(Token::StringLiteral(_) | Token::NumericLiteral(_)) => {
             *position += 1;
+        }
+        Some(Token::Identifier(_)) => {
+            *position += 1;
+            while tokens.get(*position) == Some(&&Token::ColonColon) {
+                *position += 1;
+                if !matches!(tokens.get(*position), Some(Token::Identifier(_))) {
+                    return false;
+                }
+                *position += 1;
+            }
         }
         Some(Token::OpenParen | Token::OpenBrace) => {
             if !reference_list(tokens, position, depth) {
@@ -1767,7 +1780,7 @@ fn primary_group_recovery_keeps_local_commas_closers_and_later_elements() {
 
 #[test]
 fn brackets_are_neither_primaries_nor_postfix_operations() {
-    for source in ["[]", "[x]", "[x, y]", "xs[i]", "f()[0]", "obj.field[i]"] {
+    for source in ["[]", "[x]", "[x, y]", "f()[0]", "obj.field[T]"] {
         let cst = checked(source);
         let errors = grammar_errors(&cst);
         assert_eq!(errors.len(), 1, "{source:?}");
@@ -1781,6 +1794,333 @@ fn brackets_are_neither_primaries_nor_postfix_operations() {
         let error = child(&cst, cst.root(), CstKind::Error).unwrap();
         assert!(child(&cst, error, CstKind::Group(Delimiter::Bracket)).is_some());
     }
+}
+
+#[test]
+fn static_names_have_flat_segments_with_original_type_argument_groups() {
+    let source = " /*lead*/ foo /*gap*/ [A | B, Map[K, V],] :: mid::bar[(C) -> D].corge(x)";
+    let cst = checked(source);
+    assert!(cst.diagnostics().is_empty());
+    let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+    let chain = child(&cst, expression, CstKind::PostfixExpression).unwrap();
+    let forms = node_children(&cst, chain);
+    assert_eq!(
+        forms
+            .iter()
+            .map(|id| cst.node(*id).unwrap().kind())
+            .collect::<Vec<_>>(),
+        [
+            CstKind::NamePathExpression,
+            CstKind::ProjectionSuffix,
+            CstKind::CallSuffix
+        ]
+    );
+    let path = cst.node(forms[0]).unwrap();
+    let segments = node_children(&cst, forms[0]);
+    let grouped = group(lex(source));
+    for (segment, (text, arguments)) in segments.iter().zip([
+        (
+            " /*lead*/ foo /*gap*/ [A | B, Map[K, V],]",
+            &["A | B", " Map[K, V]"][..],
+        ),
+        (" mid", &[][..]),
+        ("bar[(C) -> D]", &["(C) -> D"][..]),
+    ]) {
+        assert_eq!(cst.node(*segment).unwrap().kind(), CstKind::NameSegment);
+        assert_eq!(cst.source().slice(*segment), Some(text));
+        if arguments.is_empty() {
+            assert!(child(&cst, *segment, CstKind::GenericArguments).is_none());
+            continue;
+        }
+        let list = child(&cst, *segment, CstKind::GenericArguments).unwrap();
+        let bracket = bracket_group(&cst, list);
+        let original = grouped.node(bracket).unwrap();
+        assert_eq!(original.kind(), CstKind::Group(Delimiter::Bracket));
+        assert_eq!(
+            cst.node(bracket).unwrap().opening_delimiter(),
+            original.opening_delimiter()
+        );
+        assert_eq!(
+            cst.node(bracket).unwrap().closing_delimiter(),
+            original.closing_delimiter()
+        );
+        let types = node_children(&cst, bracket);
+        assert!(
+            types
+                .iter()
+                .all(|id| cst.node(*id).unwrap().kind() == CstKind::Type)
+        );
+        assert_eq!(
+            types
+                .iter()
+                .map(|id| cst.source().slice(*id).unwrap())
+                .collect::<Vec<_>>(),
+            arguments
+        );
+    }
+    assert_eq!(segments.len(), 3);
+    assert_eq!(
+        path.children()
+            .iter()
+            .filter(|id| cst.token(**id) == Some(&Token::ColonColon))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn names_accept_arguments_on_every_segment_and_keep_comparison_syntax() {
+    for source in [
+        "foo[A, Blah]::bar[Qux]",
+        "a[A]::b[B]::c[C,]",
+        "f[T]",
+        "a::b",
+    ] {
+        let cst = checked(source);
+        assert!(cst.diagnostics().is_empty(), "{source}");
+        let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+        let path = child(&cst, expression, CstKind::NamePathExpression).unwrap();
+        assert_eq!(cst.source().slice(path), Some(source));
+    }
+    let cst = checked("f[A] < a::b > c");
+    assert!(cst.diagnostics().is_empty());
+    let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+    let greater = child(&cst, expression, CstKind::BinaryExpression).unwrap();
+    let less = child(&cst, greater, CstKind::BinaryExpression).unwrap();
+    assert_eq!(cst.source().slice(less), Some("f[A] < a::b"));
+
+    for source in ["f()::x", "obj.field::x", "(obj)::x", "obj.field[T]"] {
+        let cst = checked(source);
+        assert_eq!(
+            grammar_errors(&cst)
+                .iter()
+                .map(|error| error.0)
+                .collect::<Vec<_>>(),
+            [Expected::EndOfInput],
+            "{source}"
+        );
+        let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+        let error = child(&cst, cst.root(), CstKind::Error).unwrap();
+        assert!(
+            cst.source()
+                .slice(error)
+                .unwrap()
+                .starts_with(if source.ends_with(']') { '[' } else { ':' })
+        );
+        assert!(
+            child(&cst, expression, CstKind::NamePathExpression).is_none(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn type_argument_commas_do_not_classify_value_parentheses_or_split_call_arguments() {
+    for (source, kind, count) in [
+        ("(f[A, B](x))", CstKind::ParenthesizedExpression, 1),
+        ("(f[A, B](x), y[C, D])", CstKind::TupleExpression, 2),
+        ("f(g[A, B], h[C, D])", CstKind::CallSuffix, 2),
+    ] {
+        let cst = checked(source);
+        assert!(cst.diagnostics().is_empty(), "{source}");
+        let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+        let parent = child(&cst, expression, CstKind::PostfixExpression).unwrap_or(expression);
+        let wrapper = child(&cst, parent, kind).unwrap();
+        let group = cst.node(wrapper).unwrap().children()[0];
+        let items = node_children(&cst, group);
+        assert_eq!(items.len(), count, "{source}");
+        assert!(
+            items
+                .iter()
+                .all(|id| cst.node(*id).unwrap().kind() == CstKind::Expression)
+        );
+    }
+}
+
+#[test]
+fn missing_path_segments_recover_without_stealing_later_syntax() {
+    for (source, expected, parts) in [
+        ("a::", "", vec![(CstKind::NameSegment, "a")]),
+        (
+            "a::::b",
+            "::",
+            vec![(CstKind::NameSegment, "a"), (CstKind::NameSegment, "b")],
+        ),
+        (
+            "a:: @ b[T]",
+            "@",
+            vec![
+                (CstKind::NameSegment, "a"),
+                (CstKind::Error, " @"),
+                (CstKind::NameSegment, " b[T]"),
+            ],
+        ),
+    ] {
+        let cst = checked(source);
+        let errors = grammar_errors(&cst);
+        assert_eq!(errors.len(), 1, "{source}");
+        assert_eq!(errors[0].0, Expected::Item("identifier"));
+        assert_eq!(&source[errors[0].1.range()], expected);
+        let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+        let path = child(&cst, expression, CstKind::NamePathExpression).unwrap();
+        let actual = node_children(&cst, path)
+            .into_iter()
+            .map(|id| {
+                (
+                    cst.node(id).unwrap().kind(),
+                    cst.source().slice(id).unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(actual, parts);
+    }
+
+    let source = "f(a:: @ .tail(x) < rhs, b::(y), c::, d:: < rhs, next)";
+    let cst = checked(source);
+    assert_eq!(grammar_errors(&cst).len(), 4);
+    assert!(
+        grammar_errors(&cst)
+            .iter()
+            .all(|error| error.0 == Expected::Item("identifier"))
+    );
+    let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+    let chain = child(&cst, expression, CstKind::PostfixExpression).unwrap();
+    let call = child(&cst, chain, CstKind::CallSuffix).unwrap();
+    let items = node_children(&cst, cst.node(call).unwrap().children()[0]);
+    assert_eq!(
+        items
+            .iter()
+            .map(|id| cst.source().slice(*id).unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "a:: @ .tail(x) < rhs",
+            " b::(y)",
+            " c::",
+            " d:: < rhs",
+            " next",
+        ]
+    );
+    let binary = child(&cst, items[0], CstKind::BinaryExpression).unwrap();
+    let projected = child(&cst, binary, CstKind::PostfixExpression).unwrap();
+    assert!(child(&cst, projected, CstKind::ProjectionSuffix).is_some());
+    let called = child(&cst, items[1], CstKind::PostfixExpression).unwrap();
+    assert!(child(&cst, called, CstKind::CallSuffix).is_some());
+    let comparison = child(&cst, items[3], CstKind::BinaryExpression).unwrap();
+    let lhs = child(&cst, comparison, CstKind::NamePathExpression).unwrap();
+    assert_eq!(cst.source().slice(lhs), Some(" d::"));
+}
+
+#[test]
+fn missing_path_segments_leave_later_record_fields_and_statements() {
+    let cst = checked("{bad: a:: @ next: 2, last: 3}");
+    let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+    let record = child(&cst, expression, CstKind::RecordExpression).unwrap();
+    let fields = node_children(&cst, cst.node(record).unwrap().children()[0]);
+    assert_eq!(
+        fields
+            .iter()
+            .map(|id| cst.source().slice(*id).unwrap())
+            .collect::<Vec<_>>(),
+        ["bad: a:: @", " next: 2", " last: 3"]
+    );
+    assert_eq!(
+        grammar_errors(&cst)
+            .iter()
+            .map(|error| error.0)
+            .collect::<Vec<_>>(),
+        [Expected::Item("identifier"), Expected::Token(&Token::Comma)]
+    );
+
+    let source = "a:: @ let x = b:: def y = c:: type T = D; y;";
+    let cst = assert_parse_with(source, crate::parse_source_file);
+    let list = child(&cst, cst.root(), CstKind::StatementList).unwrap();
+    assert_eq!(
+        node_children(&cst, list)
+            .iter()
+            .map(|id| cst.source().slice(*id).unwrap())
+            .collect::<Vec<_>>(),
+        ["a:: @", " let x = b::", " def y = c::", " type T = D", " y"]
+    );
+    assert_eq!(
+        grammar_errors(&cst)
+            .iter()
+            .map(|error| error.0)
+            .collect::<Vec<_>>(),
+        [Expected::Item("identifier"); 3]
+    );
+}
+
+#[test]
+fn malformed_type_arguments_recover_inside_their_brackets() {
+    for (source, expected) in [
+        ("f[]::g[T](x)", Expected::Item("type")),
+        ("f[A,, B]::g[T](x)", Expected::Item("type")),
+        ("f[A B]::g[T](x)", Expected::Token(&Token::Comma)),
+    ] {
+        let cst = checked(source);
+        assert_eq!(cst.diagnostics().len(), 1, "{source}");
+        assert_eq!(grammar_errors(&cst)[0].0, expected);
+        let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+        let chain = child(&cst, expression, CstKind::PostfixExpression).unwrap();
+        let path = child(&cst, chain, CstKind::NamePathExpression).unwrap();
+        let segments = node_children(&cst, path);
+        assert_eq!(segments.len(), 2);
+        assert_eq!(cst.source().slice(segments[1]), Some("g[T]"));
+        let arguments = child(&cst, segments[0], CstKind::GenericArguments).unwrap();
+        let types = node_children(&cst, bracket_group(&cst, arguments))
+            .into_iter()
+            .filter(|id| cst.node(*id).unwrap().kind() == CstKind::Type)
+            .map(|id| cst.source().slice(id).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            types,
+            if source.contains("[]") {
+                vec![]
+            } else {
+                vec!["A", " B"]
+            }
+        );
+        assert!(child(&cst, chain, CstKind::CallSuffix).is_some());
+    }
+    let cst = checked("(f[A).tail");
+    assert!(grammar_errors(&cst).is_empty());
+    assert!(matches!(cst.diagnostics(), [error] if matches!(error.kind,
+        DiagnosticKind::MissingClosingDelimiter { delimiter: Delimiter::Bracket, .. })));
+    let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+    let chain = child(&cst, expression, CstKind::PostfixExpression).unwrap();
+    assert!(child(&cst, chain, CstKind::ProjectionSuffix).is_some());
+}
+
+#[test]
+fn value_paths_are_flat_and_type_arguments_have_a_separate_restored_budget() {
+    let width = 4096;
+    let cst = checked(&format!("{}x", "x[T]::".repeat(width - 1)));
+    assert!(cst.diagnostics().is_empty());
+    let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+    let path = child(&cst, expression, CstKind::NamePathExpression).unwrap();
+    assert_eq!(node_children(&cst, path).len(), width);
+
+    let limit = crate::MAX_TYPE_NESTING;
+    let expression_depth = crate::MAX_EXPRESSION_NESTING;
+    let source = format!(
+        "{}f[{}T{}]::next[U]{}",
+        "(".repeat(expression_depth),
+        "A[".repeat(limit),
+        "]".repeat(limit),
+        ")".repeat(expression_depth)
+    );
+    let cst = checked(&source);
+    assert_eq!(cst.diagnostics().len(), 1);
+    assert_eq!(
+        cst.diagnostics()[0].kind,
+        DiagnosticKind::TypeNestingLimitExceeded { limit }
+    );
+    let path = crate::parser::tests::grammar_nodes(&cst)
+        .into_iter()
+        .find(|id| cst.node(*id).unwrap().kind() == CstKind::NamePathExpression)
+        .unwrap();
+    let next = node_children(&cst, path)[1];
+    assert!(child(&cst, next, CstKind::GenericArguments).is_some());
 }
 
 #[test]
@@ -2447,6 +2787,7 @@ fn all_utf8_truncations_preserve_expression_input() {
         " /*é*/ -000123/000 //tail\n",
         "\"é\\🦀\\q\"\r\n42",
         " /*é🦀*/ f([x], {value: \"é\\q\"}) //tail\n",
+        " /*é🦀*/ f[A | B, Map[K, V]]::g[T].field(x) //tail",
         "x /*outer /*inner*/ tail*/\nlet next = -1/0",
         " /*é🦀*/ (foo([\"é\",], (a,b,)).field)[x.y(),].next()[] //tail\r\n",
         "foo /*é*/ . /*🦀*/ 0 recovered([x,],).next[, y]",

@@ -278,9 +278,10 @@ fn parse_type_ref(
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
     parse_node(GrammarKind::TypeRef, cursor, events, |cursor, events| {
-        parse_type_segment(cursor, events, recovery)?;
+        let segment = GrammarKind::TypeSegment;
+        parse_name_segment(segment, cursor, events, recovery)?;
         while cursor.eat(&Token::ColonColon).is_some() {
-            if let Err(error) = parse_type_segment(cursor, events, recovery) {
+            if let Err(error) = parse_name_segment(segment, cursor, events, recovery) {
                 recovery.report(error);
                 skip_to(
                     cursor,
@@ -302,7 +303,7 @@ fn parse_type_ref(
                     |_| false,
                 );
                 if matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
-                    parse_type_segment(cursor, events, recovery)?;
+                    parse_name_segment(segment, cursor, events, recovery)?;
                 }
             }
         }
@@ -313,9 +314,11 @@ fn parse_type_ref(
     })
 }
 
-/// Parses an identifier and optional generic arguments. Once `[` is seen, a
-/// malformed argument list is recovered rather than falling back to the identifier.
-fn parse_type_segment(
+/// Parses an identifier and optional type arguments in a type or value path.
+/// The caller supplies the segment node kind and handles missing identifiers.
+/// Once `[` is seen, recovery stays inside its argument group.
+pub(super) fn parse_name_segment(
+    kind: GrammarKind,
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
@@ -323,18 +326,13 @@ fn parse_type_segment(
     if !matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
         return Err(cursor.error(Expected::Item("identifier")));
     }
-    parse_node(
-        GrammarKind::TypeSegment,
-        cursor,
-        events,
-        |cursor, events| {
-            cursor.bump();
-            if at_group(cursor, Delimiter::Bracket) {
-                parse_generic_arguments(cursor, events, recovery)?;
-            }
-            Ok(())
-        },
-    )
+    parse_node(kind, cursor, events, |cursor, events| {
+        cursor.bump();
+        if at_group(cursor, Delimiter::Bracket) {
+            parse_generic_arguments(cursor, events, recovery)?;
+        }
+        Ok(())
+    })
 }
 
 /// Parses a nonempty list of full types inside its original bracket group.

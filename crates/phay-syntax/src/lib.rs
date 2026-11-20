@@ -16,8 +16,8 @@
 //!   and type annotations. Supported forms include type references, unions,
 //!   intersections, tuple types, record types, function types,
 //!   and string and numeric singleton types.
-//! - **Parse values:** [`parse_expression`] recognizes literals, identifiers,
-//!   grouping, tuples, records, blocks, projection/call chains,
+//! - **Parse values:** [`parse_expression`] recognizes literals, names such
+//!   as `pkg::make[T]`, grouping, tuples, records, blocks, projection/call chains,
 //!   unary negation, and binary operators.
 //!   [`parse_definition`] and [`parse_let_binding`] recognize `def` and `let`
 //!   declarations with optional type annotations and expression initializers.

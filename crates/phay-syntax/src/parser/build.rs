@@ -82,6 +82,8 @@ pub(super) fn apply(cst: &mut Cst, events: &[Event], diagnostics: Vec<Diagnostic
                     GrammarKind::StringLiteralExpression => CstKind::StringLiteralExpression,
                     GrammarKind::NumericLiteralExpression => CstKind::NumericLiteralExpression,
                     GrammarKind::IdentifierExpression => CstKind::IdentifierExpression,
+                    GrammarKind::NamePathExpression => CstKind::NamePathExpression,
+                    GrammarKind::NameSegment => CstKind::NameSegment,
                     GrammarKind::ParenthesizedExpression => CstKind::ParenthesizedExpression,
                     GrammarKind::TupleExpression => CstKind::TupleExpression,
                     GrammarKind::RecordExpression => CstKind::RecordExpression,

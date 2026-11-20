@@ -28,6 +28,10 @@ pub(super) enum GrammarKind {
     NumericLiteralExpression,
     /// One identifier token used as a value, without resolving its name.
     IdentifierExpression,
+    /// A value name with a `::` separator or explicit type arguments.
+    NamePathExpression,
+    /// An identifier in a value name path, with optional type arguments.
+    NameSegment,
     /// Grouping around one expression, retaining its original parenthesis group.
     ParenthesizedExpression,
     /// A tuple value around its original parenthesis group, including empty tuples.
