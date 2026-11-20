@@ -49,7 +49,7 @@ pub(super) enum GrammarKind {
     RecordField,
     /// A flat primary followed by source-ordered postfix operations.
     PostfixExpression,
-    /// A real dot and identifier field name, possibly incomplete after recovery.
+    /// A real dot, identifier field name, and optional type arguments.
     ProjectionSuffix,
     /// Call arguments inside one original parenthesis group, possibly empty.
     CallSuffix,

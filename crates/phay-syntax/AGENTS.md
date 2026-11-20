@@ -172,8 +172,10 @@ Do not expose implementation modules to create documentation namespaces.
   Recover after a committed operator at the next operand start, treating angle
   tokens as comparison punctuation. Leave commas, closers, and later fields
   to their enclosing rules; retain skipped source under `Error`.
-- Projection names are identifier tokens after a real dot. Missing names retain
-  an incomplete suffix and recover locally, preserving binary operators, later
+- Projection names are identifier tokens after a real dot. Optional type
+  arguments belong directly to the projection suffix even without a call,
+  and reuse the type argument rule and budget. Missing names retain an
+  incomplete suffix and recover locally, preserving binary operators, later
   suffixes, and commas.
   Call suffixes retain their original group and full expression arguments,
   including empty lists and one trailing comma. Do not validate receiver

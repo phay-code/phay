@@ -16,7 +16,7 @@ use crate::parser::grammar::{
     parse_group_items, parse_node, record_error, skip_to,
 };
 use crate::parser::statements::at_statement_marker;
-use crate::parser::types::parse_name_segment;
+use crate::parser::types::{parse_name_segment, parse_optional_generic_arguments};
 use crate::parser::{Cursor, Expected, MAX_EXPRESSION_NESTING, ParseError};
 use crate::token::{Delimiter, Token};
 
@@ -326,7 +326,7 @@ fn starts_suffix(cursor: &Cursor<'_>) -> bool {
 
 /// A dot commits to projection. Missing names recover at identifiers or later
 /// suffixes, leaving binary operators and scope boundaries for their owners.
-/// Names remain plain tokens rather than independently evaluated expressions.
+/// A real name token may carry type arguments, independent of any later call.
 fn parse_projection(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
@@ -357,6 +357,9 @@ fn parse_projection(
             }
             if !boundary(cursor) && matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
                 cursor.bump();
+                if !boundary(cursor) {
+                    parse_optional_generic_arguments(cursor, events, recovery)?;
+                }
             }
             Ok(())
         },

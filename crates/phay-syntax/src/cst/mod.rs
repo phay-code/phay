@@ -150,9 +150,10 @@ pub enum CstKind {
     /// depth-rejected primaries or suffix groups under `Error` instead.
     /// See [`crate::parse_expression`] for syntax and an inspection example.
     PostfixExpression,
-    /// A real `.` token followed by an identifier field name, with consumed
-    /// leading/intervening trivia. Recovery may omit the name or retain skipped
-    /// source under `Error`. The field token is not an `IdentifierExpression`.
+    /// A real `.` token, an identifier field name, and an optional direct
+    /// [`Self::GenericArguments`] child, with consumed trivia. The arguments
+    /// belong to the projection even when there is no subsequent call.
+    /// Recovery may omit the name or retain skipped source under `Error`.
     ProjectionSuffix,
     /// A call suffix whose sole child is its original parenthesis group.
     /// Full `Expression` arguments, real commas, trivia, and recovery errors

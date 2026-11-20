@@ -38,9 +38,9 @@ value declarations with optional type annotations and expression initializers.
 in-source modules, and expressions. These parsers add grammar nodes and recover
 locally. Function expressions are not supported.
 
-Square bracket groups enclose type arguments in type and value names, or type
-parameter declarations in definitions and annotations. Brackets do not form
-standalone types or values, or index into values.
+Square bracket groups enclose type arguments in type names, value names, and
+projections, or type parameter declarations in definitions and annotations.
+Brackets do not form standalone types or values, or index into values.
 
 Tokenization, grouping, and grammar parsing are hand-written and specific to
 phay, rather than provided by a configurable parsing library.
@@ -405,8 +405,10 @@ descent and CST depth per successive operation.
 Call arguments recurse into the full expression rule, but the
 operation's receiver is already represented by the accumulated prefix.
 
-Projection suffixes retain a real dot and an identifier name token, not an
-independently evaluated identifier expression. Missing names recover at another
+Projection suffixes retain a real dot, an identifier token, and optional type
+arguments. `.field[T]` owns its `GenericArguments` child regardless of
+whether a call follows. Projection arguments use the same bracket-group
+rule and type budget as path arguments. Missing names recover at another
 identifier, a later suffix, a binary operator, or list punctuation; the dot still
 commits an incomplete suffix. Calls retain their original parenthesis group,
 containing full expressions and local list recovery. A call may have no

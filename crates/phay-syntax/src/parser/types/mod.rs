@@ -328,20 +328,20 @@ pub(super) fn parse_name_segment(
     }
     parse_node(kind, cursor, events, |cursor, events| {
         cursor.bump();
-        if at_group(cursor, Delimiter::Bracket) {
-            parse_generic_arguments(cursor, events, recovery)?;
-        }
-        Ok(())
+        parse_optional_generic_arguments(cursor, events, recovery)
     })
 }
 
-/// Parses a nonempty list of full types inside its original bracket group.
-/// Grouping owns the closer; grammar recovery stays inside the group.
-fn parse_generic_arguments(
+/// After a recognized name, parses an optional nonempty list of full types
+/// in its original bracket group. Recovery stays inside the group.
+pub(super) fn parse_optional_generic_arguments(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
+    if !at_group(cursor, Delimiter::Bracket) {
+        return Ok(());
+    }
     parse_group(
         GrammarKind::GenericArguments,
         GroupBudget::Type,

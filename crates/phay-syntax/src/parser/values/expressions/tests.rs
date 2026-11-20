@@ -1081,6 +1081,7 @@ fn every_primary_can_receive_calls_and_identifier_projections() {
     ] {
         for suffix in [
             ".field",
+            ".field[T]",
             "(x, y,)",
             "(x, (y,z), (a,b),)",
             "().next()(i)(a)((b,c))",
@@ -1780,7 +1781,14 @@ fn primary_group_recovery_keeps_local_commas_closers_and_later_elements() {
 
 #[test]
 fn brackets_are_neither_primaries_nor_postfix_operations() {
-    for source in ["[]", "[x]", "[x, y]", "f()[0]", "obj.field[T]"] {
+    for source in [
+        "[]",
+        "[x]",
+        "[x, y]",
+        "f()[0]",
+        "(obj.field)[T]",
+        "obj.field[T][U]",
+    ] {
         let cst = checked(source);
         let errors = grammar_errors(&cst);
         assert_eq!(errors.len(), 1, "{source:?}");
@@ -1794,6 +1802,138 @@ fn brackets_are_neither_primaries_nor_postfix_operations() {
         let error = child(&cst, cst.root(), CstKind::Error).unwrap();
         assert!(child(&cst, error, CstKind::Group(Delimiter::Bracket)).is_some());
     }
+}
+
+#[test]
+fn typed_projections_own_their_arguments_and_compose_with_calls() {
+    let source = "pkg[A]::make[B](x).get /*gap*/ [A | B, Map[K, V],](y, z).next[(C) -> D]";
+    let cst = checked(source);
+    assert!(cst.diagnostics().is_empty());
+    let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+    let chain = child(&cst, expression, CstKind::PostfixExpression).unwrap();
+    let forms = node_children(&cst, chain);
+    assert_eq!(
+        forms
+            .iter()
+            .map(|id| cst.node(*id).unwrap().kind())
+            .collect::<Vec<_>>(),
+        [
+            CstKind::NamePathExpression,
+            CstKind::CallSuffix,
+            CstKind::ProjectionSuffix,
+            CstKind::CallSuffix,
+            CstKind::ProjectionSuffix,
+        ],
+    );
+    let grouped = group(lex(source));
+    for (projection, name, text, types) in [
+        (
+            forms[2],
+            "get",
+            "[A | B, Map[K, V],]",
+            &["A | B", " Map[K, V]"][..],
+        ),
+        (forms[4], "next", "[(C) -> D]", &["(C) -> D"][..]),
+    ] {
+        let children = cst.node(projection).unwrap().children();
+        let significant: Vec<_> = children
+            .iter()
+            .copied()
+            .filter(|id| !matches!(cst.token(*id), Some(Token::Trivia(_))))
+            .collect();
+        let [dot, field, list] = significant.as_slice() else {
+            panic!("expected dot, field name, and type arguments");
+        };
+        assert_eq!(cst.token(*dot), Some(&Token::Dot));
+        assert_eq!(cst.token(*field), Some(&Token::Identifier(name.into())));
+        let bracket = bracket_group(&cst, *list);
+        assert_eq!(cst.source().slice(*list), Some(text));
+        assert_eq!(
+            grouped.node(bracket).unwrap().kind(),
+            CstKind::Group(Delimiter::Bracket)
+        );
+        let items = node_children(&cst, bracket);
+        assert!(
+            items
+                .iter()
+                .all(|id| cst.node(*id).unwrap().kind() == CstKind::Type)
+        );
+        assert_eq!(
+            items
+                .iter()
+                .map(|id| cst.source().slice(*id).unwrap())
+                .collect::<Vec<_>>(),
+            types
+        );
+    }
+    assert_eq!(
+        group_shapes(&cst, forms[3]),
+        [ExpressionRecipe::name("y"), ExpressionRecipe::name("z")]
+    );
+}
+
+#[test]
+fn malformed_projection_arguments_leave_later_suffixes_and_call_arguments() {
+    for (projection, expected, types) in [
+        (".field[]", Expected::Item("type"), &[][..]),
+        (".field[A,, B]", Expected::Item("type"), &["A", " B"][..]),
+        (
+            ".field[A B]",
+            Expected::Token(&Token::Comma),
+            &["A", " B"][..],
+        ),
+    ] {
+        let source = format!("f(obj{projection}(x).tail[T], next)");
+        let cst = checked(&source);
+        assert_eq!(cst.diagnostics().len(), 1, "{source}");
+        assert_eq!(grammar_errors(&cst)[0].0, expected);
+        let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+        let outer = child(&cst, expression, CstKind::PostfixExpression).unwrap();
+        let call = child(&cst, outer, CstKind::CallSuffix).unwrap();
+        let args = node_children(&cst, cst.node(call).unwrap().children()[0]);
+        assert_eq!(args.len(), 2);
+        assert_eq!(cst.source().slice(args[1]), Some(" next"));
+        let chain = child(&cst, args[0], CstKind::PostfixExpression).unwrap();
+        let suffixes = node_children(&cst, chain);
+        let list = child(&cst, suffixes[1], CstKind::GenericArguments).unwrap();
+        let items = node_children(&cst, bracket_group(&cst, list));
+        assert_eq!(
+            items
+                .iter()
+                .filter(|id| cst.node(**id).unwrap().kind() == CstKind::Type)
+                .map(|id| cst.source().slice(*id).unwrap())
+                .collect::<Vec<_>>(),
+            types
+        );
+        assert_eq!(cst.node(suffixes[2]).unwrap().kind(), CstKind::CallSuffix);
+        assert_eq!(cst.source().slice(suffixes[3]), Some(".tail[T]"));
+    }
+
+    let cst = checked("(obj.field[A).tail[T]");
+    assert!(matches!(
+        cst.diagnostics(),
+        [error] if matches!(error.kind,
+            DiagnosticKind::MissingClosingDelimiter { delimiter: Delimiter::Bracket, .. })
+    ));
+    let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+    let chain = child(&cst, expression, CstKind::PostfixExpression).unwrap();
+    let tail = child(&cst, chain, CstKind::ProjectionSuffix).unwrap();
+    assert_eq!(cst.source().slice(tail), Some(".tail[T]"));
+}
+
+#[test]
+fn type_arguments_require_a_real_projection_name() {
+    let cst = checked("obj.[A, B].next[T]");
+    assert_eq!(cst.diagnostics().len(), 1);
+    assert_eq!(grammar_errors(&cst)[0].0, Expected::Item("identifier"));
+    let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
+    let chain = child(&cst, expression, CstKind::PostfixExpression).unwrap();
+    let forms = node_children(&cst, chain);
+    assert_eq!(forms.len(), 3);
+    let error = child(&cst, forms[1], CstKind::Error).unwrap();
+    assert!(child(&cst, error, CstKind::Group(Delimiter::Bracket)).is_some());
+    assert!(child(&cst, forms[1], CstKind::GenericArguments).is_none());
+    assert!(child(&cst, forms[2], CstKind::GenericArguments).is_some());
 }
 
 #[test]
@@ -1889,7 +2029,7 @@ fn names_accept_arguments_on_every_segment_and_keep_comparison_syntax() {
     let less = child(&cst, greater, CstKind::BinaryExpression).unwrap();
     assert_eq!(cst.source().slice(less), Some("f[A] < a::b"));
 
-    for source in ["f()::x", "obj.field::x", "(obj)::x", "obj.field[T]"] {
+    for source in ["f()::x", "obj.field::x", "obj.field[T]::x", "(obj)::x"] {
         let cst = checked(source);
         assert_eq!(
             grammar_errors(&cst)
@@ -1901,12 +2041,7 @@ fn names_accept_arguments_on_every_segment_and_keep_comparison_syntax() {
         );
         let expression = child(&cst, cst.root(), CstKind::Expression).unwrap();
         let error = child(&cst, cst.root(), CstKind::Error).unwrap();
-        assert!(
-            cst.source()
-                .slice(error)
-                .unwrap()
-                .starts_with(if source.ends_with(']') { '[' } else { ':' })
-        );
+        assert!(cst.source().slice(error).unwrap().starts_with("::"));
         assert!(
             child(&cst, expression, CstKind::NamePathExpression).is_none(),
             "{source}"
@@ -1918,6 +2053,7 @@ fn names_accept_arguments_on_every_segment_and_keep_comparison_syntax() {
 fn type_argument_commas_do_not_classify_value_parentheses_or_split_call_arguments() {
     for (source, kind, count) in [
         ("(f[A, B](x))", CstKind::ParenthesizedExpression, 1),
+        ("(obj.field[A, B])", CstKind::ParenthesizedExpression, 1),
         ("(f[A, B](x), y[C, D])", CstKind::TupleExpression, 2),
         ("f(g[A, B], h[C, D])", CstKind::CallSuffix, 2),
     ] {
@@ -2121,6 +2257,31 @@ fn value_paths_are_flat_and_type_arguments_have_a_separate_restored_budget() {
         .unwrap();
     let next = node_children(&cst, path)[1];
     assert!(child(&cst, next, CstKind::GenericArguments).is_some());
+}
+
+#[test]
+fn projection_arguments_use_the_type_budget_even_at_max_expression_depth() {
+    let limit = crate::MAX_TYPE_NESTING;
+    let expression_depth = crate::MAX_EXPRESSION_NESTING;
+    let source = format!(
+        "{}obj.field[{}T{}].next[U]{}",
+        "(".repeat(expression_depth),
+        "A[".repeat(limit),
+        "]".repeat(limit),
+        ")".repeat(expression_depth)
+    );
+    let cst = checked(&source);
+    assert_eq!(cst.diagnostics().len(), 1);
+    assert_eq!(
+        cst.diagnostics()[0].kind,
+        DiagnosticKind::TypeNestingLimitExceeded { limit }
+    );
+    let projections: Vec<_> = crate::parser::tests::grammar_nodes(&cst)
+        .into_iter()
+        .filter(|id| cst.node(*id).unwrap().kind() == CstKind::ProjectionSuffix)
+        .collect();
+    assert_eq!(projections.len(), 2);
+    assert!(child(&cst, projections[1], CstKind::GenericArguments).is_some());
 }
 
 #[test]

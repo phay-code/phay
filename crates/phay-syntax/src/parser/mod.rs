@@ -32,10 +32,11 @@ mod values;
 /// Maximum simultaneously active recursive type constructs accepted by the parsers.
 ///
 /// Deeper input is preserved in an error node and skipped iteratively, rather
-/// than descending further on the call stack. Type argument lists in both type
-/// and value paths, type tuple and record interiors, definition bodies, and
-/// function return types share this budget. Flat unions, intersections, paths,
-/// and parameter declarations do not themselves consume it.
+/// than descending further on the call stack. Type argument lists, type tuple
+/// and record interiors, definition bodies, and function return types share
+/// this budget. It also applies to type arguments in value paths and projections.
+/// Flat unions, intersections, paths, and parameter declarations do not themselves
+/// consume it.
 pub const MAX_TYPE_NESTING: usize = 64;
 
 /// Maximum simultaneously active expression groups and module bodies.
@@ -467,7 +468,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// NamePath       = NameSegment { "::" NameSegment }
 /// NameSegment    = Identifier [ TypeArguments ]
 /// TypeArguments  = "[" Type { "," Type } [ "," ] "]"
-/// Projection     = "." Identifier
+/// Projection     = "." Identifier [ TypeArguments ]
 /// Call           = "(" [ ExpressionList ] ")"
 /// Grouping       = "(" Expression ")"
 /// Tuple          = "(" ")" | "(" Expression "," [ ExpressionList ] ")"
@@ -555,10 +556,11 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///
 /// Projections and calls apply left to right to any primary or previous
 /// operation's result: `foo.bar(x)(i).next`. Spaces, comments, and newlines do not
-/// prevent suffix attachment. Projection names must be identifiers, not numbers
-/// or keywords, and cannot have type arguments. `::` qualifies a name before
-/// any projection or call: `foo[A]::bar[B].corge(x)` is valid, but `foo()::bar`
-/// and `foo.bar::baz` are not.
+/// prevent suffix attachment. A projection takes an identifier and may supply
+/// type arguments using the same rules as a path segment. Both `obj.field[T]`
+/// and `obj.field[T](x)` are valid; the brackets belong to `.field`, not the
+/// call. `::` qualifies a name before any projection or call: `foo()::bar`
+/// and `foo.bar::baz` are not valid.
 ///
 /// Calls accept zero or more full expressions, including one trailing comma
 /// after an argument. `foo(a, b)` has two arguments, while
@@ -566,7 +568,8 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// has one empty-tuple argument.
 ///
 /// The parser does not check whether a value supports projection or calling,
-/// or whether argument counts are valid. Even `42()` is valid syntax.
+/// whether a field accepts type arguments, or whether argument counts are valid.
+/// Even `42()` is valid syntax.
 ///
 /// # Tree structure and source preservation
 ///
@@ -589,6 +592,8 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// nodes in source order, with trivia. Each suffix operates on the accumulated
 /// value to its left, rather than containing a receiver child. With no suffix,
 /// the primary appears without a chain node, possibly as an operator operand.
+/// A projection's explicit type arguments are a direct
+/// [`CstKind::GenericArguments`] child of its `ProjectionSuffix`.
 ///
 /// [`CstKind::Expression`] wraps one recognized form and consumed leading trivia.
 /// Group-based forms retain their original delimiter group. Trivia preceding
@@ -760,7 +765,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_expression};
 ///
-/// let cst = parse_expression(lex("pkg[A]::foo[B].bar(i, j)()"));
+/// let cst = parse_expression(lex("pkg[A]::foo[B].bar[C](i, j)()"));
 /// assert!(cst.diagnostics().is_empty());
 /// let expression = cst.node(cst.root()).unwrap().children()[0];
 /// let chain = cst.node(cst.node(expression).unwrap().children()[0]).unwrap();
@@ -771,6 +776,11 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///     CstKind::NamePathExpression, CstKind::ProjectionSuffix,
 ///     CstKind::CallSuffix, CstKind::CallSuffix,
 /// ]);
+///
+/// let projection = cst.node(chain.children()[1]).unwrap();
+/// let type_args = *projection.children().last().unwrap();
+/// assert_eq!(cst.node(type_args).unwrap().kind(), CstKind::GenericArguments);
+/// assert_eq!(cst.source().slice(type_args), Some("[C]"));
 ///
 /// // Arguments live inside each suffix's original parenthesis group.
 /// let argument_counts: Vec<_> = chain.children().iter()
