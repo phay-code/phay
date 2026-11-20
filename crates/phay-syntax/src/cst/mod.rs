@@ -161,8 +161,8 @@ pub enum CstKind {
     /// retained between them. No leading declaration colon is included. Recovery
     /// can omit the type; parameters are not bound or semantically checked here.
     TypeAnnotation,
-    /// Identifier-only parameter declarations, with real angle delimiters, commas,
-    /// and trivia. Empty lists and trailing commas after a name are valid.
+    /// Identifier-only parameter declarations in one original bracket group.
+    /// Empty lists and trailing commas after a name are valid.
     TypeParameters,
     /// A type expression wrapping one reference, union, intersection, definition,
     /// tuple, record, function, or literal-type node, with any attached
@@ -212,8 +212,8 @@ pub enum CstKind {
     TypeRef,
     /// An identifier token with an optional `GenericArguments` child and trivia.
     TypeSegment,
-    /// A nonempty angle-bracketed argument list with an optional trailing comma;
-    /// recovery can leave items or a closer missing.
+    /// A nonempty type argument list with an optional trailing comma in one
+    /// original bracket group. Recovery can leave items or a closer missing.
     GenericArguments,
     /// Source retained while skipping malformed or extra input during recovery.
     Error,
@@ -233,22 +233,21 @@ pub enum CstKind {
 ///
 /// Grammar node spans cover their consumed children, including attached trivia;
 /// child spans cover the node contiguously. Missing syntax contributes no empty
-/// placeholder nodes. Generic argument and type parameter lists start at their
-/// real `<` and expose any real `>` through the delimiter accessors, even when
-/// their contents required recovery.
+/// placeholder nodes. Generic argument and type parameter list wrappers retain
+/// their original bracket group, which exposes the real delimiters.
 ///
 /// Node data is read-only. Its debug output contains child IDs rather than
 /// recursively expanded descendants or source spans.
 #[derive(Debug)]
 pub struct CstNode {
-    /// Structural or grammar kind. A fixed group or angle-bracketed list always
+    /// Structural or grammar kind. A fixed group always
     /// starts with its real opening token, with preceding trivia outside it.
     kind: CstKind,
     /// Valid token/node IDs, in source order. Each child belongs to one parent;
     /// the root reaches every node and every source token exactly once. Child
     /// spans cover the node contiguously; only an empty root has no children.
     children: Vec<CstId>,
-    /// `None` except for a group or angle-bracketed list with a real closer. If
+    /// `None` except for a group with a real closer. If
     /// present, this is also the last child and identifies the matching closing
     /// token, not another leaf.
     closing: Option<CstId>,
@@ -266,22 +265,17 @@ impl CstNode {
         &self.children
     }
 
-    /// Returns the real opener for a fixed group, generic argument list, or type
-    /// parameter list. Other node kinds return `None`; for record values, blocks, and
-    /// call suffixes, inspect their child group instead.
+    /// Returns the real opener for a fixed group. Other node kinds return `None`.
+    /// For wrappers such as generic argument lists, inspect their child group.
     pub fn opening_delimiter(&self) -> Option<CstId> {
         match self.kind {
-            CstKind::Group(_) | CstKind::GenericArguments | CstKind::TypeParameters => {
-                self.children.first().copied()
-            }
+            CstKind::Group(_) => self.children.first().copied(),
             _ => None,
         }
     }
 
-    /// Returns a fixed group's, generic argument list's, or type parameter list's
-    /// real closer. Record values, blocks, and call suffixes expose their delimiters
-    /// on the child group.
-    /// Incomplete groups/lists and other node kinds return `None`.
+    /// Returns a fixed group's real closer. Incomplete groups and other node
+    /// kinds return `None`; wrappers expose delimiters on their child group.
     /// Inspect [`Self::kind`] to distinguish those cases.
     ///
     /// Missing closers contribute no token or source text. A present closer's
@@ -422,7 +416,7 @@ impl Cst {
     /// Tokens show their variant name and quoted original spelling, escaping
     /// quotes, backslashes, and control characters. Numeric labels use the inner
     /// [`crate::token::NumericLiteral`] variant name. Trivia and invalid input
-    /// are included. Incomplete groups and angle-bracketed lists are marked
+    /// are included. Incomplete groups are marked
     /// `(missing closer)` without adding synthetic tokens. Stray closing tokens
     /// remain visible as ordinary leaves.
     /// There is no trailing newline. IDs, spans, and diagnostics are not printed.
@@ -487,11 +481,7 @@ impl Cst {
     pub(crate) fn append_grammar_node(&mut self, kind: CstKind, children: Vec<CstId>) -> CstId {
         debug_assert!(!matches!(kind, CstKind::Root | CstKind::Group(_)));
         let first = self.source.span(children[0]).unwrap();
-        let last_id = *children.last().unwrap();
-        let last = self.source.span(last_id).unwrap();
-        let closing = (matches!(kind, CstKind::GenericArguments | CstKind::TypeParameters)
-            && self.token(last_id) == Some(&Token::GreaterThan))
-        .then_some(last_id);
+        let last = self.source.span(*children.last().unwrap()).unwrap();
         debug_assert_eq!(
             self.source.span_count(),
             self.tokens.len() + self.nodes.len()
@@ -506,7 +496,7 @@ impl Cst {
         self.nodes.push(CstNode {
             kind,
             children,
-            closing,
+            closing: None,
         });
         id
     }

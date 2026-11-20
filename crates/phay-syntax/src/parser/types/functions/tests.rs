@@ -40,11 +40,11 @@ fn parenthesized_function_parameters_and_full_returns_work_in_every_type_positio
         "(A) -> (B) -> C",
         "((A) -> B) -> C",
         "(A) -> B | C & D",
-        "Box<(A) -> B, () -> C>",
+        "Box[(A) -> B, () -> C]",
         "{ f: (A) -> B, .. }",
         "((A) -> B, () -> C)",
-        "Foo<() -> A>((B) -> C,)",
-        "type F<T>(() -> T) = (T) -> { value: T }",
+        "Foo[() -> A]((B) -> C,)",
+        "type F[T](() -> T) = (T) -> { value: T }",
         "() -> type Result = A | B",
         "(type Local = A | B) -> C",
         r#"() -> "ok" | -1/2"#,
@@ -52,7 +52,7 @@ fn parenthesized_function_parameters_and_full_returns_work_in_every_type_positio
         assert!(checked(source).diagnostics().is_empty(), "{source:?}");
     }
     assert!(
-        assert_parse_with("type F<T> = (T) -> T", parse_type_definition)
+        assert_parse_with("type F[T] = (T) -> T", parse_type_definition)
             .diagnostics()
             .is_empty()
     );
@@ -64,7 +64,7 @@ fn parenthesized_function_parameters_and_full_returns_work_in_every_type_positio
         "-1 -> B",
         r#""s" -> B"#,
         "(name: A) -> B",
-        "<T>(T) -> T",
+        "[T](T) -> T",
     ] {
         assert!(!checked(source).diagnostics().is_empty(), "{source:?}");
     }
@@ -177,14 +177,14 @@ fn functions_keep_the_parameter_tuple_group_identity_delimiters_and_trivia() {
 fn incomplete_functions_recover_locally_without_losing_later_items() {
     for (source, expected) in [
         ("() ->", Expected::Item("type")),
-        ("Box<() ->, Next>", Expected::Item("type")),
+        ("Box[() ->, Next]", Expected::Item("type")),
         ("(() ->, Next)", Expected::Item("type")),
         ("{ f: () ->, next: B }", Expected::Item("type")),
         ("() -> -> B", Expected::Item("type")),
         ("(A,,B) -> C", Expected::Item("type")),
         ("(A B) -> C", Expected::Token(&Token::Comma)),
-        ("Box<(A) -> [X,,Y], Next>", Expected::Item("type")),
-        ("Box<(A) -> =<X,Y>, Next>", Expected::Item("type")),
+        ("Box[(A) -> [X,,Y], Next]", Expected::Item("type")),
+        ("Box[(A) -> =<X,Y>, Next]", Expected::Item("type")),
         ("(A) -> A |", Expected::Item("type")),
     ] {
         let cst = checked(source);
@@ -209,12 +209,12 @@ fn incomplete_functions_recover_locally_without_losing_later_items() {
             );
         }
     }
-    let cst = checked("Box<() ->, Next>");
+    let cst = checked("Box[() ->, Next]");
     let reference = child(&cst, root_type(&cst), CstKind::TypeRef);
     let segment = child(&cst, reference, CstKind::TypeSegment);
     let arguments = child(&cst, segment, CstKind::GenericArguments);
     let values: Vec<_> = cst
-        .node(arguments)
+        .node(crate::parser::tests::bracket_group(&cst, arguments))
         .unwrap()
         .children()
         .iter()
@@ -226,7 +226,7 @@ fn incomplete_functions_recover_locally_without_losing_later_items() {
         .collect();
     assert_eq!(values.len(), 2);
     assert_eq!(cst.source().slice(values[1]).unwrap().trim(), "Next");
-    for source in ["(", "(A -> B", "((A) ->", "Box<(A) -> (B)>"] {
+    for source in ["(", "(A -> B", "((A) ->", "Box[(A) -> (B)]"] {
         checked(source);
     }
 }
@@ -287,7 +287,7 @@ fn function_width_is_iterative_and_returns_share_and_restore_the_depth_budget() 
         ));
         assert_eq!(cst.diagnostics().is_empty(), depth == 20);
     }
-    let cst = checked(&format!("{}A{}", "Box<() -> ".repeat(40), ">".repeat(40)));
+    let cst = checked(&format!("{}A{}", "Box[() -> ".repeat(40), "]".repeat(40)));
     assert_eq!(cst.diagnostics().len(), 1);
     assert!(matches!(
         cst.diagnostics()[0].kind,
@@ -298,9 +298,9 @@ fn function_width_is_iterative_and_returns_share_and_restore_the_depth_budget() 
 #[test]
 fn function_truncations_are_lossless_and_recognition_is_immutable() {
     for source in [
-        " /*é🦀*/ ((A) -> B, {f: () -> C},) -> Box<(D) -> E | F> //tail",
-        "type F<T> = (type A, T,) -> (T) -> {result: T}",
-        "Box<(A) -> @ [B,C], () -> -1/0>",
+        " /*é🦀*/ ((A) -> B, {f: () -> C},) -> Box[(D) -> E | F] //tail",
+        "type F[T] = (type A, T,) -> (T) -> {result: T}",
+        "Box[(A) -> @ [B,C], () -> -1/0]",
     ] {
         for end in 0..=source.len() {
             if source.is_char_boundary(end) {
@@ -308,7 +308,7 @@ fn function_truncations_are_lossless_and_recognition_is_immutable() {
             }
         }
     }
-    let cst = group(lex(" /*é*/ (A) -> Box<(B) -> C>, Next"));
+    let cst = group(lex(" /*é*/ (A) -> Box[(B) -> C], Next"));
     let before = cst.tree(cst.root()).unwrap().to_string();
     let spans = cst.source().span_count();
     let mut cursor = Cursor::new(&cst, cst.root()).unwrap();

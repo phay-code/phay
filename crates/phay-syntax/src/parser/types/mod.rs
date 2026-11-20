@@ -15,8 +15,8 @@
 //! skipped ranges as error nodes and leaving enclosing punctuation to its owner.
 
 use super::grammar::{
-    Event, GrammarKind, GroupBudget, Recovery, at_group, at_parentheses, can_descend, parse_group,
-    parse_group_items, parse_node, record_error, skip_to, skip_unexpected,
+    Event, GrammarKind, GroupBudget, Recovery, at_group, at_parentheses, parse_group,
+    parse_group_items, parse_node, skip_to,
 };
 use super::{Cursor, Expected, ParseError};
 use crate::token::{Delimiter, NumericLiteral, Token};
@@ -132,10 +132,7 @@ fn parse_infix_chain(
                 |cursor| {
                     starts_type(cursor)
                         || cursor.at(operator)
-                        || matches!(
-                            cursor.peek_token(),
-                            Some(Token::Pipe | Token::Comma | Token::GreaterThan)
-                        )
+                        || matches!(cursor.peek_token(), Some(Token::Pipe | Token::Comma))
                 },
                 |_| false,
             );
@@ -297,7 +294,6 @@ fn parse_type_ref(
                                         | Token::ColonColon
                                         | Token::Type
                                         | Token::Comma
-                                        | Token::GreaterThan
                                         | Token::Pipe
                                         | Token::Ampersand
                                 )
@@ -317,7 +313,7 @@ fn parse_type_ref(
     })
 }
 
-/// Parses an identifier and optional generic arguments. Once `<` is seen, a
+/// Parses an identifier and optional generic arguments. Once `[` is seen, a
 /// malformed argument list is recovered rather than falling back to the identifier.
 fn parse_type_segment(
     cursor: &mut Cursor<'_>,
@@ -333,7 +329,7 @@ fn parse_type_segment(
         events,
         |cursor, events| {
             cursor.bump();
-            if cursor.at(&Token::LessThan) {
+            if at_group(cursor, Delimiter::Bracket) {
                 parse_generic_arguments(cursor, events, recovery)?;
             }
             Ok(())
@@ -341,121 +337,27 @@ fn parse_type_segment(
     )
 }
 
-/// Parses a nonempty comma-separated list of types in angle brackets. The list
-/// helper owns these delimiters on the valid path; recovery continues from its
-/// first failure. Recursive type parsers leave list punctuation for this rule.
+/// Parses a nonempty list of full types inside its original bracket group.
+/// Grouping owns the closer; grammar recovery stays inside the group.
 fn parse_generic_arguments(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
-    if !can_descend(cursor, recovery) {
-        // Skip exactly this rejected list. The stop predicate is called only at
-        // angle depth zero, before the first opener and after its matching closer.
-        let mut first = true;
-        skip_unexpected(cursor, events, |_| {
-            let stop = !first;
-            first = false;
-            stop
-        });
-        return Ok(());
-    }
-    parse_node(
+    parse_group(
         GrammarKind::GenericArguments,
+        GroupBudget::Type,
         cursor,
         events,
-        |cursor, events| {
-            recovery.depth += 1;
-            let result = cursor.delimited_nonempty(
-                &Token::LessThan,
-                &Token::Comma,
-                &Token::GreaterThan,
-                "type",
-                |cursor| parse_type(cursor, events, recovery),
-            );
-            if let Err(error) = result {
-                recovery.report(error);
-                recover_arguments(cursor, events, recovery, error.expected);
+        recovery,
+        |cursor, events, recovery| {
+            if cursor.peek().is_none() {
+                return Err(cursor.error(Expected::Item("type")));
             }
-            recovery.depth -= 1;
-            Ok(())
+            parse_type_elements(cursor, events, recovery)
         },
+        starts_type,
     )
-}
-
-/// Continues a list after the strict helper's first error. `reported` suppresses
-/// repeats while synchronizing the same failed item/separator; a completed item
-/// resets it. Every iteration consumes input, changes the expected slot, or ends.
-fn recover_arguments(
-    cursor: &mut Cursor<'_>,
-    events: &mut Vec<Event>,
-    recovery: &mut Recovery,
-    expected: Expected,
-) {
-    let mut need_item = matches!(expected, Expected::Item(_));
-    let mut reported = true;
-    loop {
-        if cursor.at(&Token::GreaterThan) {
-            if need_item && !reported {
-                recovery.report(cursor.error(Expected::Item("type")));
-            }
-            cursor.bump();
-            return;
-        }
-        if cursor.peek().is_none() {
-            if !reported {
-                let expected = if need_item {
-                    Expected::Item("type")
-                } else {
-                    Expected::Token(&Token::GreaterThan)
-                };
-                recovery.report(cursor.error(expected));
-            }
-            cursor.position += cursor.remaining().len();
-            return;
-        }
-        if need_item {
-            if cursor.at(&Token::Comma) {
-                if !reported {
-                    recovery.report(cursor.error(Expected::Item("type")));
-                }
-                // A comma in an item slot is malformed source, not a separator
-                // between two items. Consume it under an error node to advance.
-                let start = cursor.position();
-                cursor.bump();
-                record_error(cursor, events, start);
-                reported = true;
-            } else if let Err(error) = parse_type(cursor, events, recovery) {
-                if !reported {
-                    recovery.report(error);
-                }
-                skip_to(cursor, events, argument_boundary, |_| false);
-                reported = true;
-            } else {
-                need_item = false;
-                reported = false;
-            }
-        } else if cursor.eat(&Token::Comma).is_some() {
-            // A real closer may follow one separator after an item. At EOF the
-            // same prefix needs a closer, not another item.
-            need_item = cursor.peek().is_some() && !cursor.at(&Token::GreaterThan);
-            reported = false;
-        } else {
-            if !reported {
-                recovery.report(cursor.error(Expected::Token(&Token::Comma)));
-            }
-            skip_to(cursor, events, argument_boundary, |_| false);
-            // A type can start the next item even when its comma is
-            // missing. Other synchronization points are handled by the loop.
-            need_item = starts_type(cursor);
-            reported = true;
-        }
-    }
-}
-
-/// Local list synchronization points, including tuple and record starts.
-fn argument_boundary(cursor: &Cursor<'_>) -> bool {
-    starts_type(cursor) || matches!(cursor.peek_token(), Some(Token::Comma | Token::GreaterThan))
 }
 
 #[cfg(test)]

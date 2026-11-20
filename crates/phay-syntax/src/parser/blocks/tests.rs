@@ -258,18 +258,14 @@ fn malformed_declarations_leave_terminators_and_later_statements() {
             ExpectedSyntax::Item("identifier"),
         ),
         ("let x = <bad", "; y", ExpectedSyntax::Item("expression")),
+        ("let x: Box[A,,]", "def y = 2", ExpectedSyntax::Item("type")),
         (
-            "let x: Box<A",
-            "def y = 2",
-            ExpectedSyntax::Token(&Token::GreaterThan),
-        ),
-        (
-            "let x: <T",
+            "let x: [T,,] A",
             "let y = 2",
-            ExpectedSyntax::Token(&Token::GreaterThan),
+            ExpectedSyntax::Item("identifier"),
         ),
         ("def x: A | <Bad", "; y", ExpectedSyntax::Item("type")),
-        ("let x: Box<A> |", "; y", ExpectedSyntax::Item("type")),
+        ("let x: Box[A] |", "; y", ExpectedSyntax::Item("type")),
     ] {
         let source = format!("{{ {first} /* gap */ {next} }}");
         let cst = assert_parse_with(&source, parse_expression);
@@ -351,14 +347,14 @@ fn block_recovery_skips_angle_text_but_stops_at_visible_statement_markers() {
 
 #[test]
 fn inner_statement_markers_and_errors_stay_in_their_groups() {
-    let source = "{ let x: Box<A> = f({let y = ; def z = 1; z}) ; def after = 2; x }";
+    let source = "{ let x: Box[A] = f({let y = ; def z = 1; z}) ; def after = 2; x }";
     let cst = assert_parse_with(source, parse_expression);
     assert_eq!(
         statements(&cst),
         [
             (
                 CstKind::LetBinding,
-                "let x: Box<A> = f({let y = ; def z = 1; z})"
+                "let x: Box[A] = f({let y = ; def z = 1; z})"
             ),
             (CstKind::Definition, "def after = 2"),
             (CstKind::Expression, "x"),
@@ -375,7 +371,7 @@ fn standalone_declarations_keep_block_initializers_and_outer_terminators() {
         ("def", parse_definition as fn(crate::Lexed) -> Cst),
         ("let", parse_let_binding),
     ] {
-        let initializer = "{ def f: Box<N> = {x: 1}; let x = f.x; x + 1 }";
+        let initializer = "{ def f: Box[N] = {x: 1}; let x = f.x; x + 1 }";
         let source = format!("{start} answer: N = {initializer};");
         let cst = assert_parse_with(&source, parse);
         assert!(cst.diagnostics().is_empty(), "{source:?}");
@@ -510,8 +506,8 @@ fn very_deep_blocks_are_only_parsed_to_the_expression_limit() {
 #[test]
 fn block_truncations_preserve_utf8_and_group_delimiters() {
     for source in [
-        "{ /*é*/ def f: Box<N> = {value: \"🦀\"}; let x = f; x }",
-        "{ let x: Box<Broken /*é*/; def next = f({;}); next }",
+        "{ /*é*/ def f: Box[N] = {value: \"🦀\"}; let x = f; x }",
+        "{ let x: Box[Broken /*é*/; def next = f({;}); next }",
         "{ broken + /*🦀*/ ; ({_value: { \"é\"; }}).field }",
     ] {
         for (end, _) in source.char_indices().chain([(source.len(), '\0')]) {
@@ -538,8 +534,12 @@ proptest! {
         gap in prop::sample::select(vec![" ", " /*é; let def*/ ", " //🦀;\r\n"]),
         terminated in any::<bool>(),
     ) {
-        let bad = format!("{bad_keyword} bad: {}N", "Box<".repeat(opens));
-        let next = format!("{next_keyword} good: Box<N> = {{item: {{f; (x)}}}}");
+        let bad = format!(
+            "{bad_keyword} bad: {}N, def, let, mod,{} = 0",
+            "Box[".repeat(opens),
+            "]".repeat(opens),
+        );
+        let next = format!("{next_keyword} good: Box[N] = {{item: {{f; (x)}}}}");
         let boundary = if terminated { format!(";{gap}") } else { String::new() };
         let source = format!("{{{bad}{gap}{boundary}{next}; good}}");
         let cst = assert_parse_with(&source, parse_expression);

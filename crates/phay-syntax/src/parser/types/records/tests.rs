@@ -87,7 +87,7 @@ fn empty_closed_and_open_records_and_permissive_markers_match_the_grammar() {
 
 #[test]
 fn record_properties_parse_full_types_and_preserve_definition_body_association() {
-    let source = "{ foo: type Alias<T> = A | B & C, bar: { nested: Box<()>, .. }, }";
+    let source = "{ foo: type Alias[T] = A | B & C, bar: { nested: Box[()], .. }, }";
     let cst = checked(source);
     assert!(cst.diagnostics().is_empty());
     let props = properties(&cst, record_group(&cst));
@@ -100,8 +100,8 @@ fn record_properties_parse_full_types_and_preserve_definition_body_association()
     let value = child(&cst, props[1], CstKind::Type);
     child(&cst, value, CstKind::Record);
     for source in [
-        "Box<{foo: A | B, ..}, {bar: (C, D),}>",
-        "type Foo<T>({ value: T },) = { result: T, .. }",
+        "Box[{foo: A | B, ..}, {bar: (C, D),}]",
+        "type Foo[T]({ value: T },) = { result: T, .. }",
         "({foo: A}, {bar: B})",
         "{foo: A} & B | {bar: C}",
         "Foo({field: type Tag(A)},)",
@@ -209,7 +209,7 @@ fn record_width_is_iterative_and_record_interiors_share_the_depth_budget() {
         );
     }
     for source in [
-        format!("{}A{}", "{x: Box<(".repeat(40), ")>}".repeat(40)),
+        format!("{}A{}", "{x: Box[(".repeat(40), ")]}".repeat(40)),
         format!(
             "({}A{}, {{later: B}})",
             "{x:".repeat(4096),
@@ -228,8 +228,8 @@ fn record_width_is_iterative_and_record_interiors_share_the_depth_budget() {
 #[test]
 fn every_utf8_truncation_and_recognition_preserves_all_record_scopes() {
     for source in [
-        " /*é🦀*/ { foo: type Bar<T>({nested: T},) = A | B, .., baz: Box<{x: C}>, } //tail",
-        "({x: {y: A}, ..},) & Box<{bad: @, good: B}>",
+        " /*é🦀*/ { foo: type Bar[T]({nested: T},) = A | B, .., baz: Box[{x: C}], } //tail",
+        "({x: {y: A}, ..},) & Box[{bad: @, good: B}]",
     ] {
         for end in 0..=source.len() {
             if source.is_char_boundary(end) {
@@ -237,7 +237,7 @@ fn every_utf8_truncation_and_recognition_preserves_all_record_scopes() {
             }
         }
     }
-    let cst = group(lex("{foo: Box<{bar: A}>, ..}, Next"));
+    let cst = group(lex("{foo: Box[{bar: A}], ..}, Next"));
     let before = cst.tree(cst.root()).unwrap().to_string();
     let spans = cst.source().span_count();
     let mut cursor = Cursor::new(&cst, cst.root()).unwrap();

@@ -64,9 +64,8 @@ comparison and equality chains above syntax parsing, using explicit grouping
 to distinguish them from parenthesized expressions. Unary `+`, logical `!`, and
 bitwise operators remain unsupported.
 Receiver support for projection and calls, and call arity checks, belong to
-later stages. Move type argument and parameter lists from angles to square
-brackets, then add static paths and projections with explicit type arguments
-to value expressions.
+later stages. Add static paths and projections with explicit bracketed type
+arguments to value expressions.
 
 Type parsing limits active recursive constructs to 64: argument lists,
 tuple and record interiors, definition bodies, and function return

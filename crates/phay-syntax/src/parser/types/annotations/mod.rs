@@ -1,8 +1,7 @@
 //! Optional type-parameter prefixes followed by a full type.
 //!
 //! Annotations wrap existing type grammar without becoming type atoms themselves.
-//! Parameter lists share identifier-only recognition with type definitions, but
-//! recover at annotation type starts rather than definition header markers.
+//! Parameter lists share identifier-only recognition with type definitions.
 
 use super::{parameters, parse_type, starts_type};
 use crate::parser::grammar::{Event, GrammarKind, Recovery, parse_node, skip_to};
@@ -10,7 +9,7 @@ use crate::parser::{Cursor, Expected, ParseError};
 use crate::token::Token;
 
 /// Parses `[ TypeParameters ] Type`, excluding any preceding declaration colon.
-/// Initial failure consumes nothing and emits no events. A `<` commits to an
+/// Initial failure consumes nothing and emits no events. A bracket group commits to an
 /// annotation even if its list or following type is missing. The prefix adds
 /// no recursive type depth and performs no binding or polymorphism checks.
 pub(in crate::parser) fn parse_annotation(
@@ -26,8 +25,8 @@ pub(in crate::parser) fn parse_annotation(
         cursor,
         events,
         |cursor, events| {
-            if cursor.at(&Token::LessThan) {
-                parameters::parse_parameters(cursor, events, recovery, parameter_boundary)?;
+            if parameters::starts_parameters(cursor) {
+                parameters::parse_parameters(cursor, events, recovery)?;
             }
             if !starts_type(cursor) {
                 recovery.report_once(cursor.error(Expected::Item("type")));
@@ -48,27 +47,13 @@ pub(in crate::parser) fn parse_annotation(
 
 /// A leading parameter list or any ordinary type starts an annotation.
 pub(in crate::parser) fn starts_annotation(cursor: &Cursor<'_>) -> bool {
-    cursor.at(&Token::LessThan) || starts_type(cursor)
-}
-
-/// Non-identifier type starts cannot be parameter names. Keep them for the
-/// annotation type if `>` is missing, including within skipped angle text.
-/// Identifiers remain ambiguous with additional parameters and stay list-local.
-fn parameter_boundary(cursor: &Cursor<'_>) -> bool {
-    (starts_type(cursor) && !matches!(cursor.peek_token(), Some(Token::Identifier(_))))
-        || matches!(
-            cursor.peek_token(),
-            Some(Token::Equals | Token::Pipe | Token::Ampersand)
-        )
+    parameters::starts_parameters(cursor) || starts_type(cursor)
 }
 
 /// Leave list punctuation and any initializer marker for the enclosing rule.
 /// Complete `Type` parsing still gives type-definition bodies their usual greedy `=`.
 fn at_boundary(cursor: &Cursor<'_>) -> bool {
-    matches!(
-        cursor.peek_token(),
-        Some(Token::Comma | Token::GreaterThan | Token::Equals)
-    )
+    matches!(cursor.peek_token(), Some(Token::Comma | Token::Equals))
 }
 
 #[cfg(test)]

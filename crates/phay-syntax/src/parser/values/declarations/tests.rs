@@ -305,18 +305,18 @@ fn both_declarations_accept_unannotated_and_every_supported_annotation_form() {
         for annotation in [
             "",
             ": A",
-            ": module::Box<T>(U)",
+            ": module::Box[T](U)",
             ": A | B & C",
             ": ()",
             ": (A, B,)",
-            ": <T> Box<T>",
+            ": [T] Box[T]",
             ": { value: A, .. }",
             ": \"ok\"",
             ": -1/0",
             ": (A) -> B | C",
-            ": <A, B,> (List<A>, (A) -> B) -> List<B>",
-            ": <> A",
-            ": <T, T> T",
+            ": [A, B,] (List[A], (A) -> B) -> List[B]",
+            ": [] A",
+            ": [T, T] T",
             ": (type Alias)",
             ": (type Alias = A)",
         ] {
@@ -350,7 +350,7 @@ fn both_declarations_accept_primary_initializers_without_semantic_checks() {
             ("make(x).field(i, j)()", CstKind::PostfixExpression),
             ("42()", CstKind::PostfixExpression),
         ] {
-            for annotation in ["", ": <T> Box<T>"] {
+            for annotation in ["", ": [T] Box[T]"] {
                 let source = format!("{keyword} x{annotation} = /*body*/ {text} //tail\n");
                 let cst = checked(&source, keyword);
                 assert!(cst.diagnostics().is_empty(), "{source:?}");
@@ -368,7 +368,7 @@ fn both_declarations_accept_primary_initializers_without_semantic_checks() {
 
 #[test]
 fn operator_initializers_use_expression_rules_after_full_type_annotations() {
-    let annotation = " <T> (Box<- 1 / 2>) -> T | 0";
+    let annotation = " [T] (Box[- 1 / 2]) -> T | 0";
     for keyword in ["def", "let"] {
         for (initializer, diagnostic) in [
             (
@@ -406,7 +406,7 @@ fn operator_initializers_use_expression_rules_after_full_type_annotations() {
 fn declaration_and_child_spans_retain_real_header_punctuation_and_trivia() {
     for keyword in ["def", "let"] {
         let source = format!(
-            " /*lead*/ {keyword} /*name*/ x /*colon*/ : /*type*/ <T,> (T) -> T /*equals*/ = /*body*/ -1/2 //tail\n"
+            " /*lead*/ {keyword} /*name*/ x /*colon*/ : /*type*/ [T,] (T) -> T /*equals*/ = /*body*/ -1/2 //tail\n"
         );
         let cst = checked(&source, keyword);
         assert!(cst.diagnostics().is_empty());
@@ -415,7 +415,7 @@ fn declaration_and_child_spans_retain_real_header_punctuation_and_trivia() {
         let annotation = child(&cst, id, CstKind::TypeAnnotation).unwrap();
         assert_eq!(
             cst.source().slice(annotation),
-            Some(" /*type*/ <T,> (T) -> T")
+            Some(" /*type*/ [T,] (T) -> T")
         );
         let expression = child(&cst, id, CstKind::Expression).unwrap();
         assert_eq!(cst.source().slice(expression), Some(" /*body*/ -1/2"));
@@ -467,11 +467,8 @@ fn missing_header_fields_and_initializers_produce_focused_expectations() {
             (" = 42", Expected::Item("identifier")),
             (" : A = 42", Expected::Item("identifier")),
             (" x : = 42", Expected::Item("type annotation")),
-            (" x : <T> = 42", Expected::Item("type")),
-            (
-                " x : <T (T) -> T = 42",
-                Expected::Token(&Token::GreaterThan),
-            ),
+            (" x : [T] = 42", Expected::Item("type")),
+            (" x : [T, ()] (T) -> T = 42", Expected::Item("identifier")),
             (" x 42", Expected::Token(&Token::Equals)),
             (" x : A 42", Expected::Token(&Token::Equals)),
             (" x : @ = 42", Expected::Item("type annotation")),
@@ -483,7 +480,7 @@ fn missing_header_fields_and_initializers_produce_focused_expectations() {
             assert_eq!(expectations(&cst), [expected], "{source:?}");
             declaration(&cst, keyword);
         }
-        for suffix in ["", " x", " x =", " x : =", " x : <T> ="] {
+        for suffix in ["", " x", " x =", " x : =", " x : [T] ="] {
             let cst = checked(&format!("{keyword}{suffix}"), keyword);
             assert!(child(&cst, declaration(&cst, keyword), CstKind::Expression).is_none());
         }
@@ -499,8 +496,8 @@ fn header_recovery_retains_annotations_and_possible_initializers_without_synthes
             " <Bad : A = 42",
             " [bad] x: A = 42",
             " x : @ = 42",
-            " x : <T> = 42",
-            " x : <T (T) -> T = 42",
+            " x : [T] = 42",
+            " x : [T, ()] (T) -> T = 42",
             " x = | 42",
         ] {
             let source = format!("{keyword}{suffix}");
@@ -542,7 +539,7 @@ fn type_definition_annotations_keep_their_full_body_and_require_grouping_to_end(
         for annotation in [
             "(type Alias)",
             "(type Alias = A)",
-            "<T> (type Alias = Box<T>)",
+            "[T] (type Alias = Box[T])",
             "type Alias = A",
         ] {
             let source = format!("{keyword} x: {annotation} = 42");
@@ -574,14 +571,14 @@ fn tuple_annotations_end_at_their_closer_before_literal_initializers() {
     for keyword in ["def", "let"] {
         for (annotation, errors) in [
             ("(type Alias = A | B, C)", 0),
-            ("<T> (type Alias = T, Box<T>)", 0),
-            ("<T (T)", 1),
+            ("[T] (type Alias = T, Box[T])", 0),
+            ("[T, ()] (T)", 1),
         ] {
             let source = format!("{keyword} x: {annotation} = 42 //tail\n");
             let cst = checked(&source, keyword);
             assert_eq!(cst.diagnostics().len(), errors, "{source:?}");
             if errors != 0 {
-                assert_eq!(expectations(&cst), [Expected::Token(&Token::GreaterThan)]);
+                assert_eq!(expectations(&cst), [Expected::Item("identifier")]);
             }
             let declaration = declaration(&cst, keyword);
             let annotation_id = child(&cst, declaration, CstKind::TypeAnnotation).unwrap();
@@ -670,7 +667,7 @@ fn standalone_entries_require_their_own_keyword_and_do_not_extend_type_grammar()
 fn recognition_is_immutable_and_initial_failure_has_no_effects() {
     for keyword in [&Token::Def, &Token::Let] {
         let spelling = if keyword == &Token::Def { "def" } else { "let" };
-        let source = format!("{spelling} x: <T> (T) -> T = 42 //tail\n");
+        let source = format!("{spelling} x: [T] (T) -> T = 42 //tail\n");
         let cst = group(lex(&source));
         let before = cst.tree(cst.root()).unwrap().to_string();
         let spans = cst.source().span_count();
@@ -706,9 +703,9 @@ fn declarations_keep_annotation_and_initializer_nesting_budgets_separate() {
     for keyword in ["def", "let"] {
         for depth in [MAX_TYPE_NESTING, MAX_TYPE_NESTING + 1] {
             let source = format!(
-                "{keyword} x: <T> {}A{} = 42",
-                "Box<".repeat(depth),
-                ">".repeat(depth)
+                "{keyword} x: [T] {}A{} = 42",
+                "Box[".repeat(depth),
+                "]".repeat(depth)
             );
             let cst = checked(&source, keyword);
             assert_eq!(
@@ -723,8 +720,8 @@ fn declarations_keep_annotation_and_initializer_nesting_budgets_separate() {
         ] {
             let source = format!(
                 "{keyword} x: {}T{} = {}value{}",
-                "Box<".repeat(MAX_TYPE_NESTING),
-                ">".repeat(MAX_TYPE_NESTING),
+                "Box[".repeat(MAX_TYPE_NESTING),
+                "]".repeat(MAX_TYPE_NESTING),
                 "(".repeat(depth),
                 ")".repeat(depth)
             );
@@ -760,7 +757,7 @@ fn declarations_keep_annotation_and_initializer_nesting_budgets_separate() {
 fn postfix_initializers_share_standalone_shapes_after_header_recovery() {
     let body = "foo.bar((a,b), (x,),)(i,j)().next()";
     for keyword in ["def", "let"] {
-        for annotation in ["", ": <T> Box<T>", ": (type Alias<T> = {value: T, ..})"] {
+        for annotation in ["", ": [T] Box[T]", ": (type Alias[T] = {value: T, ..})"] {
             for (between, expected) in [
                 (" =", None),
                 ("", Some(Expected::Token(&Token::Equals))),
@@ -808,7 +805,7 @@ fn postfix_initializers_attach_across_newlines_but_do_not_parse_later_declaratio
         assert_eq!(cst.source().slice(error), Some("\nlet next = y()"));
         for body in ["foo(a,,b)(i).tail", "foo.[i](x).tail", "foo([a).tail"] {
             let standalone = crate::parse_expression(lex(format!(" {body}")));
-            let source = format!("{keyword} x: Box<A> = {body}");
+            let source = format!("{keyword} x: Box[A] = {body}");
             let cst = checked(&source, keyword);
             let initializer = child(&cst, declaration(&cst, keyword), CstKind::Expression).unwrap();
             let expression = child(&standalone, standalone.root(), CstKind::Expression).unwrap();
@@ -828,8 +825,8 @@ fn full_type_depth_does_not_reduce_postfix_initializer_depth() {
         for depth in [limit, limit + 1] {
             let source = format!(
                 "{keyword} x: {}T{} = {}x{}.tail()",
-                "Box<".repeat(MAX_TYPE_NESTING),
-                ">".repeat(MAX_TYPE_NESTING),
+                "Box[".repeat(MAX_TYPE_NESTING),
+                "]".repeat(MAX_TYPE_NESTING),
                 "f(".repeat(depth),
                 ")".repeat(depth)
             );
@@ -860,7 +857,7 @@ fn record_initializers_share_standalone_recovery_and_keep_type_nodes_distinct() 
             "{: f(), good: 2}",
         ] {
             for equals in [" =", ""] {
-                let header = format!("{keyword} x: {{value: Box<A>, ..}}{equals}");
+                let header = format!("{keyword} x: {{value: Box[A], ..}}{equals}");
                 let source = format!("{header} {body} //tail\n");
                 let cst = checked(&source, keyword);
                 let id = declaration(&cst, keyword);
@@ -899,8 +896,8 @@ fn record_initializers_restore_budgets_after_full_depth_annotations() {
         for depth in [limit - 1, limit] {
             let source = format!(
                 "{keyword} x: {}T{} = {{deep: {}x{}, next: {{value: y}}}}.next()",
-                "Box<".repeat(MAX_TYPE_NESTING),
-                ">".repeat(MAX_TYPE_NESTING),
+                "Box[".repeat(MAX_TYPE_NESTING),
+                "]".repeat(MAX_TYPE_NESTING),
                 "{child:".repeat(depth),
                 "}".repeat(depth)
             );
@@ -947,13 +944,13 @@ fn all_utf8_declaration_truncations_preserve_the_source() {
             " x: \"é\" = \"é\\\"🦀\\\\\\n\\0\" //tail\r\n",
             " x: -001.0200 = -001.0200 //tail\n",
             " x: -123/000 = -123/000 //tail\n",
-            " /*é🦀*/ map: <A, B,> (List<A>, (A) -> B) -> List<B> = f([x]) //tail\n",
-            " x: (type Alias<T> = {value: T, ..}) = \"é\\q\"",
-            " x: <T> [type Alias = T | [T], (T) -> [T],] = [value] //é\n",
-            " <Bad : <T (T) -> T = ([)]",
+            " /*é🦀*/ map: [A, B,] (List[A], (A) -> B) -> List[B] = f([x]) //tail\n",
+            " x: (type Alias[T] = {value: T, ..}) = \"é\\q\"",
+            " x: [T] [type Alias = T | [T], (T) -> [T],] = [value] //é\n",
+            " [Bad : [T (T) -> T = ([)]",
             " x: A | = value",
-            " x: Box<A = value",
-            " x: <T> [T] = foo(\"é🦀\", (x,y),).field[i]()[].next //tail\r\n",
+            " x: Box[A = value",
+            " x: [T] [T] = foo(\"é🦀\", (x,y),).field[i]()[].next //tail\r\n",
             " x: [A] = foo. /*é🦀*/ 0 recovered([x,,y]).next[]",
             " /*é🦀*/ x: {point: [T], ..} = {point: {x: \"é🦀\"}, point: f()[i],}.point[] //tail\r\n",
             " x = {bad: f. /*é🦀*/ good: {value: \"é\\q\"}, : x}.good()",
@@ -1010,7 +1007,7 @@ proptest! {
     fn generated_record_initializer_recovery_matches_standalone_shapes_and_diagnostics(
         keyword in prop::sample::select(vec!["def", "let"]),
         value in expression_sources(),
-        annotation in prop::sample::select(vec!["{value: Box<T>, ..}", "<T> Box<T>", "(type Alias = A)"]),
+        annotation in prop::sample::select(vec!["{value: Box[T], ..}", "[T] Box[T]", "(type Alias = A)"]),
     ) {
         let body = format!("{{bad: f. good: {value}}}.good");
         let header = format!(" /*lead*/ {keyword} binding: {annotation} =");
@@ -1035,9 +1032,9 @@ proptest! {
         keyword in prop::sample::select(vec!["def", "let"]),
         name in prop::sample::select(vec!["x", "_name", "forall"]),
         annotation in prop::option::of(prop::sample::select(vec![
-            "A", "Box<A,>", "(A) -> B | C", "<T, T,> (T) -> T", "<> A",
+            "A", "Box[A,]", "(A) -> B | C", "[T, T,] (T) -> T", "[] A",
             "{value: -1/0, ..}", "(type Alias = A)",
-            "<T> Box<T>", "(type Alias = A | B)",
+            "[T] Box[T]", "(type Alias = A | B)",
         ])),
         expression in expression_sources(),
     ) {
@@ -1060,7 +1057,7 @@ proptest! {
     #[test]
     fn malformed_headers_share_identical_recovery_except_for_the_keyword_and_node_kind(
         parts in prop::collection::vec(prop::sample::select(vec![
-            "A", "<", ">", ",", "def", "let", "type", "=", "->", "|", "&", "::",
+            "A", "<", "]", ",", "def", "let", "type", "=", "->", "|", "&", "::",
             ":", "..", "(", ")", "[", "]", "{", "}", "/*é*/", "//tail\n", "@",
             "\"ok\"", "\"bad\\q\"", "-1/0",
             "0", "-42", "001.0200", "-0/0", "\"unterminated\n",

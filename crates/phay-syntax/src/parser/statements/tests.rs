@@ -48,8 +48,8 @@ fn in_both_scopes(source: &str, check: impl Fn(&Cst, bool)) {
 fn files_and_blocks_use_the_same_mixed_statement_list() {
     for separator in ["\n", "; "] {
         let source = [
-            "type T<U,>(U) = U | N",
-            "def f: T<N> = g",
+            "type T[U,](U) = U | N",
+            "def f: T[N] = g",
             "let x = f(1)",
             "{value: x}",
         ]
@@ -60,8 +60,8 @@ fn files_and_blocks_use_the_same_mixed_statement_list() {
             assert_eq!(
                 items(cst, in_block),
                 [
-                    (CstKind::TypeDefinition, "type T<U,>(U) = U | N"),
-                    (CstKind::Definition, "def f: T<N> = g"),
+                    (CstKind::TypeDefinition, "type T[U,](U) = U | N"),
+                    (CstKind::Definition, "def f: T[N] = g"),
                     (CstKind::LetBinding, "let x = f(1)"),
                     (CstKind::Expression, "{value: x}"),
                 ]
@@ -95,8 +95,8 @@ fn greedy_types_and_expressions_can_cross_newlines() {
             vec![(CstKind::TypeDefinition, "type A = (X) -> type B")],
         ),
         (
-            "type A = F<type B>",
-            vec![(CstKind::TypeDefinition, "type A = F<type B>")],
+            "type A = F[type B]",
+            vec![(CstKind::TypeDefinition, "type A = F[type B]")],
         ),
         (
             "let x: type A = type B = N = f\n(x)",
@@ -149,13 +149,13 @@ fn only_the_block_can_use_a_lone_semicolon_as_an_empty_marker() {
 fn recovery_keeps_later_items_in_both_scopes() {
     for (source, first_kind, next_kind, next) in [
         (
-            "type A = Box<Broken let y = 2",
+            "type A = Box[Broken,,] let y = 2",
             CstKind::TypeDefinition,
             CstKind::LetBinding,
             "let y = 2",
         ),
         (
-            "type A = Box<Broken; y",
+            "type A = Box[Broken,,]; y",
             CstKind::TypeDefinition,
             CstKind::Expression,
             "y",
@@ -270,7 +270,7 @@ fn recovery_does_not_let_inner_markers_split_an_outer_item() {
 
 #[test]
 fn source_file_truncations_preserve_all_source() {
-    let source = "// é\n type A<T> = Box<T>; def f: A<N> = {type B = \"🦀\"; let x = 1; x}\n f()";
+    let source = "// é\n type A[T] = Box[T]; def f: A[N] = {type B = \"🦀\"; let x = 1; x}\n f()";
     for end in source
         .char_indices()
         .map(|(index, _)| index)

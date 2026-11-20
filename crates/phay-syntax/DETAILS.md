@@ -38,8 +38,9 @@ value declarations with optional type annotations and expression initializers.
 in-source modules, and expressions. These parsers add grammar nodes and recover
 locally. Function expressions are not supported.
 
-Square brackets still form delimiter groups, but do not introduce a type,
-value, or postfix operation. Recovery keeps their interiors intact.
+Square bracket groups enclose generic argument or parameter lists in type
+syntax. They do not introduce a type or value on their own, or a value
+postfix operation.
 
 Tokenization, grouping, and grammar parsing are hand-written and specific to
 phay, rather than provided by a configurable parsing library.
@@ -188,9 +189,9 @@ opening delimiter is its first child. A present closing delimiter is its last
 child and is also referenced by completion metadata, not duplicated as a second
 leaf. An absent closer is represented by `None` and contributes no synthetic
 token or text.
-Generic argument and type parameter lists use the same real-delimiter accessors;
-their `<` is the first child, with preceding trivia attached to the segment or
-enclosing definition/annotation instead.
+Generic argument and type parameter nodes each wrap their original bracket
+group. The group owns the delimiter accessors; preceding trivia stays with
+the segment or enclosing definition or annotation.
 Other grammar nodes expose their structure through source-ordered children.
 
 Token IDs precede node IDs, so lookups can distinguish them by index range.
@@ -276,7 +277,7 @@ the expression parser for initializers.
 Recognition in the private `parser` module reads a delimiter tree without
 changing it. Its cursor stays within a root or group interior and treats nested
 groups as single items. For example, the comma in `(A, B)` cannot accidentally become a
-separator in an enclosing angle-bracketed list. A complete group's closing token
+separator in an enclosing bracketed argument list. A complete group's closing token
 is outside its cursor; an incomplete group ends at the recovery boundary.
 
 Lookahead ignores trivia without moving the cursor. Consumption advances over
@@ -284,12 +285,9 @@ preceding trivia and one significant child, while raw consumed and remaining
 child ranges retain every ID. This separates recognition from decisions about
 where grammar nodes should attach whitespace and comments.
 
-The nonempty list helper consumes grammar-controlled opening, separator, and
-closing tokens, calling an item parser between them. Nested item parsers consume
-their own closers. Empty lists are errors; one trailing separator after an item
-is allowed. Successful
-item callbacks must advance to prevent stalled loops. Fixed delimiter groups
-are entered with another cursor rather than parsed as token-delimited lists.
+The group-list helper parses comma-separated items in a group's own cursor
+and accepts one trailing comma. Argument lists require at least one type;
+parameter lists may be empty. Successful item callbacks must advance.
 
 Failures carry one expected token or item category and a source span. A group
 error highlights its opener; a scope boundary uses an empty insertion span.
@@ -513,15 +511,15 @@ RecordItem       = Property | ".."
 Property         = Identifier ":" Type
 TypeRef          = TypeSegment { "::" TypeSegment } [ Tuple ]
 TypeSegment      = Identifier [ GenericArguments ]
-GenericArguments = "<" Type { "," Type } [ "," ] ">"
+GenericArguments = "[" Type { "," Type } [ "," ] "]"
 ```
 
-For example, `module::Outer<A, B<C>>::Inner<D>` has three path segments, and each
+For example, `module::Outer[A, B[C]]::Inner[D]` has three path segments, and each
 segment can supply its own generic arguments. Argument lists must be nonempty
 and may end with one trailing comma. This grammar recognizes spelling and structure only;
 it does not resolve names or decide how many arguments a named type accepts.
 
-Tuples contain full types: `(Foo, type Bar<A>, Baz | Qux)` has three elements.
+Tuples contain full types: `(Foo, type Bar[A], Baz | Qux)` has three elements.
 They may be empty (`()`) or end with one trailing comma. Singletons `(Foo)` and
 `(Foo,)` denote the same type as `Foo`, so singleton tuples also express grouping. The syntax
 parser retains all tuple nodes, including singletons; semantic normalization
@@ -549,11 +547,11 @@ semantic checks. Property names must be identifiers, not strings or expressions.
 String and numeric literals denote singleton types, each containing exactly one
 value. For example, `"open" | "closed"` and `42 | -1.5 | -1/2` are unions of
 singleton types. Literals use the same atom precedence and type positions as
-references, so `Box<"tag", 42>` and `{ kind: "circle", scale: -1/2 }` need no
+references, so `Box["tag", 42]` and `{ kind: "circle", scale: -1/2 }` need no
 context-specific rules. Literals have no path, generic-argument, or tuple suffix.
 
 A reference may end in one tuple after its entire path, as in `Corge(Quxx, Foo)`
-or `module::Outer<A>::Inner<B>(C, type D)`. The tuple is not part of a path
+or `module::Outer[A]::Inner[B](C, type D)`. The tuple is not part of a path
 segment, so no further `::` or generic arguments follow it. Trivia before a
 suffix does not stop attachment: `Foo (Bar)` is one reference with a tuple, not
 two tuple elements with a missing comma. These are syntax rules only; the parser
@@ -564,12 +562,12 @@ does not assign meaning or check arity for the suffix.
 
 ```text
 TypeDefinition = "type" Identifier [ TypeParameters ] [ Tuple ] [ "=" Type ]
-TypeParameters = "<" [ Identifier { "," Identifier } [ "," ] ] ">"
+TypeParameters = "[" [ Identifier { "," Identifier } [ "," ] ] "]"
 DefinitionInput = TypeDefinition | "(" DefinitionInput [ "," ] ")"
 ```
 
-For example, `type Pair<A, B> = Tuple<A, B>` declares two parameter names;
-`type Unit<> = Core::Unit` declares none. An absent list and an explicitly empty
+For example, `type Pair[A, B] = Tuple[A, B]` declares two parameter names;
+`type Unit[] = Core::Unit` declares none. An absent list and an explicitly empty
 list are both valid and remain distinct in the CST. Parameters contain single
 identifiers, not qualified names or nested types; a trailing comma is allowed
 after a name.
@@ -580,7 +578,7 @@ stages. Syntax parsing preserves declarations without performing those checks.
 
 An optional tuple follows the parameters, before any `=` body. It uses the same
 tuple rule as standalone and reference-suffix tuples, so its elements are full
-types, including nested definitions: `type Foo<A, B>(Bar, type Baz)`. It can be
+types, including nested definitions: `type Foo[A, B](Bar, type Baz)`. It can be
 empty and is independent of the optional body, as in `type Baz(Qux) = Corge`.
 Bodies are optional in all positions, including the standalone definition entry
 point, which accepts `DefinitionInput`. The type parser accepts definitions as
@@ -590,7 +588,7 @@ declarations in inappropriate contexts; those checks and scoping are deferred.
 
 Every comma-separated list allows one trailing comma after an element. A closer
 after that comma ends the list, so this adds no ambiguity or empty element:
-`Foo<A,>` and `(A,)` each contain one item, while `Foo<,>` and `(,)` are errors.
+`Foo[A,]` and `(A,)` each contain one item, while `Foo[,]` and `(,)` are errors.
 Repeated commas and missing infix operands remain errors. Standalone definition
 wrappers follow the same singleton rule, accepting `(type Foo,)` but not a tuple
 of multiple definitions. Commas and any following trivia remain in the CST.
@@ -624,10 +622,10 @@ TypeAnnotation = [ TypeParameters ] Type
 ```
 
 An annotation excludes the declaration's preceding `:` and wraps a full type,
-not just a reference. `<T> (T) -> T`, `<> A | B`, and an unprefixed `Int` are
+not just a reference. `[T] (T) -> T`, `[] A | B`, and an unprefixed `Int` are
 valid. `TypeAnnotation` retains optional `TypeParameters` and a `Type` child,
 with original trivia and any recovery errors. Its prefix is not a type atom:
-`parse_type` does not accept `<T> (T) -> T`. This separates annotation parameter
+`parse_type` does not accept `[T] (T) -> T`. This separates annotation parameter
 declarations from ordinary nested types without imposing semantic restrictions
 on polymorphism. Parameter constraints are not supported; duplicate-name checks
 and parameter binding belong to later stages.
@@ -639,11 +637,10 @@ parser in `parser/types/parameters/`. The type-reference, union, and
 intersection parsers loop over siblings rather than building binary trees.
 Type arguments, tuple element types, record property types,
 type-definition bodies, and function return types call back into the type
-parser. Angle-delimited lists own their delimiters, while tuple and record
-interiors use separate cursor scopes.
+parser. Generic lists, tuples, and records use separate cursor scopes.
 Type rules consume one prefix within a cursor's scope. Standalone entry points
 diagnose extra significant input after their construct and retain it in an
-error node. Seeing `::` or `<` commits to completing that
+error node. Seeing `::` or an argument bracket group commits to completing that
 construct, rather than accepting the prefix before it when the remaining
 construct is malformed.
 
@@ -715,7 +712,8 @@ Start/finish events and scope switches remain balanced during recovery; operator
 wrap events consume completed suffixes within the same scope. Leading trivia
 enters the range of the construct that consumes it, and trailing trivia stays
 with the cursor unless subsequent punctuation or recovery consumes it. Argument-
-and parameter-list events begin at `<`, so the real opener is their first child.
+and parameter-list events begin at the bracket group, leaving preceding trivia
+outside the list.
 Empty placeholder nodes are never emitted; a missing segment, argument, or closer
 is represented by a diagnostic, not synthesized syntax.
 
@@ -723,21 +721,20 @@ is represented by a diagnostic, not synthesized syntax.
 
 Rules report one expected token or item category at a time. Path recovery resumes
 at an identifier or `::`, leaving a following `type` item or enclosing `|`, `&`,
-comma, or `>` for its caller.
+or comma for its caller.
 Intersection recovery leaves union pipes for the union rule. Both infix rules
 leave list punctuation and group boundaries for their owners. Tuple
 recovery resumes at a type start or comma, with each group's closer outside its
-cursor. Stray `>` tokens are skipped rather than treated as fixed-group
-boundaries. Argument recovery resumes at any type start, comma, or `>`; a missing
-comma can therefore retain the next argument rather than discarding it. Skipped
-fixed groups stay atomic, and skipped angle lists use an iterative depth counter
-so their internal commas cannot become outer synchronization points. Skipped ranges become `Error`
+cursor. Argument recovery resumes at a type start or comma inside the bracket
+group. A missing comma can therefore retain the next argument. Skipped fixed
+groups stay atomic, so their commas cannot become outer synchronization
+points. Skipped ranges become `Error`
 nodes. Initial recognition errors change no events, while committed constructs
 complete their events after local recovery. The root suppresses an extra
 end-of-input error at a token already explained by a missing path segment.
 
 An arrow commits a tuple atom to a function type even when its return type is missing.
-Return recovery resumes at a type start, comma, or `>` without consuming an
+Return recovery resumes at a type start or comma without consuming an
 enclosing list separator or closer. Over-depth returns are retained iteratively,
 including their infix operators, rather than recursively recognized. If the
 parameter tuple already exceeded the depth limit, its return is skipped without
@@ -748,27 +745,18 @@ Record-property recovery preserves commas, markers, and a visible next
 the current brace scope. A bare colon can resume a property with a missing name,
 retaining its value; it still produces a syntax diagnostic.
 
-Definition headers preserve a tuple suffix, visible `=`, or following `type`, even
-inside unbalanced skipped angle text. This lets an incomplete parameter list
-finish without discarding the suffix or body, or treating a second declaration
-as more parameters. Other skipped fixed groups remain atomic. Header recovery avoids repeated expectations at one
-boundary; missing fields still produce no empty placeholder nodes. Parameter
-recognition loops over identifiers and never invokes the type parser; header
-tuples and explicit bodies do, so parameter declarations do not consume the
-recursive nesting budget.
-Header recovery also preserves `|` and `&`, allowing an incomplete declaration in
-a union or intersection to finish before the next operand.
+When recovering a missing definition name, leave a bracket group, tuple
+suffix, `=`, `type`, `|`, or `&` in the current scope for its owner. Parameter
+recognition loops over identifiers and never invokes the type parser, so it
+does not consume the recursive type budget. If `]` is missing, grouping
+reports it and determines where the incomplete list ends; the parser does not
+move syntax back out of that group.
 
-Shared parameter recognition accepts a caller-selected hard recovery boundary,
-which applies even inside skipped unbalanced angle text. Annotation lists
-preserve non-identifier type starts, including tuple/function groups,
-records, literals, and `type`, so a missing `>` need not discard the following type.
-Identifiers remain ambiguous with additional parameter names and stay list-local.
-A leading `<` commits to an annotation; missing types produce diagnostics, not
-empty nodes. Recovery before the annotation's type starts leaves `=`, commas, and
-angle closers for enclosing syntax. Once a type starts, ordinary type-local
+A leading bracket group commits to an annotation. Missing types produce
+diagnostics, not empty nodes. Recovery before the annotation's type starts
+leaves `=` and commas for enclosing syntax. Once a type starts, ordinary type-local
 recovery applies. Type-definition parsing still consumes a visible `=`
-as its body marker; grouping the definition itself, as in `<T> (type Alias)`,
+as its body marker; grouping the definition itself, as in `[T] (type Alias)`,
 leaves a subsequent `=` outside the annotation.
 
 Recursive recognition is bounded by `MAX_TYPE_NESTING` (64 active constructs).
@@ -781,7 +769,7 @@ budget is restored for following operands and arguments. CST construction, leaf 
 rendering, and destruction remain iterative regardless of rejected input depth.
 
 Focused grammar errors use the next token's span, only a fixed group's opener,
-or a zero-width scope boundary. Nesting-limit errors highlight the rejected `<`,
+or a zero-width scope boundary. Nesting-limit errors highlight the rejected `[`,
 tuple or record opener, or first body/return item.
 Monotone consumption keeps grammar diagnostics ordered, allowing a stable linear
 merge with existing lexical/grouping errors without sorting or deduplication.

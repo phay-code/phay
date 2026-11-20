@@ -73,9 +73,8 @@ Do not expose implementation modules to create documentation namespaces.
   items, and their closers are not visible as tokens in the enclosing scope.
 - Preserve raw consumed and remaining child ranges when skipping trivia for
   recognition. Cursor helpers must not mutate tokens, spans, or CST diagnostics.
-- List-item callbacks must advance on success. The nonempty list helper rejects
-  empty lists but allows a trailing separator after an item; propagate failures without implicit
-  rollback or synchronization. Parameter declarations have a separate empty-list rule.
+- List-item callbacks must advance on success. Argument lists reject empty
+  interiors; parameter lists allow them. Both allow one trailing comma after an item.
 - Keep parse errors focused on one expected token, item, or end of input,
   highlighting a group opener or a zero-width boundary as appropriate. Grammar
   entry points own reporting; grammar rules recover within their own boundaries. Do not repeat an
@@ -90,9 +89,9 @@ Do not expose implementation modules to create documentation namespaces.
   inside the group. Empty tuples and trailing commas after elements are valid. Do not normalize
   singleton tuples away in the lossless CST. The standalone type-definition entry
   accepts only singleton wrappers around one definition, not multi-element tuples.
-- Keep square brackets in fixed delimiter grouping. The grammar does not
-  recognize bracketed collections or indexing; skipped bracket groups remain
-  intact under `Error` without parsing their interiors.
+- Keep one original bracket group under each `GenericArguments` or
+  `TypeParameters` node. The group owns its delimiters and recovery boundary.
+  A bracket group is not a type or value atom, or an index operation.
 - Parse `Tuple "->" Type` as a function type only in type-atom positions.
   Retain the parameter `Tuple` under `FunctionType`; reference and definition-header
   suffixes remain tuples, not functions. Complete return types make arrows
@@ -115,8 +114,8 @@ Do not expose implementation modules to create documentation namespaces.
   a name. Do not resolve parameter references or reject duplicates in syntax.
 - Keep annotation prefixes outside the type-atom grammar. `TypeAnnotation` wraps
   optional `TypeParameters` and one full `Type`, excluding any declaration colon.
-  Share parameter recognition with definitions, but preserve non-identifier type
-  starts when an annotation's `>` is missing. Prefixes add no recursive depth.
+  Share parameter recognition with definitions. Prefixes add no recursive
+  depth; a missing `]` remains a grouping diagnostic.
 - Parse string and numeric value literals under `Expression` and a distinct
   `StringLiteralExpression` or `NumericLiteralExpression` child. Keep singleton
   type nodes separate. Preserve original tokens, leading trivia, and lexical
@@ -194,9 +193,9 @@ Do not expose implementation modules to create documentation namespaces.
   definition's optional parameters, before its optional `=` body. Retain the tuple
   as a direct child of `TypeRef` or `TypeDefinition`, not a path segment or body.
   Trivia does not prevent suffix attachment. Do not infer suffix semantics or arity.
-- Preserve a visible `=` or following `type` while recovering definition headers,
-  even inside unbalanced skipped angle text. Preserve `|`, `&`, and tuple suffix
-  groups as well, so an incomplete parameter list does not discard later syntax.
+- Preserve a visible parameter group, tuple suffix, `=`, `type`, `|`, or `&`
+  while recovering a missing type-definition name. Parameter recovery only
+  runs inside the bracket group and cannot consume those outer items.
 - Accept definitions in every type position, with optional bodies everywhere.
   Explicit bodies consume a full following union; only an enclosing boundary
   ends them. Leave enum scoping and contextual declaration restrictions to later
@@ -210,11 +209,10 @@ Do not expose implementation modules to create documentation namespaces.
   Group-entry/exit events explicitly switch scopes; unused provisional markers
   allocate no nodes. Emit union/intersection nodes only when their operator occurs.
   Preserve punctuation and trivia through original child ranges. Emit only
-  nonempty nodes, and leave trivia before `<` outside argument/parameter-list nodes.
+  nonempty nodes, and leave trivia before `[` outside argument/parameter-list nodes.
 - Keep recovery synchronization local to path/list/infix punctuation and type
-  starts. Enter parenthesis groups for tuples and brace groups for records.
-  Skip malformed angle lists iteratively; preserve
-  skipped ranges as error nodes. Strict list helpers themselves do not recover.
+  starts. Enter parenthesis groups for tuples, bracket groups for generic
+  lists, and brace groups for records. Keep skipped ranges as error nodes.
   Intersection recovery must leave union pipes to the enclosing union parser.
 - Check `MAX_TYPE_NESTING` before entering an argument list,
   tuple or record interior, definition body, or function return type.

@@ -5,10 +5,8 @@
 //! so callers can retain skipped trivia when constructing grammar nodes. Helpers
 //! borrow the tree without allocating syntax IDs or changing existing diagnostics.
 //!
-//! Nonempty lists with grammar-controlled token delimiters use
-//! `delimited_nonempty`; type parameter lists have their own possibly empty rule.
-//! Fixed delimiter groups instead get their own cursor;
-//! their real opener and closer are outside that cursor's input range.
+//! Fixed delimiter groups get their own cursor, with their real opener and
+//! closer outside its input range. Grammar rules decide what may be empty.
 //!
 //! Public entry points group lexical input before recognizing syntax.
 //! `types` recognizes types, type definitions, and type annotations.
@@ -115,10 +113,10 @@ pub fn parse_source_file(lexed: crate::Lexed) -> Cst {
 /// # References and type arguments
 ///
 /// A reference is a `::`-separated path of identifiers. Each segment can supply
-/// generic arguments, which are full types separated by commas inside `<` and `>`.
-/// Argument lists must be nonempty: `Box<A,>` is valid, but `Box<>` is not.
+/// generic arguments, which are full types separated by commas inside `[` and `]`.
+/// Argument lists must be nonempty: `Box[A,]` is valid, but `Box[]` is not.
 ///
-/// The entire path may end in one tuple suffix, as in `module::Foo<A>(B, type C)`.
+/// The entire path may end in one tuple suffix, as in `module::Foo[A](B, type C)`.
 /// The suffix belongs to the whole reference, not an individual segment; no
 /// further `::` or type arguments may follow it. Trivia does not prevent
 /// attachment: `Foo (Bar)` also has a suffix. Names, generic argument counts, and
@@ -127,7 +125,7 @@ pub fn parse_source_file(lexed: crate::Lexed) -> Cst {
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_type};
 ///
-/// let source = "module::Outer<A, B<C>>::Inner<D>(E, type F)";
+/// let source = "module::Outer[A, B[C]]::Inner[D](E, type F)";
 /// let cst = parse_type(lex(source));
 /// assert!(cst.diagnostics().is_empty());
 /// let ty = cst.node(cst.root()).unwrap().children()[0];
@@ -138,10 +136,10 @@ pub fn parse_source_file(lexed: crate::Lexed) -> Cst {
 /// # Tuples, unions, and intersections
 ///
 /// Tuples are parenthesized lists of full types: `()`,
-/// `(Foo, type Bar<A>, Baz | Qux)`. One-element tuples `(Foo)` and `(Foo,)` denote
+/// `(Foo, type Bar[A], Baz | Qux)`. One-element tuples `(Foo)` and `(Foo,)` denote
 /// the same type as `Foo`, but retain their [`CstKind::Tuple`] nodes.
 /// Every comma-separated list allows one trailing comma after an element.
-/// Comma-only lists such as `(,)` and `Box<,>`, repeated commas, and missing
+/// Comma-only lists such as `(,)` and `Box[,]`, repeated commas, and missing
 /// infix operands are errors.
 ///
 /// Union `|` and intersection `&` operators combine types. As in TypeScript,
@@ -238,7 +236,7 @@ pub fn parse_source_file(lexed: crate::Lexed) -> Cst {
 /// # Type definitions
 ///
 /// Definitions, including bodyless `type Name`, are accepted in every type
-/// position, for example `Box<type Tag>`. [`parse_type_definition`] documents
+/// position, for example `Box[type Tag]`. [`parse_type_definition`] documents
 /// their headers, shared parameter-list rules, and greedy explicit bodies.
 /// Context restrictions, enum variant scoping, binding, and other semantic
 /// validation belong to later compiler stages.
@@ -250,12 +248,12 @@ pub fn parse_source_file(lexed: crate::Lexed) -> Cst {
 /// local path/list/infix boundaries, preserving later arguments where possible.
 /// Missing syntax adds no synthetic tokens or empty placeholder nodes.
 /// A minus without a number or a slash without an integer denominator retains
-/// an incomplete [`CstKind::NumericLiteralType`]. For example, `Box<1/, 2>`
+/// an incomplete [`CstKind::NumericLiteralType`]. For example, `Box[1/, 2]`
 /// retains two arguments and reports the missing denominator at the comma.
 /// Additional significant input after the type is an error, not a second type.
 ///
 /// Leading trivia attaches to the construct consuming it. An argument list
-/// begins at its `<`, leaving preceding trivia with the segment. Trailing trivia
+/// begins at its `[`, leaving preceding trivia with the segment. Trailing trivia
 /// stays under the root or enclosing parsed group unless consumed during recovery.
 /// Recursive recognition is bounded by [`MAX_TYPE_NESTING`]; rejected source
 /// remains in the tree without further recursive recognition.
@@ -263,7 +261,7 @@ pub fn parse_source_file(lexed: crate::Lexed) -> Cst {
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_type};
 ///
-/// let source = "Outer<A,, B>";
+/// let source = "Outer[A,, B]";
 /// let cst = parse_type(lex(source));
 /// assert_eq!(cst.diagnostics().len(), 1);
 /// let ty = cst.node(cst.root()).unwrap().children()[0];
@@ -271,6 +269,7 @@ pub fn parse_source_file(lexed: crate::Lexed) -> Cst {
 /// let segment = cst.node(reference.children()[0]).unwrap();
 /// let arguments = segment.children().iter().find_map(|id|
 ///     cst.node(*id).filter(|node| node.kind() == CstKind::GenericArguments)).unwrap();
+/// let arguments = cst.node(arguments.children()[0]).unwrap(); // Original bracket group.
 /// let parsed: Vec<_> = arguments.children().iter().filter_map(|id|
 ///     cst.node(*id).filter(|node| node.kind() == CstKind::Type)
 ///         .map(|_| cst.source().slice(*id).unwrap().trim())).collect();
@@ -301,12 +300,12 @@ pub fn parse_type(lexed: crate::Lexed) -> Cst {
 /// # Prefixes and boundaries
 ///
 /// The parameter prefix belongs only to annotations, not the general type
-/// grammar. Use this entry point rather than [`parse_type`] for `<T> (T) -> T`;
+/// grammar. Use this entry point rather than [`parse_type`] for `[T] (T) -> T`;
 /// prefixes cannot appear wherever an ordinary nested type is expected.
 ///
 /// Type definitions retain their greedy body rule inside annotations. When
 /// used in a value declaration, group the definition itself to leave a later `=`
-/// for the initializer, for example `<T> (type Alias)`. See
+/// for the initializer, for example `[T] (type Alias)`. See
 /// [`parse_definition`] and [`parse_let_binding`] for complete declarations.
 /// This standalone entry point rejects extra significant input, including `=`
 /// and any initializer; it does not parse a declaration header.
@@ -315,26 +314,24 @@ pub fn parse_type(lexed: crate::Lexed) -> Cst {
 ///
 /// All original tokens, groups, spans, and trivia remain available in the CST,
 /// with lexical, grouping, and grammar errors in [`Cst::diagnostics`].
-/// A missing type produces a diagnostic, not an empty placeholder node. When a
-/// parameter list lacks `>`, recovery preserves non-identifier type starts such
-/// as tuples, records, literals, and `type` for the following type.
-/// Identifiers remain ambiguous with additional parameter names and are recovered
-/// list-locally.
+/// A missing type produces a diagnostic, not an empty placeholder node. The
+/// grouper reports a missing `]`; the parameter parser stays inside the
+/// resulting bracket group, including when the group is incomplete.
 ///
 /// # Examples
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_type_annotation};
 ///
-/// let cst = parse_type_annotation(lex("<A, B> (List<A>, (A) -> B) -> List<B>"));
+/// let cst = parse_type_annotation(lex("[A, B] (List[A], (A) -> B) -> List[B]"));
 /// assert!(cst.diagnostics().is_empty());
 /// let annotation = cst.node(cst.root()).unwrap().children()[0];
 /// assert_eq!(cst.node(annotation).unwrap().kind(), CstKind::TypeAnnotation);
 /// assert!(parse_type_annotation(lex("Int")).diagnostics().is_empty());
-/// assert!(parse_type_annotation(lex("<> () -> -1/2")).diagnostics().is_empty());
-/// assert!(parse_type_annotation(lex("<T,> (T) -> T")).diagnostics().is_empty());
+/// assert!(parse_type_annotation(lex("[] () -> -1/2")).diagnostics().is_empty());
+/// assert!(parse_type_annotation(lex("[T,] (T) -> T")).diagnostics().is_empty());
 ///
-/// let incomplete = parse_type_annotation(lex("<T>"));
+/// let incomplete = parse_type_annotation(lex("[T]"));
 /// assert_eq!(incomplete.diagnostics().len(), 1);
 /// let annotation = incomplete.node(incomplete.root()).unwrap().children()[0];
 /// assert!(!incomplete.node(annotation).unwrap().children().iter().any(|id|
@@ -363,13 +360,13 @@ pub fn parse_type_annotation(lexed: crate::Lexed) -> Cst {
 /// These identifier-only lists are shared with [`parse_type_annotation`]:
 ///
 /// ```text
-/// TypeParameters = "<" [ Identifier { "," Identifier } [ "," ] ] ">"
+/// TypeParameters = "[" [ Identifier { "," Identifier } [ "," ] ] "]"
 /// ```
 ///
-/// Braces above mean repetition. Lists may be absent, explicitly empty (`<>`),
+/// Braces above mean repetition. Lists may be absent, explicitly empty (`[]`),
 /// or contain comma-separated names with one optional trailing comma after a name.
 /// An explicitly empty list remains distinct from absence in the CST. Parameters
-/// declare names, not types: `T` is valid, but `module::T`, `Box<T>`, and constraints
+/// declare names, not types: `T` is valid, but `module::T`, `Box[T]`, and constraints
 /// such as `T: A` are not. Comma-only and repeated-comma lists are errors.
 ///
 /// Parameter binding, their intended generic ("forall") interpretation,
@@ -380,7 +377,7 @@ pub fn parse_type_annotation(lexed: crate::Lexed) -> Cst {
 ///
 /// The optional header tuple follows the parameters and precedes `=`. Its
 /// elements are full types, not identifier-only declarations:
-/// `type Foo<A, B>(Bar, type Baz)`. It may be empty and is independent of the
+/// `type Foo[A, B](Bar, type Baz)`. It may be empty and is independent of the
 /// optional body, as in `type Baz(Qux) = Corge`. The parser does not assign meaning
 /// or check arity for this suffix.
 ///
@@ -410,24 +407,24 @@ pub fn parse_type_annotation(lexed: crate::Lexed) -> Cst {
 /// [`Cst::diagnostics`] includes lexical, grouping, and grammar errors.
 /// Malformed input stays in the tree, with skipped source under [`CstKind::Error`].
 /// Missing syntax adds no synthetic tokens or empty placeholder nodes.
-/// Header recovery preserves a tuple suffix or `=` so a missing `>` does not
-/// discard the suffix or body.
+/// Malformed parameters recover inside their bracket group, leaving any tuple
+/// suffix or `=` outside that group for the definition.
 ///
 /// # Examples
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_type_definition};
 ///
-/// let cst = parse_type_definition(lex("type Pair<A, B> = Tuple<A, B>"));
+/// let cst = parse_type_definition(lex("type Pair[A, B] = Tuple[A, B]"));
 /// assert!(cst.diagnostics().is_empty());
 /// let definition = cst.node(cst.root()).unwrap().children()[0];
 /// assert_eq!(cst.node(definition).unwrap().kind(), CstKind::TypeDefinition);
-/// assert_eq!(cst.source().slice(definition), Some("type Pair<A, B> = Tuple<A, B>"));
-/// assert!(parse_type_definition(lex("type Unit<> = Core::Unit")).diagnostics().is_empty());
-/// assert!(parse_type_definition(lex("(type Box<T,> = T,)")).diagnostics().is_empty());
-/// assert!(parse_type_definition(lex("type Foo<A, B,>(Bar, type Baz,)")).diagnostics().is_empty());
+/// assert_eq!(cst.source().slice(definition), Some("type Pair[A, B] = Tuple[A, B]"));
+/// assert!(parse_type_definition(lex("type Unit[] = Core::Unit")).diagnostics().is_empty());
+/// assert!(parse_type_definition(lex("(type Box[T,] = T,)")).diagnostics().is_empty());
+/// assert!(parse_type_definition(lex("type Foo[A, B,](Bar, type Baz,)")).diagnostics().is_empty());
 /// assert!(parse_type_definition(lex("type boolean = type true | type false")).diagnostics().is_empty());
-/// assert!(!parse_type_definition(lex("type Box<T,,> = T")).diagnostics().is_empty());
+/// assert!(!parse_type_definition(lex("type Box[T,,] = T")).diagnostics().is_empty());
 /// ```
 ///
 /// Inspect a definition operand's body to see its association with a union:
@@ -646,7 +643,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// fields. Nested groups use their own recovery rules.
 ///
 /// In a statement list, recovery leaves the next direct `;`, `def`, `let`, or
-/// `mod` to the list, even with unmatched `<` tokens in an annotation. A `type`
+/// `mod` to the list, even if an earlier item is malformed. A `type`
 /// keyword can start another item or continue the type currently being parsed.
 /// Markers inside a nested group do not end an outer statement.
 ///
@@ -675,12 +672,12 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// }
 /// ```
 ///
-/// Inspect the statements and terminators of a block after a missing `>`:
+/// Inspect the statements and terminators of a block after a malformed annotation:
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_expression, token::Token};
 ///
-/// let cst = parse_expression(lex("{ let x: Box<A; let y = 2; y }"));
+/// let cst = parse_expression(lex("{ let x: Box[A,,] = 1; let y = 2; y }"));
 /// assert!(!cst.diagnostics().is_empty());
 /// let root = cst.node(cst.root()).unwrap();
 /// let expression = cst.node(root.children()[0]).unwrap();
@@ -857,8 +854,8 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// annotation. Headers add no recursive type depth; annotations use the shared
 /// [`MAX_TYPE_NESTING`] budget.
 ///
-/// Separate a closing `>` from the initializer's `=` so the lexer does not
-/// combine them into `>=`: write `let value: Box<Int> = 42`.
+/// The initializer's `=` can immediately follow a closing `]`, as in
+/// `let value: Box[Int]= 42`.
 ///
 /// The initializer uses the expression grammar described by [`parse_expression`],
 /// including blocks but excluding the standalone terminator. For valid input,
@@ -878,8 +875,8 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// let initializer = cst.node(binding).unwrap().children().iter().find(|id|
 ///     cst.node(**id).is_some_and(|node| node.kind() == CstKind::Expression)).unwrap();
 /// assert_eq!(cst.source().slice(*initializer), Some(" 42"));
-/// assert!(parse_let_binding(lex("let value: Box<Int> = -2^3")).diagnostics().is_empty());
-/// assert!(!parse_let_binding(lex("let value: Box<Int>= -2^3")).diagnostics().is_empty());
+/// assert!(parse_let_binding(lex("let value: Box[Int] = -2^3")).diagnostics().is_empty());
+/// assert!(parse_let_binding(lex("let value: Box[Int]= -2^3")).diagnostics().is_empty());
 /// assert!(!parse_let_binding(lex("let x = 42\nlet y = 43")).diagnostics().is_empty());
 /// ```
 ///
@@ -956,7 +953,7 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// ```
 /// use phay_syntax::{lex, parse_let_binding};
 ///
-/// assert!(parse_let_binding(lex("let f: <T> (T) -> T = 0")).diagnostics().is_empty());
+/// assert!(parse_let_binding(lex("let f: [T] (T) -> T = 0")).diagnostics().is_empty());
 /// assert!(parse_let_binding(lex(r#"let x: Int = "hello""#)).diagnostics().is_empty());
 /// ```
 pub fn parse_let_binding(lexed: crate::Lexed) -> Cst {
@@ -1107,18 +1104,6 @@ impl From<ParseError> for Diagnostic {
     }
 }
 
-/// A parsed token-delimited list. Punctuation IDs refer only to real tokens;
-/// trivia and separators remain available through the cursor's consumed range.
-#[derive(Debug, PartialEq, Eq)]
-struct Delimited<T> {
-    /// The consumed opening token.
-    opening: CstId,
-    /// One or more successfully parsed items, in source order.
-    items: Vec<T>,
-    /// The consumed closing token; successful lists never synthesize one.
-    closing: CstId,
-}
-
 /// Reads a root or group interior without flattening nested groups. Position is
 /// a raw child index, not a count of significant items. Token helpers advance
 /// after consuming an item; recovery can also consume trailing trivia at a scope
@@ -1262,64 +1247,6 @@ impl<'a> Cursor<'a> {
     /// Returns remaining raw children, including trailing trivia at a boundary.
     fn remaining(&self) -> &'a [CstId] {
         &self.children[self.position..]
-    }
-
-    /// Parses a nonempty list with token delimiters and a fixed separator.
-    /// Intended for ungrouped delimiters such as angle brackets, not fixed groups.
-    /// The callback must consume at least one significant child on success; a
-    /// non-advancing success panics rather than permitting a stalled parser loop.
-    ///
-    /// Empty lists require an item. One trailing separator is allowed after an
-    /// item, but repeated separators are errors. EOF or a scope boundary after
-    /// an item or its separator requires the closer; another item without a
-    /// separator requires the separator. Callback failures propagate unchanged.
-    /// There is no rollback or recovery: already consumed input stays consumed.
-    /// Helper errors leave the unexpected token unconsumed; callback errors and
-    /// cursor state propagate exactly as returned by the callback.
-    fn delimited_nonempty<T>(
-        &mut self,
-        opening: &'static Token,
-        separator: &'static Token,
-        closing: &'static Token,
-        item_label: &'static str,
-        mut parse_item: impl FnMut(&mut Self) -> Result<T, ParseError>,
-    ) -> Result<Delimited<T>, ParseError> {
-        let opening = self.expect(opening)?;
-        let mut items = Vec::new();
-        loop {
-            if self.peek().is_none() || self.at(closing) {
-                return Err(self.error(Expected::Item(item_label)));
-            }
-            let before = self.position;
-            let item = parse_item(self)?;
-            assert!(
-                self.position > before,
-                "list item parser must consume input on success"
-            );
-            items.push(item);
-
-            if let Some(closing) = self.eat(closing) {
-                return Ok(Delimited {
-                    opening,
-                    items,
-                    closing,
-                });
-            }
-            if self.peek().is_none() {
-                return Err(self.error(Expected::Token(closing)));
-            }
-            self.expect(separator)?;
-            if let Some(closing) = self.eat(closing) {
-                return Ok(Delimited {
-                    opening,
-                    items,
-                    closing,
-                });
-            }
-            if self.peek().is_none() {
-                return Err(self.error(Expected::Token(closing)));
-            }
-        }
     }
 }
 

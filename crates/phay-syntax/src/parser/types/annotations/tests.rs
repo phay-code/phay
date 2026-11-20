@@ -1,7 +1,7 @@
 use super::*;
 use crate::cst::{Cst, CstKind};
 use crate::diagnostic::DiagnosticKind;
-use crate::parser::tests::assert_parse_with;
+use crate::parser::tests::{assert_parse_with, bracket_group};
 use crate::source::CstId;
 use crate::{MAX_TYPE_NESTING, group, lex, parse_type, parse_type_annotation};
 use proptest::prelude::*;
@@ -24,7 +24,7 @@ fn annotation(cst: &Cst) -> CstId {
 }
 
 fn names(cst: &Cst, parameters: CstId) -> Vec<&str> {
-    cst.node(parameters)
+    cst.node(bracket_group(cst, parameters))
         .unwrap()
         .children()
         .iter()
@@ -39,11 +39,11 @@ fn names(cst: &Cst, parameters: CstId) -> Vec<&str> {
 fn optional_parameter_prefixes_preserve_absence_empty_lists_names_and_trailing_commas() {
     for (source, expected) in [
         ("A", None),
-        ("<> A", Some(vec![])),
-        ("<T> T", Some(vec!["T"])),
-        ("<A, B,> (A) -> B", Some(vec!["A", "B"])),
-        ("<T, T, _X, forall> T", Some(vec!["T", "T", "_X", "forall"])),
-        ("< /*empty*/ > -1/0", Some(vec![])),
+        ("[] A", Some(vec![])),
+        ("[T] T", Some(vec!["T"])),
+        ("[A, B,] (A) -> B", Some(vec!["A", "B"])),
+        ("[T, T, _X, forall] T", Some(vec!["T", "T", "_X", "forall"])),
+        ("[ /*empty*/ ] -1/0", Some(vec![])),
     ] {
         let cst = checked(source);
         assert!(cst.diagnostics().is_empty(), "{source:?}");
@@ -60,7 +60,7 @@ fn optional_parameter_prefixes_preserve_absence_empty_lists_names_and_trailing_c
 #[test]
 fn annotations_accept_every_type_form_but_do_not_extend_the_type_atom_grammar() {
     for body in [
-        "module::Box<T>(U)",
+        "module::Box[T](U)",
         "A | B & C",
         "()",
         "(A, B,)",
@@ -68,31 +68,31 @@ fn annotations_accept_every_type_form_but_do_not_extend_the_type_atom_grammar() 
         r#""ok""#,
         "-001.0200",
         "-1/0",
-        "(List<A>, (A) -> B) -> List<B>",
-        "type Alias<U> = Box<T, U>",
+        "(List[A], (A) -> B) -> List[B]",
+        "type Alias[U] = Box[T, U]",
     ] {
-        for prefix in ["", "<T,> ", "<> "] {
+        for prefix in ["", "[T,] ", "[] "] {
             let source = format!("{prefix}{body}");
             assert!(checked(&source).diagnostics().is_empty(), "{source:?}");
         }
     }
     for source in [
         ": A",
-        "<T><U> T",
-        "<T: A> T",
-        "<module::T> T",
-        "<Box<T>> T",
-        "<42> T",
-        "<(A) -> B> T",
-        "<[T]> T",
-        "<def> T",
-        "<,> A",
-        "<T,,> T",
+        "[T][U] T",
+        "[T: A] T",
+        "[module::T] T",
+        "[Box[T]] T",
+        "[42] T",
+        "[(A) -> B] T",
+        "[[T]] T",
+        "[def] T",
+        "[,] A",
+        "[T,,] T",
     ] {
         assert!(!checked(source).diagnostics().is_empty(), "{source:?}");
     }
     assert!(
-        !assert_parse_with("<T> (T) -> T", parse_type)
+        !assert_parse_with("[T] (T) -> T", parse_type)
             .diagnostics()
             .is_empty()
     );
@@ -110,26 +110,26 @@ fn annotations_accept_every_type_form_but_do_not_extend_the_type_atom_grammar() 
 
 #[test]
 fn annotation_nodes_preserve_trivia_real_parameter_delimiters_and_nested_binders() {
-    let source = " /*lead*/ < /*p*/ T, > /*between*/ (T) -> {x: T} //tail";
+    let source = " /*lead*/ [ /*p*/ T, ] /*between*/ (T) -> {x: T} //tail";
     let cst = checked(source);
     assert!(cst.diagnostics().is_empty());
     let wrapper = annotation(&cst);
     let parameters = child(&cst, wrapper, CstKind::TypeParameters).unwrap();
-    let node = cst.node(parameters).unwrap();
+    let node = cst.node(bracket_group(&cst, parameters)).unwrap();
     assert_eq!(
         cst.token(node.opening_delimiter().unwrap()),
-        Some(&Token::LessThan)
+        Some(&Token::OpenBracket)
     );
     assert_eq!(
         cst.token(node.closing_delimiter().unwrap()),
-        Some(&Token::GreaterThan)
+        Some(&Token::CloseBracket)
     );
-    assert_eq!(cst.source().slice(parameters), Some("< /*p*/ T, >"));
+    assert_eq!(cst.source().slice(parameters), Some("[ /*p*/ T, ]"));
     let ty = child(&cst, wrapper, CstKind::Type).unwrap();
     assert_eq!(cst.source().slice(ty), Some(" /*between*/ (T) -> {x: T}"));
     assert_eq!(
         cst.source().slice(wrapper),
-        Some(" /*lead*/ < /*p*/ T, > /*between*/ (T) -> {x: T}")
+        Some(" /*lead*/ [ /*p*/ T, ] /*between*/ (T) -> {x: T}")
     );
     assert!(
         cst.tree(cst.root())
@@ -138,7 +138,7 @@ fn annotation_nodes_preserve_trivia_real_parameter_delimiters_and_nested_binders
             .contains("TypeAnnotation")
     );
     child(&cst, ty, CstKind::FunctionType).unwrap();
-    let cst = checked("<T> type Alias<U,> = (T, U) -> T | U");
+    let cst = checked("[T] type Alias[U,] = (T, U) -> T | U");
     let wrapper = annotation(&cst);
     assert_eq!(
         names(&cst, child(&cst, wrapper, CstKind::TypeParameters).unwrap()),
@@ -158,22 +158,18 @@ fn annotation_nodes_preserve_trivia_real_parameter_delimiters_and_nested_binders
 #[test]
 fn incomplete_parameter_lists_and_types_recover_without_synthetic_nodes() {
     for (source, expected) in [
-        ("<>", Expected::Item("type")),
-        ("<T>", Expected::Item("type")),
-        ("<T,> /*tail*/", Expected::Item("type")),
-        ("<T", Expected::Token(&Token::GreaterThan)),
-        ("<", Expected::Token(&Token::GreaterThan)),
-        ("<T T> A", Expected::Token(&Token::Comma)),
-        ("<T,,U> A", Expected::Item("identifier")),
-        ("<T (T) -> T", Expected::Token(&Token::GreaterThan)),
-        ("<T {x: T}", Expected::Token(&Token::GreaterThan)),
-        ("<T \"ok\"", Expected::Token(&Token::GreaterThan)),
-        ("<T -1/2", Expected::Token(&Token::GreaterThan)),
-        ("<T type U = A", Expected::Token(&Token::GreaterThan)),
-        ("<T> = A", Expected::Item("type")),
-        ("<T> [Bad] A", Expected::Item("type")),
-        ("<T> | A", Expected::Item("type")),
-        ("<T> <Bad> A", Expected::Item("type")),
+        ("[]", Expected::Item("type")),
+        ("[T]", Expected::Item("type")),
+        ("[T,] /*tail*/", Expected::Item("type")),
+        ("[T T] A", Expected::Token(&Token::Comma)),
+        ("[T,,U] A", Expected::Item("identifier")),
+        ("[T, (Bad)] (T) -> T", Expected::Item("identifier")),
+        ("[T, {x: T}] {x: T}", Expected::Item("identifier")),
+        ("[T, \"bad\"] \"ok\"", Expected::Item("identifier")),
+        ("[T, -1/2] -1/2", Expected::Item("identifier")),
+        ("[T] = A", Expected::Item("type")),
+        ("[T] [Bad] A", Expected::Item("type")),
+        ("[T] | A", Expected::Item("type")),
     ] {
         let cst = checked(source);
         assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
@@ -183,7 +179,7 @@ fn incomplete_parameter_lists_and_types_recover_without_synthetic_nodes() {
             "{source:?}"
         );
     }
-    for source in ["<T>", "<>", "<T,> /*tail*/"] {
+    for source in ["[T]", "[]", "[T,] /*tail*/"] {
         let cst = checked(source);
         assert!(child(&cst, annotation(&cst), CstKind::Type).is_none());
     }
@@ -193,10 +189,10 @@ fn incomplete_parameter_lists_and_types_recover_without_synthetic_nodes() {
         assert!(child(&cst, cst.root(), CstKind::TypeAnnotation).is_none());
     }
     for (source, kind) in [
-        ("<T (T) -> T", CstKind::FunctionType),
-        ("<T {x: T}", CstKind::Record),
-        ("<T \"ok\"", CstKind::StringLiteralType),
-        ("<T -1/2", CstKind::NumericLiteralType),
+        ("[T, (Bad)] (T) -> T", CstKind::FunctionType),
+        ("[T, {x: T}] {x: T}", CstKind::Record),
+        ("[T, \"bad\"] \"ok\"", CstKind::StringLiteralType),
+        ("[T, -1/2] -1/2", CstKind::NumericLiteralType),
     ] {
         let cst = checked(source);
         let ty = child(&cst, annotation(&cst), CstKind::Type).unwrap();
@@ -207,12 +203,11 @@ fn incomplete_parameter_lists_and_types_recover_without_synthetic_nodes() {
 #[test]
 fn immutable_prefix_recognition_preserves_equals_and_type_definition_body_rules() {
     for (source, boundary, errors) in [
-        ("<T> (T) -> T = remaining", Token::Equals, 0),
-        ("<T> (type Alias = T, U) = remaining", Token::Equals, 0),
-        ("<T> (type Alias) = remaining", Token::Equals, 0),
-        ("<T> = remaining", Token::Equals, 1),
-        ("<T>, A", Token::Comma, 1),
-        ("<T>> A", Token::GreaterThan, 1),
+        ("[T] (T) -> T = remaining", Token::Equals, 0),
+        ("[T] (type Alias = T, U) = remaining", Token::Equals, 0),
+        ("[T] (type Alias) = remaining", Token::Equals, 0),
+        ("[T] = remaining", Token::Equals, 1),
+        ("[T], A", Token::Comma, 1),
     ] {
         let cst = group(lex(source));
         let before = cst.tree(cst.root()).unwrap().to_string();
@@ -227,7 +222,7 @@ fn immutable_prefix_recognition_preserves_equals_and_type_definition_body_rules(
         assert_eq!(cst.source().span_count(), spans);
         assert_eq!(cst.tree(cst.root()).unwrap().to_string(), before);
     }
-    let cst = checked("<T> type Alias = A");
+    let cst = checked("[T] type Alias = A");
     assert!(cst.diagnostics().is_empty());
     let ty = child(&cst, annotation(&cst), CstKind::Type).unwrap();
     let definition = child(&cst, ty, CstKind::TypeDefinition).unwrap();
@@ -254,7 +249,7 @@ fn immutable_prefix_recognition_preserves_equals_and_type_definition_body_rules(
 #[test]
 fn parameter_width_is_iterative_and_prefixes_add_no_type_nesting_cost() {
     let source = format!(
-        "<{}> A",
+        "[{}] A",
         (0..4096)
             .map(|index| format!("T{index},"))
             .collect::<String>()
@@ -269,10 +264,10 @@ fn parameter_width_is_iterative_and_prefixes_add_no_type_nesting_cost() {
         .len(),
         4096
     );
-    for (prefix, suffix) in [("Box<", ">"), ("(", ")"), ("(A) -> ", "")] {
+    for (prefix, suffix) in [("Box[", "]"), ("(", ")"), ("(A) -> ", "")] {
         for depth in [MAX_TYPE_NESTING, MAX_TYPE_NESTING + 1] {
             let cst = checked(&format!(
-                "<T,> {}A{}",
+                "[T,] {}A{}",
                 prefix.repeat(depth),
                 suffix.repeat(depth)
             ));
@@ -282,7 +277,11 @@ fn parameter_width_is_iterative_and_prefixes_add_no_type_nesting_cost() {
             );
         }
     }
-    let cst = checked(&format!("<T{} (T) -> T", "<Bad".repeat(4096)));
+    let cst = checked(&format!(
+        "[T{}{}] (T) -> T",
+        "[Bad".repeat(4096),
+        "]".repeat(4096)
+    ));
     assert_eq!(cst.diagnostics().len(), 1);
     let ty = child(&cst, annotation(&cst), CstKind::Type).unwrap();
     child(&cst, ty, CstKind::FunctionType).unwrap();
@@ -291,10 +290,10 @@ fn parameter_width_is_iterative_and_prefixes_add_no_type_nesting_cost() {
 #[test]
 fn all_utf8_annotation_truncations_preserve_the_source() {
     for source in [
-        " /*é🦀*/ <T, U,> (Box<T>, (T) -> U) -> {value: U, ..} //tail",
-        "<T> type Alias<U> = (T, U) -> \"ok\" | -1/0",
-        "<T> [type Alias = T | [T], \"é\\q\", (T) -> [T],] //tail",
-        "<T: Box<A>> [Bad] (T) -> U",
+        " /*é🦀*/ [T, U,] (Box[T], (T) -> U) -> {value: U, ..} //tail",
+        "[T] type Alias[U] = (T, U) -> \"ok\" | -1/0",
+        "[T] [type Alias = T | [T], \"é\\q\", (T) -> [T],] //tail",
+        "[T: Box[A]] [Bad] (T) -> U",
     ] {
         for end in 0..=source.len() {
             if source.is_char_boundary(end) {
@@ -309,10 +308,10 @@ proptest! {
     fn generated_annotation_prefixes_preserve_names_and_full_types(
         parameters in prop::option::of(prop::collection::vec(prop::sample::select(vec!["T", "U", "_X", "forall"]), 0..8)),
         trailing in any::<bool>(),
-        body in prop::sample::select(vec!["A", "module::Box<T>", "A | B & C", "()", "(A, B,)", "(T, (T) -> Box<U>, type Alias = Box<T, U>,)", "{value: T, ..}", "\"ok\"", "-1/0", "(T) -> T | U", "type Alias<U> = Box<T, U>"]),
+        body in prop::sample::select(vec!["A", "module::Box[T]", "A | B & C", "()", "(A, B,)", "(T, (T) -> Box[U], type Alias = Box[T, U],)", "{value: T, ..}", "\"ok\"", "-1/0", "(T) -> T | U", "type Alias[U] = Box[T, U]"]),
     ) {
         let prefix = parameters.as_ref().map(|names|
-            format!("< /*params*/ {}{} > ", names.join(" /*sep*/ , "), if trailing && !names.is_empty() { "," } else { "" })
+            format!("[ /*params*/ {}{} ] ", names.join(" /*sep*/ , "), if trailing && !names.is_empty() { "," } else { "" })
         ).unwrap_or_default();
         let source = format!(" /*lead*/ {prefix}{body} /*tail*/");
         let cst = checked(&source);

@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use super::{Event, GrammarKind, Recovery};
 use crate::cst::CstKind;
-use crate::parser::tests::assert_parse_with;
+use crate::parser::tests::{assert_parse_with, bracket_group};
 use crate::parser::{Cursor, Expected, ParseError};
 use crate::source::Span;
 use crate::token::{Delimiter, NumericLiteral, Token};
@@ -48,11 +48,19 @@ fn elements(cst: &Cst, tuple: crate::source::CstId) -> Vec<crate::source::CstId>
 }
 
 #[test]
-fn brackets_are_not_type_atoms_or_reference_suffixes() {
-    for source in ["[]", "[A]", "[A, B]", "A[B]", "Box<[A]>", "type L<T> = [T]"] {
+fn bracket_groups_are_not_type_atoms_and_angles_do_not_supply_generics() {
+    for source in [
+        "[]",
+        "[A]",
+        "[A, B]",
+        "Box[[A]]",
+        "type L[T] = [T]",
+        "Box<A>",
+        "type L<T>",
+    ] {
         assert!(!checked(source).diagnostics().is_empty(), "{source:?}");
     }
-    assert!(checked("Box<(A, B)>").diagnostics().is_empty());
+    assert!(checked("Box[(A, B)]").diagnostics().is_empty());
 }
 
 #[test]
@@ -84,13 +92,13 @@ fn string_literal_types_are_valid_in_every_type_position() {
         r#""quote: \" slash: \\ newline: \n return: \r tab: \t nul: \0""#,
         r#""open" | "closed""#,
         r#""tag" & Named"#,
-        r#"Box<"tag", ("open" | "closed"),>"#,
+        r#"Box["tag", ("open" | "closed"),]"#,
         r#"("first", "second",)"#,
-        r#"module::Foo<"tag">("value",)"#,
-        r#"type Tag<T>("header",) = "body""#,
+        r#"module::Foo["tag"]("value",)"#,
+        r#"type Tag[T]("header",) = "body""#,
         r#"{ kind: "circle", radius: Number, nested: { kind: "point" } }"#,
-        r#"Box<type Tag = "a" | "b">"#,
-        r#"A<"x,y>",B>"#,
+        r#"Box[type Tag = "a" | "b"]"#,
+        r#"A["x,y>",B]"#,
     ] {
         assert!(checked(source).diagnostics().is_empty(), "{source:?}");
     }
@@ -107,8 +115,8 @@ fn string_literal_types_are_valid_in_every_type_position() {
     for source in [
         r#"{ "kind": "circle" }"#,
         r#"type "name" = A"#,
-        r#"type Tag<"parameter"> = A"#,
-        r#""tag"<A>"#,
+        r#"type Tag["parameter"] = A"#,
+        r#""tag"[A]"#,
         r#""tag"::Name"#,
         r#""tag"(A)"#,
     ] {
@@ -235,9 +243,9 @@ fn malformed_strings_remain_literal_types_with_only_their_lexical_errors() {
 #[test]
 fn string_type_recovery_retains_later_operands_arguments_and_properties() {
     for (source, expected, count) in [
-        (r#"Box<"a" "b">"#, Expected::Token(&Token::Comma), 2),
+        (r#"Box["a" "b"]"#, Expected::Token(&Token::Comma), 2),
         (r#"("a" "b",)"#, Expected::Token(&Token::Comma), 2),
-        (r#"Box<"a" |, "b">"#, Expected::Item("type"), 2),
+        (r#"Box["a" |, "b"]"#, Expected::Item("type"), 2),
         (r#"("a" & , "b")"#, Expected::Item("type"), 2),
         (r#"{ kind: , next: "ok" }"#, Expected::Item("type"), 1),
         (
@@ -305,12 +313,12 @@ fn numeric_literal_types_are_valid_in_every_type_position_without_value_checks()
         "-001/002",
         "1/0",
         "-0/000",
-        "Box<42, -1.5, -1/2,>",
+        "Box[42, -1.5, -1/2,]",
         "(42, -1.5, -1/2,)",
-        "module::Foo<-1/2>(42,)",
-        "type Tag<T>(-1.5,) = -1/2",
+        "module::Foo[-1/2](42,)",
+        "type Tag[T](-1.5,) = -1/2",
         "{ code: 200, nested: { scale: -1/2 }, .. }",
-        r#"Box<type Tag = -1 | "none">"#,
+        r#"Box[type Tag = -1 | "none"]"#,
     ] {
         assert!(checked(source).diagnostics().is_empty(), "{source:?}");
     }
@@ -334,8 +342,8 @@ fn numeric_literal_types_are_valid_in_every_type_position_without_value_checks()
         "--42",
         "{ 42: A }",
         "type 42 = A",
-        "type Tag<-1.5> = A",
-        "42<A>",
+        "type Tag[-1.5] = A",
+        "42[A]",
         "-1.5::Name",
         "-1/2(A)",
     ] {
@@ -459,9 +467,9 @@ fn numeric_literal_operands_follow_precedence_and_definition_body_association() 
 #[test]
 fn numeric_type_recovery_retains_later_operands_arguments_and_properties() {
     for (source, expected, count) in [
-        ("Box<42 -1.5>", Expected::Token(&Token::Comma), 2),
+        ("Box[42 -1.5]", Expected::Token(&Token::Comma), 2),
         ("(-1.5 -1/2,)", Expected::Token(&Token::Comma), 2),
-        ("Box<-1/2 |, 42>", Expected::Item("type"), 2),
+        ("Box[-1/2 |, 42]", Expected::Item("type"), 2),
         ("(42 & , -1.5)", Expected::Item("type"), 2),
         ("{ code: , next: -1/2 }", Expected::Item("type"), 1),
         ("{ code 42, next: -1.5 }", Expected::Token(&Token::Colon), 2),
@@ -489,7 +497,7 @@ fn numeric_type_recovery_retains_later_operands_arguments_and_properties() {
 
 #[test]
 fn literal_types_add_no_recursive_nesting_cost_and_truncate_losslessly() {
-    for (prefix, suffix) in [("Box<", ">"), ("(", ")"), ("{x:", "}"), ("type T = ", "")] {
+    for (prefix, suffix) in [("Box[", "]"), ("(", ")"), ("{x:", "}"), ("type T = ", "")] {
         for spelling in [r#""tag""#, "-42", "-001.0200", "-1/0"] {
             for depth in [crate::MAX_TYPE_NESTING, crate::MAX_TYPE_NESTING + 1] {
                 let cst = checked(&format!(
@@ -506,12 +514,12 @@ fn literal_types_add_no_recursive_nesting_cost_and_truncate_losslessly() {
     }
     for source in [
         r#" /*é🦀*/ type Status = "open" | "closed" & Named"#,
-        r#"Box<"é🦀 \" \\ \n", {kind: "circle"}, ("a", "b",)>"#,
+        r#"Box["é🦀 \" \\ \n", {kind: "circle"}, ("a", "b",)]"#,
         "{ kind: \"broken\n, next: \"ok\" }",
         r#" /*é🦀*/ type Code = -42 | -001.0200 & Number | -1/0"#,
-        r#"Box<-001/002, {code: 200}, (-42, "tag",)>"#,
-        "Box<1.2.3, {code: --1}, 1 / 2>",
-        "Box<- /*é*/ 001 / /*🦀*/ 002, {code: - /*é*/, next: 7 / /*🦀*/ }>",
+        r#"Box[-001/002, {code: 200}, (-42, "tag",)]"#,
+        "Box[1.2.3, {code: --1}, 1 / 2]",
+        "Box[- /*é*/ 001 / /*🦀*/ 002, {code: - /*é*/, next: 7 / /*🦀*/ }]",
     ] {
         for end in 0..=source.len() {
             if source.is_char_boundary(end) {
@@ -526,18 +534,18 @@ fn trailing_commas_are_valid_in_every_list_form_without_changing_singleton_meani
     for source in [
         "(A,)",
         "(A, B,)",
-        "Foo<A, B,>",
+        "Foo[A, B,]",
         "Foo(A, B,)",
-        "Foo<A,>::Bar<B,>(C, type D,)",
-        "type Foo<A, B,>(C, type D,)",
-        "(type Foo<A,>(A,) = Bar<B,>(C,),)",
+        "Foo[A,]::Bar[B,](C, type D,)",
+        "type Foo[A, B,](C, type D,)",
+        "(type Foo[A,](A,) = Bar[B,](C,),)",
         "((type Foo,),)",
     ] {
         assert!(checked(source).diagnostics().is_empty(), "{source:?}");
     }
     for source in [
-        "type Foo<A, B,>(C, type D,)",
-        "(type Foo<A,>(A,) = Bar<B,>(C,),)",
+        "type Foo[A, B,](C, type D,)",
+        "(type Foo[A,](A,) = Bar[B,](C,),)",
         "((type Foo,),)",
     ] {
         assert!(
@@ -559,18 +567,18 @@ fn trailing_commas_are_valid_in_every_list_form_without_changing_singleton_meani
 #[test]
 fn trailing_commas_do_not_allow_empty_elements_repeated_commas_or_missing_operands() {
     for source in [
-        "Foo<>",
-        "Foo<,>",
-        "Foo<A,,>",
+        "Foo[]",
+        "Foo[,]",
+        "Foo[A,,]",
         "(,)",
         "(A,,)",
         "Foo(,)",
-        "type Foo<,>",
-        "type Foo<A,,>",
+        "type Foo[,]",
+        "type Foo[A,,]",
         "type Foo(,)",
         "A,",
-        "Foo<A |,>",
-        "Foo<A &,>",
+        "Foo[A |,]",
+        "Foo[A &,]",
         "(A |,)",
         "(A &,)",
     ] {
@@ -589,14 +597,14 @@ fn trailing_commas_do_not_allow_empty_elements_repeated_commas_or_missing_operan
 #[test]
 fn trailing_comma_tokens_stay_under_their_own_list_without_extra_elements() {
     let cst = assert_parse_with(
-        " /*é*/ type Foo<T,> ( Bar<A,>(B,), ) = Baz<C,>",
+        " /*é*/ type Foo[T,] ( Bar[A,](B,), ) = Baz[C,]",
         parse_type_definition,
     );
     assert!(cst.diagnostics().is_empty());
     let definition = child(&cst, cst.root(), CstKind::TypeDefinition);
     let parameters = child(&cst, definition, CstKind::TypeParameters);
     assert_eq!(
-        cst.node(parameters)
+        cst.node(bracket_group(&cst, parameters))
             .unwrap()
             .children()
             .iter()
@@ -607,7 +615,7 @@ fn trailing_comma_tokens_stay_under_their_own_list_without_extra_elements() {
     let tuple = child(&cst, definition, CstKind::Tuple);
     let items = elements(&cst, tuple);
     assert_eq!(items.len(), 1);
-    assert_eq!(cst.source().slice(items[0]), Some(" Bar<A,>(B,)"));
+    assert_eq!(cst.source().slice(items[0]), Some(" Bar[A,](B,)"));
     let group = cst.node(cst.node(tuple).unwrap().children()[0]).unwrap();
     assert_eq!(
         group
@@ -625,14 +633,12 @@ fn trailing_comma_tokens_stay_under_their_own_list_without_extra_elements() {
 #[test]
 fn trailing_commas_after_recovery_preserve_focused_errors_and_later_items() {
     for (source, expected) in [
-        ("Foo<A B,>", Expected::Token(&Token::Comma)),
-        ("Foo<A,,B,>", Expected::Item("type")),
+        ("Foo[A B,]", Expected::Token(&Token::Comma)),
+        ("Foo[A,,B,]", Expected::Item("type")),
         ("(A B,)", Expected::Token(&Token::Comma)),
-        ("type Foo<T U,> = X", Expected::Token(&Token::Comma)),
-        ("type Foo<T,,U,> = X", Expected::Item("identifier")),
-        ("type Foo<T,() = X", Expected::Token(&Token::GreaterThan)),
-        ("Foo<A,", Expected::Token(&Token::GreaterThan)),
-        ("type Foo<T,", Expected::Token(&Token::GreaterThan)),
+        ("type Foo[T U,] = X", Expected::Token(&Token::Comma)),
+        ("type Foo[T,,U,] = X", Expected::Item("identifier")),
+        ("type Foo[T,(),] = X", Expected::Item("identifier")),
     ] {
         let cst = checked(source);
         assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
@@ -641,15 +647,21 @@ fn trailing_commas_after_recovery_preserve_focused_errors_and_later_items() {
             crate::diagnostic::DiagnosticKind::ExpectedSyntax { expected }
         );
     }
-    for source in ["Foo<A B,", "type Foo<T U,"] {
+    for (source, count) in [
+        ("Foo[A,", 1),
+        ("type Foo[T,", 1),
+        ("Foo[A B,", 2),
+        ("type Foo[T U,", 2),
+    ] {
         let cst = checked(source);
-        assert_eq!(cst.diagnostics().len(), 2, "{source:?}");
-        assert_eq!(
-            cst.diagnostics()[1].kind,
-            crate::diagnostic::DiagnosticKind::ExpectedSyntax {
-                expected: Expected::Token(&Token::GreaterThan)
+        assert_eq!(cst.diagnostics().len(), count, "{source:?}");
+        assert!(matches!(
+            cst.diagnostics().last().unwrap().kind,
+            crate::diagnostic::DiagnosticKind::MissingClosingDelimiter {
+                delimiter: Delimiter::Bracket,
+                ..
             }
-        );
+        ));
     }
     for source in ["(A,", "(type A,"] {
         let cst = checked(source);
@@ -663,7 +675,7 @@ fn trailing_commas_after_recovery_preserve_focused_errors_and_later_items() {
 
 #[test]
 fn trailing_commas_do_not_change_depth_accounting_or_skip_safety() {
-    for (prefix, suffix) in [("Foo<", ",>"), ("Foo(", ",)")] {
+    for (prefix, suffix) in [("Foo[", ",]"), ("Foo(", ",)")] {
         for depth in [crate::MAX_TYPE_NESTING, crate::MAX_TYPE_NESTING + 1, 4096] {
             let source = format!("{}A{}", prefix.repeat(depth), suffix.repeat(depth));
             let cst = checked(&source);
@@ -687,7 +699,7 @@ fn trailing_commas_do_not_change_depth_accounting_or_skip_safety() {
 
 #[test]
 fn empty_tuples_keep_real_delimiters_and_trivia_without_synthetic_elements() {
-    for source in ["()", "( /*é🦀*/ )", "(())", "Box<()>", "() & A | ((), B)"] {
+    for source in ["()", "( /*é🦀*/ )", "(())", "Box[()]", "() & A | ((), B)"] {
         assert!(checked(source).diagnostics().is_empty(), "{source:?}");
     }
     let cst = checked("( /*é🦀*/ )");
@@ -711,7 +723,7 @@ fn empty_tuples_keep_real_delimiters_and_trivia_without_synthetic_elements() {
 
 #[test]
 fn reference_tuple_suffixes_attach_after_the_entire_qualified_path() {
-    let source = " /*lead*/ module::Outer<A>::Inner<B> /*suffix*/ (Quxx, type Foo, ()) //tail";
+    let source = " /*lead*/ module::Outer[A]::Inner[B] /*suffix*/ (Quxx, type Foo, ()) //tail";
     let cst = checked(source);
     assert!(cst.diagnostics().is_empty());
     let ty = child(&cst, cst.root(), CstKind::Type);
@@ -735,7 +747,7 @@ fn reference_tuple_suffixes_attach_after_the_entire_qualified_path() {
         "Corge(Quxx, Foo)",
         "Foo()",
         "Foo (Bar)",
-        "Box<Foo(Bar), ()>",
+        "Box[Foo(Bar), ()]",
         "(A (B, C), D)",
         "Foo(A) & Bar(B) | Baz()",
     ] {
@@ -754,7 +766,7 @@ fn tuple_suffixes_are_optional_once_only_and_not_per_segment_or_general_postfix(
     for source in [
         "Foo(A)(B)",
         "Foo(A)::Bar",
-        "Foo(A)<B>",
+        "Foo(A)[B]",
         "(Foo)(Bar)",
         "()(A)",
     ] {
@@ -796,7 +808,7 @@ fn reference_suffix_recovery_keeps_later_elements_and_path_errors_local() {
             count
         );
     }
-    for source in ["Foo(A, /*é*/", "Outer<Foo((A,B],D), Next>"] {
+    for source in ["Foo(A, /*é*/", "Outer[Foo((A,B],D), Next]"] {
         assert!(!checked(source).diagnostics().is_empty());
     }
 }
@@ -818,7 +830,7 @@ fn suffix_tuple_nesting_shares_the_existing_budget_and_recognition_stays_immutab
         ")".repeat(4096)
     );
     assert_eq!(checked(&source).diagnostics().len(), 1);
-    let cst = group(lex("A<B>::C /*suffix*/ ((), type D), Next"));
+    let cst = group(lex("A[B]::C /*suffix*/ ((), type D), Next"));
     let before = cst.tree(cst.root()).unwrap().to_string();
     let spans = cst.source().span_count();
     let mut cursor = Cursor::new(&cst, cst.root()).unwrap();
@@ -900,13 +912,13 @@ fn intersections_accept_declarations_and_preserve_greedy_definition_bodies() {
     }
     for source in [
         "type A & type B | type C",
-        "Box<type A & B, C | D & E>",
+        "Box[type A & B, C | D & E]",
         "(A & B | C, type D = E | F & G)",
         "(A, B) & (C, D)",
     ] {
         assert!(checked(source).diagnostics().is_empty(), "{source:?}");
     }
-    let cst = assert_parse_with("type T<A> = A & B | C", parse_type_definition);
+    let cst = assert_parse_with("type T[A] = A & B | C", parse_type_definition);
     assert!(cst.diagnostics().is_empty());
     let definition = child(&cst, cst.root(), CstKind::TypeDefinition);
     let rhs = child(&cst, definition, CstKind::Type);
@@ -924,7 +936,7 @@ fn missing_intersection_operands_preserve_unions_and_enclosing_list_boundaries()
     for (source, expected) in [
         ("A &", Expected::Item("type")),
         ("A && B", Expected::EndOfInput),
-        ("Box<A &, B>", Expected::Item("type")),
+        ("Box[A &, B]", Expected::Item("type")),
         ("(A &, B)", Expected::Item("type")),
         ("(A &)", Expected::Item("type")),
         ("A & | B", Expected::Item("type")),
@@ -933,8 +945,8 @@ fn missing_intersection_operands_preserve_unions_and_enclosing_list_boundaries()
         ("A:: & B", Expected::Item("identifier")),
         ("A & type", Expected::Item("identifier")),
         (
-            "A & type Bad<T & type Good",
-            Expected::Token(&Token::GreaterThan),
+            "A & type Bad[T, ()] & type Good",
+            Expected::Item("identifier"),
         ),
     ] {
         let cst = checked(source);
@@ -961,7 +973,7 @@ fn missing_intersection_operands_preserve_unions_and_enclosing_list_boundaries()
         "A & [B,,]",
         "A & @ & B",
         "(A &",
-        "A & type Bad<@ <X & type Good",
+        "A & type Bad[@ [X & type Good",
     ] {
         assert!(!checked(source).diagnostics().is_empty());
     }
@@ -981,22 +993,22 @@ fn long_intersections_and_mixed_chains_do_not_consume_the_nesting_budget() {
     }
     let source = format!(
         "{}A & B | C{}",
-        "Box<".repeat(crate::MAX_TYPE_NESTING),
-        ">".repeat(crate::MAX_TYPE_NESTING)
+        "Box[".repeat(crate::MAX_TYPE_NESTING),
+        "]".repeat(crate::MAX_TYPE_NESTING)
     );
     assert!(checked(&source).diagnostics().is_empty());
 }
 
 #[test]
 fn tuples_parse_references_declarations_and_unions_as_full_elements() {
-    let source = " /*lead*/ (Foo, type Bar<A>, Baz | Qux) //tail";
+    let source = " /*lead*/ (Foo, type Bar[A], Baz | Qux) //tail";
     let cst = checked(source);
     assert!(cst.diagnostics().is_empty());
     let ty = child(&cst, cst.root(), CstKind::Type);
     let tuple = child(&cst, ty, CstKind::Tuple);
     assert_eq!(
         cst.source().slice(tuple),
-        Some("(Foo, type Bar<A>, Baz | Qux)")
+        Some("(Foo, type Bar[A], Baz | Qux)")
     );
     let items = elements(&cst, tuple);
     assert_eq!(
@@ -1004,7 +1016,7 @@ fn tuples_parse_references_declarations_and_unions_as_full_elements() {
             .iter()
             .map(|id| cst.source().slice(*id).unwrap())
             .collect::<Vec<_>>(),
-        ["Foo", " type Bar<A>", " Baz | Qux"]
+        ["Foo", " type Bar[A]", " Baz | Qux"]
     );
     assert!(
         items
@@ -1022,14 +1034,14 @@ fn tuples_parse_references_declarations_and_unions_as_full_elements() {
             .starts_with("Tuple\n  Group(Parenthesis)\n")
     );
 
-    for source in ["(Foo)", "((Foo))", "(type Bar<A>)", "(A | B)"] {
+    for source in ["(Foo)", "((Foo))", "(type Bar[A])", "(A | B)"] {
         let cst = checked(source);
         assert!(cst.diagnostics().is_empty());
         let ty = child(&cst, cst.root(), CstKind::Type);
         let tuple = child(&cst, ty, CstKind::Tuple);
         assert_eq!(elements(&cst, tuple).len(), 1);
     }
-    let cst = assert_parse_with("((type Bar<A> = (B, C)))", parse_type_definition);
+    let cst = assert_parse_with("((type Bar[A] = (B, C)))", parse_type_definition);
     assert!(cst.diagnostics().is_empty());
     let tuple = child(&cst, cst.root(), CstKind::Tuple);
     assert_eq!(elements(&cst, tuple).len(), 1);
@@ -1075,7 +1087,7 @@ fn tuple_commas_end_definition_bodies_without_flattening_nested_associations() {
             ]),
         ),
         (
-            "Box<(A, type B = (C, D)), E>",
+            "Box[(A, type B = (C, D)), E]",
             Shape::Ref(vec![
                 Shape::Tuple(vec![
                     Shape::Ref(vec![]),
@@ -1139,7 +1151,7 @@ fn tuple_recovery_retains_later_elements_and_keeps_nested_commas_local() {
         "(A, (B, C], D)",
         "(A, /*🦀*/",
         "(A, @, B)",
-        "Box<(A,, B), C>",
+        "Box[(A,, B), C]",
     ] {
         assert!(!checked(source).diagnostics().is_empty());
     }
@@ -1184,7 +1196,7 @@ fn tuple_width_is_iterative_and_depth_budget_is_restored_between_elements() {
 
 #[test]
 fn tuple_recognition_consumes_one_group_without_mutating_the_grouped_tree() {
-    let source = " /*é*/ (Foo, type Bar<A>, Baz | Qux), Next";
+    let source = " /*é*/ (Foo, type Bar[A], Baz | Qux), Next";
     let cst = group(lex(source));
     let before = cst.tree(cst.root()).unwrap().to_string();
     let spans = cst.source().span_count();
@@ -1233,9 +1245,9 @@ fn enum_variants_are_bodyless_definitions_under_a_flat_union() {
     }
     for source in [
         "type true",
-        "type tag<T>",
-        "Box<type bar>",
-        "Box<A | type bad = B | C, (type other)>",
+        "type tag[T]",
+        "Box[type bar]",
+        "Box[A | type bad = B | C, (type other)]",
     ] {
         assert!(checked(source).diagnostics().is_empty(), "{source:?}");
     }
@@ -1246,7 +1258,7 @@ fn enum_variants_are_bodyless_definitions_under_a_flat_union() {
     );
     // Identifier-only parameter declarations remain a different grammar.
     assert!(
-        !parse_type_definition(lex("type F<type bad> = T"))
+        !parse_type_definition(lex("type F[type bad] = T"))
             .diagnostics()
             .is_empty()
     );
@@ -1290,8 +1302,8 @@ fn parentheses_preserve_associations_group_identity_and_local_delimiters() {
         "(A | B) | C",
         "A | (B | C)",
         "(((A)))",
-        "Box<(A | B), (type tag<T>)>",
-        "(type F<T> = A | B)",
+        "Box[(A | B), (type tag[T])]",
+        "(type F[T] = A | B)",
     ] {
         let cst = checked(source);
         assert!(cst.diagnostics().is_empty(), "{source:?}");
@@ -1306,7 +1318,7 @@ fn parentheses_preserve_associations_group_identity_and_local_delimiters() {
             }
         }
     }
-    for source in ["(type tag)", "((type F<T> = A | B))"] {
+    for source in ["(type tag)", "((type F[T] = A | B))"] {
         let cst = assert_parse_with(source, parse_type_definition);
         assert!(cst.diagnostics().is_empty(), "{source:?}");
     }
@@ -1322,20 +1334,20 @@ fn missing_union_operands_recover_without_consuming_enclosing_punctuation() {
     for source in [
         "A |",
         "A || B",
-        "Box<A |, B>",
+        "Box[A |, B]",
         "(A |)",
         "A | type",
-        "A | type Bad<T | type Good",
+        "A | type Bad[T, ()] | type Good",
     ] {
         let cst = checked(source);
         assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
     }
-    let cst = checked("Box<A |, B>");
+    let cst = checked("Box[A |, B]");
     let ty = child(&cst, cst.root(), CstKind::Type);
     let reference = child(&cst, ty, CstKind::TypeRef);
     let segment = child(&cst, reference, CstKind::TypeSegment);
     let arguments = child(&cst, segment, CstKind::GenericArguments);
-    let types: Vec<_> = operands(&cst, arguments)
+    let types: Vec<_> = operands(&cst, bracket_group(&cst, arguments))
         .into_iter()
         .filter(|id| cst.node(*id).unwrap().kind() == CstKind::Type)
         .collect();
@@ -1377,9 +1389,9 @@ fn long_unions_and_deep_mixed_forms_have_bounded_recursive_recognition() {
     }
     for source in [
         format!("{}A{}", "(".repeat(4096), ")".repeat(4096)),
-        format!("{}A{}", "Box<".repeat(4096), ">".repeat(4096)),
+        format!("{}A{}", "Box[".repeat(4096), "]".repeat(4096)),
         format!("{}A", "type T = ".repeat(4096)),
-        format!("{}A{}", "Box<(type T = ".repeat(40), ")>".repeat(40)),
+        format!("{}A{}", "Box[(type T = ".repeat(40), ")]".repeat(40)),
     ] {
         let cst = checked(&source);
         assert_eq!(cst.diagnostics().len(), 1);
@@ -1391,7 +1403,7 @@ fn long_unions_and_deep_mixed_forms_have_bounded_recursive_recognition() {
     for depth in [crate::MAX_TYPE_NESTING, crate::MAX_TYPE_NESTING + 1] {
         for source in [
             format!("{}A{}", "(".repeat(depth), ")".repeat(depth)),
-            format!("{}A{}", "Box<".repeat(depth), ">".repeat(depth)),
+            format!("{}A{}", "Box[".repeat(depth), "]".repeat(depth)),
             format!("{}A", "type T = ".repeat(depth)),
         ] {
             let cst = checked(&source);
@@ -1402,15 +1414,15 @@ fn long_unions_and_deep_mixed_forms_have_bounded_recursive_recognition() {
         }
     }
     let cst = checked(&format!(
-        "Box<{}A{}, (type Done = B | C)>",
+        "Box[{}A{}, (type Done = B | C)]",
         "(".repeat(4096),
         ")".repeat(4096)
     ));
     assert_eq!(cst.diagnostics().len(), 1); // The rejected first argument restores the budget.
     let missing = checked(&format!(
         "{}type Tag ={}",
-        "Box<".repeat(crate::MAX_TYPE_NESTING),
-        ">".repeat(crate::MAX_TYPE_NESTING)
+        "Box[".repeat(crate::MAX_TYPE_NESTING),
+        "]".repeat(crate::MAX_TYPE_NESTING)
     ));
     assert_eq!(missing.diagnostics().len(), 1);
     assert_eq!(
@@ -1425,16 +1437,16 @@ fn long_unions_and_deep_mixed_forms_have_bounded_recursive_recognition() {
 fn truncations_preserve_nested_union_and_definition_sources() {
     for source in [
         " /*é🦀*/ type boolean = (type true) | (type false)",
-        "Box<(A | type B = (C | D)), type E> //tail",
-        "(A | type B<T | (type C = D)",
-        " /*é🦀*/ (Foo, type Bar<A>, Baz | Qux) //tail",
-        "Box<(type A = B | C, (D, E)), type F>",
-        " /*é🦀*/ A & (type B<T> = C | D & E) | F //tail",
-        "Box<(A & type B = C | D, E & F), G & H>",
-        " /*é🦀*/ type Foo<A, B>(Bar, type Baz) = Corge(Quxx, Foo)",
-        "module::Foo<A>((), type Baz(Qux) = Corge()) & Bar() | () //tail",
-        " /*é🦀*/ type Foo<A, B,>(Bar<C,>(D,), type Baz,) = Corge(Quxx, Foo,)",
-        "((type Foo<A,>(type Bar(B,),) = Baz<C,>,),) //tail",
+        "Box[(A | type B = (C | D)), type E] //tail",
+        "(A | type B[T | (type C = D)",
+        " /*é🦀*/ (Foo, type Bar[A], Baz | Qux) //tail",
+        "Box[(type A = B | C, (D, E)), type F]",
+        " /*é🦀*/ A & (type B[T] = C | D & E) | F //tail",
+        "Box[(A & type B = C | D, E & F), G & H]",
+        " /*é🦀*/ type Foo[A, B](Bar, type Baz) = Corge(Quxx, Foo)",
+        "module::Foo[A]((), type Baz(Qux) = Corge()) & Bar() | () //tail",
+        " /*é🦀*/ type Foo[A, B,](Bar[C,](D,), type Baz,) = Corge(Quxx, Foo,)",
+        "((type Foo[A,](type Bar(B,),) = Baz[C,],),) //tail",
     ] {
         for end in 0..=source.len() {
             if source.is_char_boundary(end) {
@@ -1463,9 +1475,13 @@ fn reference_type(tokens: &[&str]) -> bool {
                 || (integer(tokens, position)
                     && (!eat(tokens, position, "/") || integer(tokens, position)))
         } else if eat(tokens, position, "A") {
-            tokens.get(*position) != Some(&"(") || tuple(tokens, position)
+            (tokens.get(*position) != Some(&"[")
+                || (tokens.get(*position + 1) != Some(&"]")
+                    && type_list(tokens, position, "[", "]")))
+                && (tokens.get(*position) != Some(&"(") || tuple(tokens, position))
         } else if eat(tokens, position, "type") {
             eat(tokens, position, "A")
+                && parameters(tokens, position)
                 && (tokens.get(*position) != Some(&"(") || tuple(tokens, position))
                 && (!eat(tokens, position, "=") || ty(tokens, position))
         } else if tokens.get(*position) == Some(&"{") {
@@ -1476,6 +1492,23 @@ fn reference_type(tokens: &[&str]) -> bool {
     }
     fn integer(tokens: &[&str], position: &mut usize) -> bool {
         eat(tokens, position, "0") || eat(tokens, position, "2")
+    }
+    fn parameters(tokens: &[&str], position: &mut usize) -> bool {
+        if !eat(tokens, position, "[") || eat(tokens, position, "]") {
+            return true;
+        }
+        while eat(tokens, position, "A") {
+            if eat(tokens, position, "]") {
+                return true;
+            }
+            if !eat(tokens, position, ",") {
+                break;
+            }
+            if eat(tokens, position, "]") {
+                return true;
+            }
+        }
+        false
     }
     fn record(tokens: &[&str], position: &mut usize) -> bool {
         if !eat(tokens, position, "{") {
@@ -1710,7 +1743,7 @@ impl Shape {
             Self::StringLiteral(spelling) => spelling.clone(),
             Self::NumericLiteral(number) => number.source(if trailing { "/*é*/" } else { "" }),
             Self::Ref(arguments) if arguments.is_empty() => "A".into(),
-            Self::Ref(arguments) => format!("A<{}>", list(arguments)),
+            Self::Ref(arguments) => format!("A[{}]", list(arguments)),
             Self::RefWithTuple(arguments, elements) => format!(
                 "{}{}",
                 Self::Ref(arguments.clone()).source_with_trailing_commas(trailing),
@@ -1920,7 +1953,7 @@ fn lowered(cst: &Cst, id: crate::source::CstId) -> Shape {
             });
             let arguments = arguments
                 .map(|id| {
-                    operands(cst, *id)
+                    operands(cst, bracket_group(cst, *id))
                         .into_iter()
                         .map(|id| lowered(cst, id))
                         .collect()
@@ -2019,7 +2052,7 @@ proptest! {
         } else {
             (format!("-{trivia}{digits}{trivia}/"), Expected::Item("integer"))
         };
-        let source = format!("Box<{partial}{trivia},{trivia}{}>", later.source(trivia));
+        let source = format!("Box[{partial}{trivia},{trivia}{}]", later.source(trivia));
         let cst = checked(&source);
         prop_assert_eq!(cst.diagnostics().len(), 1, "{:?}", source);
         let diagnostic = &cst.diagnostics()[0];
@@ -2029,6 +2062,7 @@ proptest! {
         let reference = child(&cst, ty, CstKind::TypeRef);
         let segment = child(&cst, reference, CstKind::TypeSegment);
         let list = child(&cst, segment, CstKind::GenericArguments);
+        let list = bracket_group(&cst, list);
         let arguments = operands(&cst, list);
         prop_assert_eq!(arguments.len(), 2);
         let incomplete = child(&cst, arguments[0], CstKind::NumericLiteralType);
@@ -2168,17 +2202,34 @@ fn parse_type(cursor: &mut Cursor<'_>, events: &mut Vec<Event>) -> Result<(), Pa
     result
 }
 
-/// Validates successful output independently of the rule implementations and
-/// returns completed nodes in postorder with their nesting depths and ranges.
+/// Validates raw positions in the outer scope and returns its grammar nodes.
+/// Interior events use different raw offsets and are checked by CST assertions.
 fn nodes(events: &[Event], end: usize) -> Vec<(GrammarKind, usize, Range<usize>)> {
     let mut stack = Vec::new();
     let mut result = Vec::new();
     let mut previous = 0;
+    let mut groups = 0;
     for event in events {
+        match *event {
+            Event::GroupStart { position } => {
+                if groups == 0 {
+                    assert!(previous <= position && position < end);
+                    previous = position + 1;
+                }
+                groups += 1;
+                continue;
+            }
+            Event::GroupEnd => {
+                groups -= 1;
+                continue;
+            }
+            _ if groups != 0 => continue,
+            _ => {}
+        }
         let position = match *event {
             Event::Placeholder => continue,
             Event::GroupStart { .. } | Event::GroupEnd | Event::Wrap { .. } => {
-                panic!("fixture uses one cursor scope")
+                unreachable!("skipped group interiors; type grammar does not wrap operands")
             }
             Event::Start { kind, position } => {
                 stack.push((kind, stack.len(), position));
@@ -2195,6 +2246,7 @@ fn nodes(events: &[Event], end: usize) -> Vec<(GrammarKind, usize, Range<usize>)
         previous = position;
     }
     assert!(stack.is_empty(), "successful output must be balanced");
+    assert_eq!(groups, 0);
     assert_eq!(previous, end);
     result
 }
@@ -2271,7 +2323,7 @@ fn qualification_records_a_flat_sequence_of_segments() {
 
 #[test]
 fn every_path_segment_can_have_its_own_generic_arguments() {
-    let tree = group(lex("A<B, C>::D<E>::F"));
+    let tree = group(lex("A[B, C]::D[E]::F"));
     let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
     let mut events = Vec::new();
     parse_type(&mut cursor, &mut events).unwrap();
@@ -2281,53 +2333,63 @@ fn every_path_segment_can_have_its_own_generic_arguments() {
         .filter(|(kind, depth, _)| *kind == GrammarKind::TypeSegment && *depth == 2)
         .map(|(_, _, range)| text(&tree, &cursor, range.clone()))
         .collect();
-    assert_eq!(outer_segments, ["A<B, C>", "D<E>", "F"]);
+    assert_eq!(outer_segments, ["A[B, C]", "D[E]", "F"]);
     let arguments: Vec<_> = parsed
         .iter()
         .filter(|(kind, _, _)| *kind == GrammarKind::GenericArguments)
         .map(|(_, _, range)| text(&tree, &cursor, range.clone()))
         .collect();
-    assert_eq!(arguments, ["<B, C>", "<E>"]);
-    let types: Vec<_> = parsed
-        .iter()
-        .filter(|(kind, depth, _)| *kind == GrammarKind::Type && *depth == 4)
-        .map(|(_, _, range)| text(&tree, &cursor, range.clone()))
+    assert_eq!(arguments, ["[B, C]", "[E]"]);
+    let cst = checked("A[B, C]::D[E]::F");
+    let types: Vec<_> = crate::parser::tests::grammar_nodes(&cst)
+        .into_iter()
+        .filter(|id| cst.node(*id).unwrap().kind() == CstKind::GenericArguments)
+        .flat_map(|id| operands(&cst, bracket_group(&cst, id)))
+        .map(|id| cst.source().slice(id).unwrap())
         .collect();
     assert_eq!(types, ["B", " C", "E"]);
 }
 
 #[test]
 fn generic_arguments_recurse_into_qualified_types_and_consume_their_own_closers() {
-    let source = "Outer<module::Inner<A<B>>, Pair<C, D>>::Tail<E>> next";
+    let source = "Outer[module::Inner[A[B]], Pair[C, D]]::Tail[E]] next";
     let tree = group(lex(source));
     let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
     let mut events = Vec::new();
     parse_type(&mut cursor, &mut events).unwrap();
     let parsed = nodes(&events, cursor.position());
-    let arguments: Vec<_> = parsed
-        .iter()
-        .filter(|(kind, _, _)| *kind == GrammarKind::GenericArguments)
-        .map(|(_, _, range)| text(&tree, &cursor, range.clone()))
+    assert_eq!(
+        parsed
+            .iter()
+            .filter(|(kind, _, _)| *kind == GrammarKind::GenericArguments)
+            .count(),
+        2
+    );
+    let cst = checked(source.strip_suffix("] next").unwrap());
+    let arguments: Vec<_> = crate::parser::tests::grammar_nodes(&cst)
+        .into_iter()
+        .filter(|id| cst.node(*id).unwrap().kind() == CstKind::GenericArguments)
+        .map(|id| cst.source().slice(id).unwrap())
         .collect();
     assert_eq!(
         arguments,
         [
-            "<B>",
-            "<A<B>>",
-            "<C, D>",
-            "<module::Inner<A<B>>, Pair<C, D>>",
-            "<E>"
+            "[module::Inner[A[B]], Pair[C, D]]",
+            "[A[B]]",
+            "[B]",
+            "[C, D]",
+            "[E]"
         ]
     );
     assert_eq!(
         text(&tree, &cursor, cursor.position()..cursor.children.len()),
-        "> next"
+        "] next"
     );
 }
 
 #[test]
 fn raw_ranges_keep_utf8_comments_and_all_internal_punctuation() {
-    let source = " /*é*/ A /*a*/ < /*b*/ B /*c*/ :: /*d*/ C /*e*/, /*f*/ D /*g*/ > /*h*/ :: /*i*/ E /*tail*/ ";
+    let source = " /*é*/ A /*a*/ [ /*b*/ B /*c*/ :: /*d*/ C /*e*/, /*f*/ D /*g*/ ] /*h*/ :: /*i*/ E /*tail*/ ";
     let tree = group(lex(source));
     let original_ids = tree.node(tree.root()).unwrap().children().to_vec();
     let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
@@ -2348,20 +2410,20 @@ fn raw_ranges_keep_utf8_comments_and_all_internal_punctuation() {
         .collect();
     assert_eq!(
         arguments,
-        ["< /*b*/ B /*c*/ :: /*d*/ C /*e*/, /*f*/ D /*g*/ >"]
+        ["[ /*b*/ B /*c*/ :: /*d*/ C /*e*/, /*f*/ D /*g*/ ]"]
     );
 }
 
 #[test]
 fn a_type_parser_leaves_enclosing_syntax_and_trailing_trivia_to_its_caller() {
-    for suffix in [", B", ">", " = B", " B", " [B]", " /*tail*/ ", " /*é*/"] {
-        let source = format!("A<B>::C{suffix}");
+    for suffix in [", B", "]", " = B", " B", " /*tail*/ ", " /*é*/"] {
+        let source = format!("A[B]::C{suffix}");
         let tree = group(lex(source));
         let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
         let mut events = Vec::new();
         parse_type(&mut cursor, &mut events).unwrap();
         nodes(&events, cursor.position());
-        assert_eq!(text(&tree, &cursor, 0..cursor.position()), "A<B>::C");
+        assert_eq!(text(&tree, &cursor, 0..cursor.position()), "A[B]::C");
         assert_eq!(
             text(&tree, &cursor, cursor.position()..cursor.children.len()),
             suffix
@@ -2371,7 +2433,7 @@ fn a_type_parser_leaves_enclosing_syntax_and_trailing_trivia_to_its_caller() {
 
 #[test]
 fn invalid_type_starts_fail_without_consuming_or_recording_a_node() {
-    for source in ["", " /*é*/ ", "/", "::A", "<A>", "let", "@", "é"] {
+    for source in ["", " /*é*/ ", "/", "::A", "[A]", "let", "@", "é"] {
         let tree = group(lex(source));
         let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
         let expected = cursor.error(Expected::Item("type"));
@@ -2392,18 +2454,16 @@ fn committed_path_and_argument_failures_report_the_first_local_error() {
         ("A::", Expected::Item("identifier"), ""),
         ("A::type", Expected::Item("identifier"), "type"),
         ("A::::B", Expected::Item("identifier"), "::"),
-        ("A<>", Expected::Item("type"), ">"),
-        ("A<B,,>", Expected::Item("type"), ","),
-        ("A<B,,C>", Expected::Item("type"), ","),
-        ("A<B C>", Expected::Token(&Token::Comma), "C"),
-        ("A<", Expected::Item("type"), ""),
-        ("A<B", Expected::Token(&Token::GreaterThan), ""),
-        ("A<B,", Expected::Token(&Token::GreaterThan), ""),
-        ("A<B::>", Expected::Item("identifier"), ">"),
-        ("A<B<C,,>, D>", Expected::Item("type"), ","),
-        ("A<@>", Expected::Item("type"), "@"),
-        ("A<é>", Expected::Item("type"), "é"),
-        ("A<B> :: /*é*/", Expected::Item("identifier"), ""),
+        ("A[]", Expected::Item("type"), ""),
+        ("A[B,,]", Expected::Item("type"), ","),
+        ("A[B,,C]", Expected::Item("type"), ","),
+        ("A[B C]", Expected::Token(&Token::Comma), "C"),
+        ("A[", Expected::Item("type"), ""),
+        ("A[B::]", Expected::Item("identifier"), ""),
+        ("A[B[C,,], D]", Expected::Item("type"), ","),
+        ("A[@]", Expected::Item("type"), "@"),
+        ("A[é]", Expected::Item("type"), "é"),
+        ("A[B] :: /*é*/", Expected::Item("identifier"), ""),
     ] {
         let tree = group(lex(source));
         let diagnostics = tree.diagnostics().to_vec();
@@ -2421,11 +2481,16 @@ fn committed_path_and_argument_failures_report_the_first_local_error() {
         );
         assert_eq!(&source[error.span.range()], focus, "{source:?}");
         if focus.is_empty() {
+            let boundary = if source.ends_with(']') {
+                source.len() - 1
+            } else {
+                source.len()
+            };
             assert_eq!(
                 error.span,
                 Span {
-                    start: source.len(),
-                    end: source.len()
+                    start: boundary,
+                    end: boundary
                 }
             );
         }
@@ -2436,31 +2501,28 @@ fn committed_path_and_argument_failures_report_the_first_local_error() {
 
 #[test]
 fn parsing_a_group_interior_stops_at_its_real_or_recovered_boundary() {
-    for source in ["(A<B>) next", "(A<B>"] {
+    for source in ["(A[B]) next", "(A[B]"] {
         let tree = group(lex(source));
         let parent = tree.node(tree.root()).unwrap().children()[0];
         let mut cursor = Cursor::new(&tree, parent).unwrap();
         let mut events = Vec::new();
         parse_type(&mut cursor, &mut events).unwrap();
         nodes(&events, cursor.position());
-        assert_eq!(text(&tree, &cursor, 0..cursor.position()), "A<B>");
+        assert_eq!(text(&tree, &cursor, 0..cursor.position()), "A[B]");
         assert_eq!(cursor.peek(), None);
     }
-    for source in ["(A<B) next", "(A<B"] {
+    for source in ["(A[B) next", "(A[B"] {
         let tree = group(lex(source));
         let parent = tree.node(tree.root()).unwrap().children()[0];
         let mut cursor = Cursor::new(&tree, parent).unwrap();
         let mut events = Vec::new();
         let mut recovery = Recovery::default();
         super::parse_type(&mut cursor, &mut events, &mut recovery).unwrap();
-        assert_eq!(
-            recovery.diagnostics,
-            [ParseError {
-                expected: Expected::Token(&Token::GreaterThan),
-                span: Span { start: 4, end: 4 },
-            }
-            .into()]
+        assert!(
+            recovery.diagnostics.is_empty(),
+            "grouping already reports the missing closer"
         );
+        assert!(!tree.diagnostics().is_empty());
         nodes(&events, cursor.position());
         assert_eq!(cursor.peek(), None);
     }
@@ -2468,7 +2530,7 @@ fn parsing_a_group_interior_stops_at_its_real_or_recovered_boundary() {
 
 #[test]
 fn repeated_prefix_parses_append_independent_balanced_output() {
-    let tree = group(lex("A<B>, C::D"));
+    let tree = group(lex("A[B], C::D"));
     let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
     let mut events = Vec::new();
     parse_type(&mut cursor, &mut events).unwrap();
@@ -2490,7 +2552,7 @@ fn repeated_prefix_parses_append_independent_balanced_output() {
 
 #[test]
 fn recovery_keeps_prior_output_and_completes_its_own_events() {
-    let tree = group(lex("A, B<C,,>"));
+    let tree = group(lex("A, B[C,,]"));
     let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
     let mut events = Vec::new();
     parse_type(&mut cursor, &mut events).unwrap();
@@ -2522,16 +2584,30 @@ fn recovery_keeps_prior_output_and_completes_its_own_events() {
 #[test]
 fn nested_arguments_record_balanced_ranges_at_each_recursive_level() {
     let nesting = 32;
-    let source = format!("{}Leaf{}", "A<".repeat(nesting), ">".repeat(nesting));
-    let tree = group(lex(source));
+    let source = format!("{}Leaf{}", "A[".repeat(nesting), "]".repeat(nesting));
+    let tree = group(lex(&source));
     let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
     let mut events = Vec::new();
     parse_type(&mut cursor, &mut events).unwrap();
-    let parsed = nodes(&events, cursor.position());
-    assert_eq!(parsed.len(), 4 * nesting + 3);
+    nodes(&events, cursor.position());
     assert_eq!(
-        parsed.iter().map(|(_, depth, _)| *depth).max(),
-        Some(4 * nesting + 2)
+        events
+            .iter()
+            .filter(|ev| matches!(ev, Event::GroupStart { .. }))
+            .count(),
+        nesting
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|ev| matches!(ev, Event::GroupEnd))
+            .count(),
+        nesting
+    );
+    let cst = checked(&source);
+    assert_eq!(
+        crate::parser::tests::grammar_nodes(&cst).len(),
+        4 * nesting + 3
     );
     assert_eq!(cursor.peek(), None);
 }

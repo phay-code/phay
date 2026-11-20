@@ -1,4 +1,4 @@
-use super::{Cursor, Delimited, Expected, ParseError};
+use super::{Cursor, Expected, ParseError};
 use crate::cst::CstKind;
 use crate::diagnostic::DiagnosticKind;
 use crate::source::{CstId, Source, Span};
@@ -75,16 +75,6 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                     );
                     if let Some(closing) = node.closing_delimiter() {
                         assert_eq!(cst.token(closing), Some(delimiter.closing_token()));
-                        assert_eq!(node.children().last(), Some(&closing));
-                    }
-                }
-                CstKind::GenericArguments | CstKind::TypeParameters => {
-                    assert_eq!(
-                        cst.token(node.opening_delimiter().unwrap()),
-                        Some(&Token::LessThan)
-                    );
-                    if let Some(closing) = node.closing_delimiter() {
-                        assert_eq!(cst.token(closing), Some(&Token::GreaterThan));
                         assert_eq!(node.children().last(), Some(&closing));
                     }
                 }
@@ -464,8 +454,28 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
     cst
 }
 
+/// Returns a type argument or parameter list's original bracket group.
+pub(super) fn bracket_group(cst: &Cst, list: CstId) -> CstId {
+    let node = cst.node(list).unwrap();
+    assert!(matches!(
+        node.kind(),
+        CstKind::TypeParameters | CstKind::GenericArguments
+    ));
+    assert_eq!(node.opening_delimiter(), None);
+    assert_eq!(node.closing_delimiter(), None);
+    let [group] = node.children() else {
+        panic!("expected a single original bracket group");
+    };
+    assert_eq!(
+        cst.node(*group).unwrap().kind(),
+        CstKind::Group(crate::token::Delimiter::Bracket)
+    );
+    assert_eq!(cst.source().span(list), cst.source().span(*group));
+    *group
+}
+
 /// Selects grammar nodes in source preorder, independently of arena order.
-fn grammar_nodes(cst: &Cst) -> Vec<CstId> {
+pub(super) fn grammar_nodes(cst: &Cst) -> Vec<CstId> {
     let mut result = Vec::new();
     let mut stack = vec![cst.root()];
     while let Some(id) = stack.pop() {
@@ -481,7 +491,7 @@ fn grammar_nodes(cst: &Cst) -> Vec<CstId> {
 
 #[test]
 fn public_type_parsing_builds_flat_paths_and_real_generic_delimiters() {
-    let cst = assert_parse(" /*é*/ module::Outer<A, B<C>>::Inner<D> //tail");
+    let cst = assert_parse(" /*é*/ module::Outer[A, B[C]]::Inner[D] //tail");
     assert!(cst.diagnostics().is_empty());
     let root = cst.node(cst.root()).unwrap();
     assert_eq!(root.children().len(), 3); // Type, whitespace, line comment.
@@ -497,7 +507,7 @@ fn public_type_parsing_builds_flat_paths_and_real_generic_delimiters() {
             .then_some(cst.source().slice(*id).unwrap())
         })
         .collect();
-    assert_eq!(segments, [" /*é*/ module", "Outer<A, B<C>>", "Inner<D>"]);
+    assert_eq!(segments, [" /*é*/ module", "Outer[A, B[C]]", "Inner[D]"]);
     let dump = cst.tree(cst.root()).unwrap().to_string();
     assert!(dump.contains("GenericArguments"));
     assert!(!dump.contains("missing closer"));
@@ -506,26 +516,26 @@ fn public_type_parsing_builds_flat_paths_and_real_generic_delimiters() {
 #[test]
 fn argument_recovery_retains_later_items_without_cascading() {
     for (source, expected, item_names) in [
-        ("A<>", Expected::Item("type"), vec![]),
-        ("A<B,,>", Expected::Item("type"), vec!["B"]),
-        ("A<B,,C,D>", Expected::Item("type"), vec!["B", "C", "D"]),
+        ("A[]", Expected::Item("type"), vec![]),
+        ("A[B,,]", Expected::Item("type"), vec!["B"]),
+        ("A[B,,C,D]", Expected::Item("type"), vec!["B", "C", "D"]),
         (
-            "A<B C,D>",
+            "A[B C,D]",
             Expected::Token(&Token::Comma),
             vec!["B", " C", "D"],
         ),
         (
-            "A<B [C, D], E>",
+            "A[B = [C, D], E]",
             Expected::Token(&Token::Comma),
             vec!["B", " E"],
         ),
         (
-            "A<B = <X,Y>, C>",
+            "A[B = <X,Y>, C]",
             Expected::Token(&Token::Comma),
             vec!["B", " C"],
         ),
-        ("A<::B,C>", Expected::Item("type"), vec!["B", "C"]),
-        ("A<,[\"x,y>\"],B>", Expected::Item("type"), vec!["B"]),
+        ("A[::B,C]", Expected::Item("type"), vec!["B", "C"]),
+        ("A[,[[X, Y]],B]", Expected::Item("type"), vec!["B"]),
     ] {
         let cst = assert_parse(source);
         assert_eq!(cst.diagnostics().len(), 1, "{source:?}");
@@ -537,8 +547,9 @@ fn argument_recovery_retains_later_items_without_cascading() {
             .into_iter()
             .find(|id| cst.node(*id).unwrap().kind() == CstKind::GenericArguments)
             .unwrap();
+        let group = bracket_group(&cst, list);
         let arguments: Vec<_> = cst
-            .node(list)
+            .node(group)
             .unwrap()
             .children()
             .iter()
@@ -549,7 +560,7 @@ fn argument_recovery_retains_later_items_without_cascading() {
             })
             .collect();
         assert_eq!(arguments, item_names, "{source:?}");
-        assert!(cst.node(list).unwrap().closing_delimiter().is_some());
+        assert!(cst.node(group).unwrap().closing_delimiter().is_some());
     }
 }
 
@@ -559,17 +570,17 @@ fn path_recovery_and_extra_input_do_not_parse_a_second_root_type() {
         "A::",
         "A::::B",
         "A::, B",
-        "A B<C>",
+        "A B[C]",
         "@ A::B",
-        "A<B<C,,>,D>",
-        "A<B /*tail*/",
+        "A[B[C,,],D]",
+        "A[B /*tail*/",
         "",
         " /*é*/ ",
     ] {
         let cst = assert_parse(source);
         assert!(!cst.diagnostics().is_empty(), "{source:?}");
     }
-    let cst = assert_parse("A B<C>");
+    let cst = assert_parse("A B[C]");
     assert_eq!(cst.diagnostics().len(), 1);
     assert_eq!(
         cst.diagnostics()[0].kind,
@@ -579,21 +590,21 @@ fn path_recovery_and_extra_input_do_not_parse_a_second_root_type() {
     );
     let root = cst.node(cst.root()).unwrap();
     assert_eq!(cst.node(root.children()[1]).unwrap().kind(), CstKind::Error);
-    assert_eq!(cst.source().slice(root.children()[1]), Some(" B<C>"));
+    assert_eq!(cst.source().slice(root.children()[1]), Some(" B[C]"));
     let cst = assert_parse("A::, B");
     assert_eq!(cst.diagnostics().len(), 1); // Missing segment already explains the comma.
-    let cst = assert_parse("A<B /*tail*/");
+    let cst = assert_parse("A[B /*tail*/");
     assert!(
         cst.tree(cst.root())
             .unwrap()
             .to_string()
-            .contains("GenericArguments (missing closer)")
+            .contains("Group(Bracket) (missing closer)")
     );
 }
 
 #[test]
 fn earlier_stage_diagnostics_win_ties_without_losing_duplicates() {
-    let cst = assert_parse("A<@>");
+    let cst = assert_parse("A[@]");
     assert!(matches!(
         cst.diagnostics()[0].kind,
         DiagnosticKind::UnrecognizedCharacter { .. }
@@ -612,10 +623,21 @@ fn earlier_stage_diagnostics_win_ties_without_losing_duplicates() {
         cst.diagnostics()[1].kind,
         DiagnosticKind::ExpectedSyntax { .. }
     ));
-    let cst = assert_parse("A<B<C");
+    let cst = assert_parse("A[B[C");
     assert_eq!(cst.diagnostics().len(), 2);
-    assert_eq!(cst.diagnostics()[0], cst.diagnostics()[1]);
-    let cst = assert_parse("A<B<( /*");
+    for (diagnostic, opening) in cst.diagnostics().iter().zip([3, 1]) {
+        assert_eq!(
+            diagnostic.kind,
+            DiagnosticKind::MissingClosingDelimiter {
+                delimiter: crate::token::Delimiter::Bracket,
+                opening: Span {
+                    start: opening,
+                    end: opening + 1
+                },
+            }
+        );
+    }
+    let cst = assert_parse("A[B[( /*");
     let at_eof: Vec<_> = cst
         .diagnostics()
         .iter()
@@ -630,15 +652,10 @@ fn earlier_stage_diagnostics_win_ties_without_losing_duplicates() {
         at_eof[1].kind,
         DiagnosticKind::MissingClosingDelimiter { .. }
     ));
-    assert!(matches!(
-        at_eof[2].kind,
-        DiagnosticKind::ExpectedSyntax { .. }
-    ));
-    assert!(
-        at_eof[2..]
-            .iter()
-            .all(|diagnostic| matches!(diagnostic.kind, DiagnosticKind::ExpectedSyntax { .. }))
-    );
+    assert!(at_eof[1..].iter().all(|diagnostic| matches!(
+        diagnostic.kind,
+        DiagnosticKind::MissingClosingDelimiter { .. }
+    )));
 }
 
 #[test]
@@ -649,7 +666,7 @@ fn the_nesting_guard_skips_rejected_lists_and_restores_its_budget() {
         super::MAX_TYPE_NESTING + 1,
         4096,
     ] {
-        let source = format!("{}X{}", "A<".repeat(nesting), ">".repeat(nesting));
+        let source = format!("{}X{}", "A[".repeat(nesting), "]".repeat(nesting));
         let cst = assert_parse(&source);
         if nesting <= super::MAX_TYPE_NESTING {
             assert!(cst.diagnostics().is_empty());
@@ -665,23 +682,23 @@ fn the_nesting_guard_skips_rejected_lists_and_restores_its_budget() {
     }
     let chain = format!(
         "{}X{}",
-        "A<".repeat(super::MAX_TYPE_NESTING),
-        ">".repeat(super::MAX_TYPE_NESTING)
+        "A[".repeat(super::MAX_TYPE_NESTING),
+        "]".repeat(super::MAX_TYPE_NESTING)
     );
-    let cst = assert_parse(&format!("Root<{chain}, {chain}>"));
+    let cst = assert_parse(&format!("Root[{chain}, {chain}]"));
     assert_eq!(cst.diagnostics().len(), 2);
     assert!(cst.diagnostics().iter().all(|diagnostic| matches!(
         diagnostic.kind,
         DiagnosticKind::TypeNestingLimitExceeded { .. }
     )));
     let rejected = 2 * (super::MAX_TYPE_NESTING - 1) + 1;
-    assert_eq!(cst.diagnostics()[0].span.start, "Root<".len() + rejected);
+    assert_eq!(cst.diagnostics()[0].span.start, "Root[".len() + rejected);
     assert_eq!(
         cst.diagnostics()[1].span.start,
-        "Root<".len() + chain.len() + 2 + rejected
+        "Root[".len() + chain.len() + 2 + rejected
     );
-    let incomplete = assert_parse(&format!("{}X", "A<".repeat(4096)));
-    assert_eq!(incomplete.diagnostics().len(), super::MAX_TYPE_NESTING + 1);
+    let incomplete = assert_parse(&format!("{}X", "A[".repeat(4096)));
+    assert_eq!(incomplete.diagnostics().len(), 4096 + 1);
     assert!(matches!(
         incomplete.diagnostics()[0].kind,
         DiagnosticKind::TypeNestingLimitExceeded { .. }
@@ -694,7 +711,7 @@ fn wide_paths_and_argument_lists_materialize_without_recursive_ownership() {
         .collect::<Vec<_>>()
         .join("::");
     let arguments = std::iter::repeat_n("A", 4096).collect::<Vec<_>>().join(",");
-    for source in [path, format!("Outer<{arguments}>")] {
+    for source in [path, format!("Outer[{arguments}]")] {
         let cst = assert_parse(&source);
         assert!(cst.diagnostics().is_empty());
         drop(cst);
@@ -704,11 +721,11 @@ fn wide_paths_and_argument_lists_materialize_without_recursive_ownership() {
 #[test]
 fn every_utf8_truncation_of_representative_inputs_stays_lossless() {
     for source in [
-        " /*é🦀*/ Outer<A::B<C>, D>::Tail //end\r\n",
-        "A<B,,[C), D<@>>::E /*unterminated",
-        "@ \"broken\\q\" A<B<C>>::D extra",
+        " /*é🦀*/ Outer[A::B[C], D]::Tail //end\r\n",
+        "A[B,,[C), D[@]]::E /*unterminated",
+        "@ \"broken\\q\" A[B[C]]::D extra",
         ":: :: (",
-        "type Name< = ( = Body<T>",
+        "type Name[ = ( = Body[T]",
     ] {
         for end in 0..=source.len() {
             if source.is_char_boundary(end) {
@@ -726,21 +743,21 @@ fn reference_type(tokens: &[&str], position: &mut usize) -> bool {
             return false;
         }
         *position += 1;
-        if tokens.get(*position) == Some(&"<") {
+        if tokens.get(*position) == Some(&"[") {
             *position += 1;
             if !reference_type(tokens, position) {
                 return false;
             }
             while tokens.get(*position) == Some(&",") {
                 *position += 1;
-                if tokens.get(*position) == Some(&">") {
+                if tokens.get(*position) == Some(&"]") {
                     break;
                 }
                 if !reference_type(tokens, position) {
                     return false;
                 }
             }
-            if tokens.get(*position) != Some(&">") {
+            if tokens.get(*position) != Some(&"]") {
                 return false;
             }
             *position += 1;
@@ -754,7 +771,7 @@ fn reference_type(tokens: &[&str], position: &mut usize) -> bool {
 
 #[test]
 fn all_short_punctuation_sequences_agree_with_an_independent_recognizer() {
-    let alphabet = ["A", "::", "<", ">", ","];
+    let alphabet = ["A", "::", "[", "]", ","];
     for length in 0..=5 {
         for mut code in 0..5usize.pow(length) {
             let tokens: Vec<_> = (0..length)
@@ -783,7 +800,7 @@ impl TypeRecipe {
             .iter()
             .map(|(name, arguments)| match arguments {
                 Some(arguments) => format!(
-                    "{name} /*é*/ < {} >",
+                    "{name} /*é*/ [ {} ]",
                     arguments
                         .iter()
                         .map(Self::source)
@@ -860,31 +877,19 @@ proptest! {
     }
 }
 
-/// Recognizes identifiers only, isolating list-helper tests from type grammar.
+/// Reconstructs raw child ranges without flattening or dropping trivia.
+fn text(tree: &Cst, ids: &[CstId]) -> String {
+    ids.iter()
+        .map(|id| tree.source().slice(*id).unwrap())
+        .collect()
+}
+
 fn identifier(cursor: &mut Cursor<'_>) -> Result<CstId, ParseError> {
     if matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
         Ok(cursor.bump().unwrap())
     } else {
         Err(cursor.error(Expected::Item("identifier")))
     }
-}
-
-/// Exercises the list helper without implementing any language-level types.
-fn identifiers(cursor: &mut Cursor<'_>) -> Result<Delimited<CstId>, ParseError> {
-    cursor.delimited_nonempty(
-        &Token::LessThan,
-        &Token::Comma,
-        &Token::GreaterThan,
-        "identifier",
-        identifier,
-    )
-}
-
-/// Reconstructs raw child ranges without flattening or dropping trivia.
-fn text(tree: &Cst, ids: &[CstId]) -> String {
-    ids.iter()
-        .map(|id| tree.source().slice(*id).unwrap())
-        .collect()
 }
 
 #[test]
@@ -1009,267 +1014,4 @@ fn cursor_start_requires_a_node_from_the_delimiter_tree() {
     }
     let out_of_range = other.id(tree.source().span_count()).unwrap();
     assert!(Cursor::new(&tree, out_of_range).is_none());
-}
-
-#[test]
-fn nonempty_lists_keep_real_punctuation_item_ids_and_consumed_trivia() {
-    let source = " /* lead */ < A /* x */, B > tail";
-    let tree = group(lex(source));
-    let diagnostics = tree.diagnostics().to_vec();
-    let span_count = tree.source().span_count();
-    let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
-    let start = cursor.position();
-    let parsed = identifiers(&mut cursor).unwrap();
-    assert_eq!(tree.token(parsed.opening), Some(&Token::LessThan));
-    assert_eq!(tree.token(parsed.closing), Some(&Token::GreaterThan));
-    assert_eq!(
-        parsed
-            .items
-            .iter()
-            .map(|id| tree.source().slice(*id).unwrap())
-            .collect::<Vec<_>>(),
-        ["A", "B"]
-    );
-    assert_eq!(
-        text(&tree, cursor.consumed_from(start)),
-        " /* lead */ < A /* x */, B >"
-    );
-    assert_eq!(text(&tree, cursor.remaining()), " tail");
-    assert_eq!(tree.source().span_count(), span_count);
-    assert_eq!(tree.diagnostics(), diagnostics);
-}
-
-/// Test-only recursive lists exercise delimiter ownership without defining
-/// type references or accepting this grammar as phay syntax.
-#[derive(Debug)]
-enum Item {
-    Identifier(CstId),
-    List(Delimited<Item>),
-}
-
-/// Parses the test grammar: an identifier or a recursively nested list.
-fn item(cursor: &mut Cursor<'_>) -> Result<Item, ParseError> {
-    if cursor.at(&Token::LessThan) {
-        cursor
-            .delimited_nonempty(
-                &Token::LessThan,
-                &Token::Comma,
-                &Token::GreaterThan,
-                "item",
-                item,
-            )
-            .map(Item::List)
-    } else {
-        identifier(cursor).map(Item::Identifier)
-    }
-}
-
-#[test]
-fn recursive_item_parsers_consume_only_their_own_list_closers() {
-    let tree = group(lex("<A, <B, C>, D>> tail"));
-    let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
-    let Item::List(parsed) = item(&mut cursor).unwrap() else {
-        panic!("expected list")
-    };
-    assert_eq!(parsed.items.len(), 3);
-    let Item::List(inner) = &parsed.items[1] else {
-        panic!("expected inner list")
-    };
-    assert_eq!(inner.items.len(), 2);
-    let Item::Identifier(name) = inner.items[1] else {
-        panic!("expected identifier")
-    };
-    assert_eq!(tree.source().slice(name), Some("C"));
-    assert_ne!(inner.closing, parsed.closing);
-    assert!(cursor.at(&Token::GreaterThan));
-    assert_eq!(text(&tree, cursor.remaining()), "> tail");
-}
-
-#[test]
-fn one_trailing_separator_consumes_the_closer_without_calling_the_item_parser_again() {
-    let tree = group(lex("<A, B, /*é*/ >> tail"));
-    let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
-    let mut calls = 0;
-    let parsed = cursor
-        .delimited_nonempty(
-            &Token::LessThan,
-            &Token::Comma,
-            &Token::GreaterThan,
-            "identifier",
-            |cursor| {
-                calls += 1;
-                identifier(cursor)
-            },
-        )
-        .unwrap();
-    assert_eq!(calls, 2);
-    assert_eq!(parsed.items.len(), 2);
-    assert_eq!(tree.token(parsed.closing), Some(&Token::GreaterThan));
-    assert_eq!(text(&tree, cursor.remaining()), "> tail");
-}
-
-#[test]
-fn a_nested_fixed_group_is_one_list_item_even_when_it_contains_commas() {
-    let tree = group(lex("<(A, B), C>"));
-    let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
-    let parsed = cursor
-        .delimited_nonempty(
-            &Token::LessThan,
-            &Token::Comma,
-            &Token::GreaterThan,
-            "item",
-            |cursor| {
-                if cursor.peek().is_some_and(|id| tree.node(id).is_some()) {
-                    Ok(cursor.bump().unwrap())
-                } else {
-                    identifier(cursor)
-                }
-            },
-        )
-        .unwrap();
-    assert_eq!(parsed.items.len(), 2);
-    assert_eq!(tree.source().slice(parsed.items[0]), Some("(A, B)"));
-    assert_eq!(tree.source().slice(parsed.items[1]), Some("C"));
-    assert_eq!(cursor.peek(), None);
-}
-
-#[test]
-fn helper_failures_leave_lexical_and_grouping_diagnostics_unchanged() {
-    let source = "([<@ /* unterminated";
-    let tree = group(lex(source));
-    let diagnostics = tree.diagnostics().to_vec();
-    let spans = tree.source().span_count();
-    assert_eq!(diagnostics.len(), 4);
-    let parens = tree.node(tree.root()).unwrap().children()[0];
-    let brackets = tree.node(parens).unwrap().children()[1];
-    let mut cursor = Cursor::new(&tree, brackets).unwrap();
-    assert_eq!(
-        identifiers(&mut cursor),
-        Err(ParseError {
-            expected: Expected::Item("identifier"),
-            span: Span { start: 3, end: 4 },
-        })
-    );
-    assert_eq!(text(&tree, cursor.remaining()), "@ /* unterminated");
-    assert_eq!(tree.diagnostics(), diagnostics);
-    assert_eq!(tree.source().span_count(), spans);
-    assert_eq!(tree.source().text(), source);
-}
-
-#[test]
-fn malformed_lists_return_one_local_error_without_consuming_the_failure_token() {
-    for (source, expected, span, remaining) in [
-        (
-            "name>",
-            Expected::Token(&Token::LessThan),
-            Span { start: 0, end: 4 },
-            "name>",
-        ),
-        (
-            "<>",
-            Expected::Item("identifier"),
-            Span { start: 1, end: 2 },
-            ">",
-        ),
-        (
-            "<,>",
-            Expected::Item("identifier"),
-            Span { start: 1, end: 2 },
-            ",>",
-        ),
-        (
-            "<A,,B>",
-            Expected::Item("identifier"),
-            Span { start: 3, end: 4 },
-            ",B>",
-        ),
-        (
-            "<A B>",
-            Expected::Token(&Token::Comma),
-            Span { start: 3, end: 4 },
-            " B>",
-        ),
-        (
-            "<",
-            Expected::Item("identifier"),
-            Span { start: 1, end: 1 },
-            "",
-        ),
-        (
-            "<A",
-            Expected::Token(&Token::GreaterThan),
-            Span { start: 2, end: 2 },
-            "",
-        ),
-        (
-            "<A,",
-            Expected::Token(&Token::GreaterThan),
-            Span { start: 3, end: 3 },
-            "",
-        ),
-        (
-            "<A /*é*/",
-            Expected::Token(&Token::GreaterThan),
-            Span { start: 9, end: 9 },
-            " /*é*/",
-        ),
-    ] {
-        let tree = group(lex(source));
-        let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
-        assert_eq!(identifiers(&mut cursor), Err(ParseError { expected, span }));
-        assert_eq!(text(&tree, cursor.remaining()), remaining);
-    }
-}
-
-#[test]
-fn missing_list_closer_does_not_escape_a_fixed_group_boundary() {
-    let tree = group(lex("(<A) next"));
-    let group_id = tree.node(tree.root()).unwrap().children()[0];
-    let mut cursor = Cursor::new(&tree, group_id).unwrap();
-    assert_eq!(
-        identifiers(&mut cursor),
-        Err(ParseError {
-            expected: Expected::Token(&Token::GreaterThan),
-            span: Span { start: 3, end: 3 },
-        })
-    );
-    assert_eq!(cursor.peek(), None);
-}
-
-#[test]
-fn callback_errors_propagate_without_rewinding_or_replacing_the_expectation() {
-    let tree = group(lex("<A B>"));
-    let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
-    let result: Result<Delimited<()>, _> = cursor.delimited_nonempty(
-        &Token::LessThan,
-        &Token::Comma,
-        &Token::GreaterThan,
-        "item",
-        |cursor| {
-            cursor.bump();
-            Err(cursor.error(Expected::Item("custom item suffix")))
-        },
-    );
-    assert_eq!(
-        result,
-        Err(ParseError {
-            expected: Expected::Item("custom item suffix"),
-            span: Span { start: 3, end: 4 },
-        })
-    );
-    assert_eq!(text(&tree, cursor.remaining()), " B>");
-}
-
-#[test]
-#[should_panic(expected = "list item parser must consume input on success")]
-fn list_item_success_must_advance_the_cursor() {
-    let tree = group(lex("<A>"));
-    let mut cursor = Cursor::new(&tree, tree.root()).unwrap();
-    let _ = cursor.delimited_nonempty(
-        &Token::LessThan,
-        &Token::Comma,
-        &Token::GreaterThan,
-        "item",
-        |_| Ok(()),
-    );
 }

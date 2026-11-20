@@ -77,7 +77,7 @@ pub(super) enum GrammarKind {
     TypeRef,
     /// An identifier with optional generic arguments.
     TypeSegment,
-    /// An angle-bracketed type list, possibly incomplete after recovery.
+    /// A square-bracketed type list, possibly incomplete after recovery.
     GenericArguments,
     /// A nonempty skipped source range, including intact fixed groups.
     Error,
@@ -184,12 +184,14 @@ pub(super) enum GroupBudget {
     Type,
     /// Shared by expression groups and all brace blocks.
     Expression,
+    /// Type parameter lists contain only identifiers and do not recurse.
+    Unmetered,
 }
 
 /// Wraps a real group in a grammar node and parses its interior. `kind` determines
 /// the delimiter; the caller selects the nesting budget independently.
 /// Grouping, tuples, and calls require parentheses; records and blocks require
-/// braces.
+/// braces; type argument and parameter lists require square brackets.
 /// The wrapper starts at the opener, leaving preceding trivia with its parent.
 /// The callback recognizes a list, a grouped expression, a sequence of block
 /// statements, or one standalone definition with its optional comma.
@@ -209,20 +211,19 @@ pub(super) fn parse_group(
         | GrammarKind::TupleExpression
         | GrammarKind::ParenthesizedExpression
         | GrammarKind::CallSuffix => Delimiter::Parenthesis,
+        GrammarKind::GenericArguments | GrammarKind::TypeParameters => Delimiter::Bracket,
         GrammarKind::Record | GrammarKind::RecordExpression | GrammarKind::Block => {
             Delimiter::Brace
         }
         _ => unreachable!("only fixed-group grammar forms have parsed interiors"),
     };
-    let expression = matches!(budget, GroupBudget::Expression);
     debug_assert!(at_group(cursor, delimiter));
     let position = cursor.significant_index().unwrap();
     let start = cursor.position();
     let id = cursor.peek().unwrap();
-    let can_enter = if expression {
-        if recovery.expression_depth < MAX_EXPRESSION_NESTING {
-            true
-        } else {
+    let can_enter = match budget {
+        GroupBudget::Type => can_descend(cursor, recovery),
+        GroupBudget::Expression if recovery.expression_depth >= MAX_EXPRESSION_NESTING => {
             recovery.diagnostics.push(Diagnostic {
                 kind: DiagnosticKind::ExpressionNestingLimitExceeded {
                     limit: MAX_EXPRESSION_NESTING,
@@ -231,8 +232,7 @@ pub(super) fn parse_group(
             });
             false
         }
-    } else {
-        can_descend(cursor, recovery)
+        GroupBudget::Expression | GroupBudget::Unmetered => true,
     };
     if !can_enter {
         cursor.bump();
@@ -243,16 +243,16 @@ pub(super) fn parse_group(
     cursor.bump();
     events.push(Event::GroupStart { position });
     let mut inner = Cursor::new(cursor.cst, id).unwrap();
-    if expression {
-        recovery.expression_depth += 1;
-    } else {
-        recovery.depth += 1;
+    match budget {
+        GroupBudget::Type => recovery.depth += 1,
+        GroupBudget::Expression => recovery.expression_depth += 1,
+        GroupBudget::Unmetered => {}
     }
     parse_scope(&mut inner, events, recovery, parse, starts);
-    if expression {
-        recovery.expression_depth -= 1;
-    } else {
-        recovery.depth -= 1;
+    match budget {
+        GroupBudget::Type => recovery.depth -= 1,
+        GroupBudget::Expression => recovery.expression_depth -= 1,
+        GroupBudget::Unmetered => {}
     }
     events.push(Event::GroupEnd);
     events.push(Event::Finish {
@@ -336,22 +336,14 @@ pub(super) fn parse_group_items(
 
 /// Records a rule around its nested calls. Callers check recognition before
 /// starting and recover committed errors internally, leaving no partial events.
-/// List ranges start at their real `<`, keeping preceding trivia with the parent.
-/// Other ranges include any leading trivia consumed by their first child.
+/// Ranges include any leading trivia consumed by their first child.
 pub(super) fn parse_node(
     kind: GrammarKind,
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     parse: impl FnOnce(&mut Cursor<'_>, &mut Vec<Event>) -> Result<(), ParseError>,
 ) -> Result<(), ParseError> {
-    let position = if matches!(
-        kind,
-        GrammarKind::GenericArguments | GrammarKind::TypeParameters
-    ) {
-        cursor.significant_index().unwrap()
-    } else {
-        cursor.position()
-    };
+    let position = cursor.position();
     events.push(Event::Start { kind, position });
     parse(cursor, events)?;
     events.push(Event::Finish {
@@ -361,7 +353,7 @@ pub(super) fn parse_node(
 }
 
 /// Skips a nonempty malformed range to a caller-selected significant token.
-/// Nested angle lists are skipped iteratively as units; fixed groups are atomic
+/// Skipped angle text is treated as a unit for recovery; fixed groups are atomic
 /// CST children. Stopping at the current item emits no empty node. EOF absorbs
 /// trailing trivia only when unexpected significant input has been consumed.
 pub(super) fn skip_unexpected(
@@ -379,8 +371,8 @@ pub(super) fn skip_unexpected(
 
 /// Cursor-aware synchronization for grammars that can resume at fixed
 /// groups as well as tokens. Raw child positions remain local to this scope.
-/// `boundary` stops even inside unbalanced angle text, preserving a definition's
-/// visible tuple suffix or body marker while recovering its parameter list.
+/// `boundary` stops even inside unbalanced angle text, preserving caller-owned
+/// syntax in the current scope.
 pub(super) fn skip_to(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,

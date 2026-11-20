@@ -162,8 +162,8 @@ fn missing_module_parts_preserve_the_body_or_next_item() {
 #[test]
 fn a_direct_mod_keyword_stops_recovery_even_in_unbalanced_angle_text() {
     for prefix in [
-        "type T = Box<A",
-        "let x: <T",
+        "type T = Box[A,,]",
+        "let x: [T,,] A",
         "x.<hidden",
         "x + <*",
         "<junk",

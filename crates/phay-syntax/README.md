@@ -14,6 +14,8 @@ input. Errors are reported separately so callers can inspect incomplete input.
   `def`/`let` declarations, in-source modules, and expressions. Blocks and
   module bodies use the same list grammar.
 - **Parse types:** recognize individual types, type definitions, and annotations.
+  Type arguments and parameter lists use square brackets, as in `Box[Int]`
+  and `type Box[T] = T`.
   Supported forms include type references, unions, intersections, tuples,
   record types, function types, and string and numeric
   singleton types.

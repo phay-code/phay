@@ -75,11 +75,11 @@ fn parse_return(
     result
 }
 
-/// Commas and angle closers belong to enclosing lists, not the return type.
+/// Commas belong to enclosing lists, not the return type.
 /// Fixed-group closers are outside the cursor; infix operators belong to a full
 /// return type and must not become boundaries when skipping a rejected return.
 fn at_return_boundary(cursor: &Cursor<'_>) -> bool {
-    matches!(cursor.peek_token(), Some(Token::Comma | Token::GreaterThan))
+    cursor.at(&Token::Comma)
 }
 
 /// Retains an over-depth return without descending through groups or arrows.

@@ -2,8 +2,8 @@
 //!
 //! Header tuples and the body delegate to the type parser. Header recovery
 //! preserves a following tuple, visible `=` and `type` tokens, as well as `|` and
-//! `&`, even inside unbalanced angle text. Parameter lists delegate to
-//! `parameters`; fixed groups remain atomic. No binding or name checks occur.
+//! `&` in the enclosing scope. Parameter lists use their own bracket scope.
+//! No binding or name checks occur.
 
 use super::{parameters, parse_tuple, parse_type, starts_type};
 use crate::parser::grammar::{
@@ -52,20 +52,10 @@ pub(in crate::parser) fn parse_definition(
                     cursor,
                     events,
                     |cursor| {
-                        at_parentheses(cursor)
-                            || matches!(
-                                cursor.peek_token(),
-                                Some(
-                                    Token::Identifier(_)
-                                        | Token::LessThan
-                                        | Token::Equals
-                                        | Token::Type
-                                        | Token::Pipe
-                                        | Token::Ampersand
-                                        | Token::Comma
-                                        | Token::GreaterThan
-                                )
-                            )
+                        matches!(
+                            cursor.peek_token(),
+                            Some(Token::Identifier(_) | Token::Comma)
+                        )
                     },
                     header_boundary,
                 );
@@ -73,8 +63,8 @@ pub(in crate::parser) fn parse_definition(
                     cursor.bump();
                 }
             }
-            if cursor.at(&Token::LessThan) {
-                parameters::parse_parameters(cursor, events, recovery, header_boundary)?;
+            if parameters::starts_parameters(cursor) {
+                parameters::parse_parameters(cursor, events, recovery)?;
             }
             if at_parentheses(cursor) {
                 parse_tuple(cursor, events, recovery)?;
@@ -87,13 +77,7 @@ pub(in crate::parser) fn parse_definition(
                 skip_to(
                     cursor,
                     events,
-                    |cursor| {
-                        starts_type(cursor)
-                            || matches!(
-                                cursor.peek_token(),
-                                Some(Token::Comma | Token::GreaterThan)
-                            )
-                    },
+                    |cursor| starts_type(cursor) || cursor.at(&Token::Comma),
                     |_| false,
                 );
             }
@@ -101,12 +85,7 @@ pub(in crate::parser) fn parse_definition(
                 return Ok(());
             }
             if !can_descend(cursor, recovery) {
-                skip_to(
-                    cursor,
-                    events,
-                    |cursor| matches!(cursor.peek_token(), Some(Token::Comma | Token::GreaterThan)),
-                    |_| false,
-                );
+                skip_to(cursor, events, |cursor| cursor.at(&Token::Comma), |_| false);
                 return Ok(());
             }
             recovery.depth += 1;
@@ -135,11 +114,11 @@ pub(in crate::parser) fn starts_definition(cursor: &Cursor<'_>) -> bool {
     cursor.at(&Token::Type) || at_parentheses(cursor)
 }
 
-/// Header markers and tuple groups cannot occur in parameter declarations.
-/// Preserve them even when skipped angle brackets are unbalanced, so tuple
-/// elements and the body can still be recognized after a missing `>`.
+/// Preserves a parameter group, tuple suffix, or following header marker
+/// when recovering a missing name in the current scope.
 fn header_boundary(cursor: &Cursor<'_>) -> bool {
-    at_parentheses(cursor)
+    parameters::starts_parameters(cursor)
+        || at_parentheses(cursor)
         || matches!(
             cursor.peek_token(),
             Some(Token::Equals | Token::Type | Token::Pipe | Token::Ampersand)
