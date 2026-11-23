@@ -2,12 +2,13 @@
 
 use std::collections::HashMap;
 use std::error::Error;
-use std::ops::Range;
 
 use lsp_server::Notification;
 use phay_compiler::{Compiler, Source, SourceEdit, SourceKey};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
+
+use crate::positions::TextRange;
 
 mod diagnostics;
 
@@ -181,59 +182,6 @@ struct ChangeParams {
 struct ContentChange {
     range: Option<TextRange>,
     text: String,
-}
-
-#[derive(Deserialize, Serialize)]
-struct TextRange {
-    start: Position,
-    end: Position,
-}
-
-impl TextRange {
-    fn byte_range(&self, text: &str) -> Result<Range<usize>, &'static str> {
-        if self.start > self.end {
-            return Err("reversed change range");
-        }
-        Ok(self.start.byte_offset(text)?..self.end.byte_offset(text)?)
-    }
-}
-
-#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
-struct Position {
-    line: u32,
-    character: u32,
-}
-
-impl Position {
-    /// Converts a zero-based UTF-16 position, excluding CR, LF, or CRLF from
-    /// the line's columns. LSP clamps long columns to the end of the line.
-    fn byte_offset(&self, text: &str) -> Result<usize, &'static str> {
-        let mut start = 0;
-        for _ in 0..self.line {
-            let line_break = text[start..]
-                .find(['\r', '\n'])
-                .ok_or("line out of bounds")?;
-            let end = start + line_break;
-            start = end
-                + if text[end..].starts_with("\r\n") {
-                    2
-                } else {
-                    1
-                };
-        }
-        let rest = &text[start..];
-        let line = &rest[..rest.find(['\r', '\n']).unwrap_or(rest.len())];
-        let mut column = self.character as usize;
-        for (offset, ch) in line.char_indices() {
-            if column == 0 {
-                return Ok(start + offset);
-            }
-            column = column
-                .checked_sub(ch.len_utf16())
-                .ok_or("column splits a UTF-16 surrogate pair")?;
-        }
-        Ok(start + line.len())
-    }
 }
 
 #[cfg(test)]

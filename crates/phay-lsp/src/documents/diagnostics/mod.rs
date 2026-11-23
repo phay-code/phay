@@ -4,7 +4,7 @@ use lsp_server::Notification;
 use phay_compiler::Source;
 use serde_json::{Value, json};
 
-use super::{Position, TextRange};
+use crate::positions::{TextRange, byte_positions};
 
 const METHOD: &str = "textDocument/publishDiagnostics";
 
@@ -40,36 +40,3 @@ pub(super) fn clear(uri: String) -> Notification {
     // Closing has no document version.
     Notification::new(METHOD.into(), json!({ "uri": uri, "diagnostics": [] }))
 }
-
-/// Maps byte boundaries from the CST to UTF-16 positions in the input order.
-/// Sort the offsets so even overlapping spans share one scan of the text.
-fn byte_positions(text: &str, offsets: impl Iterator<Item = usize>) -> Vec<Position> {
-    let mut offsets: Vec<_> = offsets
-        .enumerate()
-        .map(|(index, offset)| (offset, index))
-        .collect();
-    offsets.sort_unstable();
-
-    let mut positions = vec![Position::default(); offsets.len()];
-    let mut position = Position::default();
-    let mut chars = text.char_indices().peekable();
-    for (offset, index) in offsets {
-        debug_assert!(text.is_char_boundary(offset));
-        while let Some((_, ch)) = chars.next_if(|&(start, _)| start < offset) {
-            match ch {
-                // The boundary between CR and LF still maps to the end of the line.
-                '\r' if chars.peek().is_some_and(|&(_, next)| next == '\n') => {}
-                '\r' | '\n' => {
-                    position.line += 1;
-                    position.character = 0;
-                }
-                _ => position.character += ch.len_utf16() as u32,
-            }
-        }
-        positions[index] = position;
-    }
-    positions
-}
-
-#[cfg(test)]
-mod tests;

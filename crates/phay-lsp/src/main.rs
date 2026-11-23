@@ -8,6 +8,7 @@ use lsp_server::{Connection, ErrorCode, Message, Response};
 use serde_json::json;
 
 mod documents;
+mod positions;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let (connection, io_threads) = Connection::stdio();
