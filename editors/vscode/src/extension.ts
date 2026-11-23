@@ -45,6 +45,6 @@ function createClient(): LanguageClient {
         "phay",
         "Phay",
         { command, transport: TransportKind.stdio },
-        { documentSelector: [] },
+        { documentSelector: [{ language: "phay" }] },
     );
 }
