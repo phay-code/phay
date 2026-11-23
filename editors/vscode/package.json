@@ -17,6 +17,13 @@
     }
   },
   "contributes": {
+    "languages": [
+      {
+        "id": "phay",
+        "aliases": ["Phay"],
+        "extensions": [".phay"]
+      }
+    ],
     "commands": [
       {
         "command": "phay.showCompilerInfo",

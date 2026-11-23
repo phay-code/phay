@@ -1,6 +1,7 @@
 # Phay for VS Code
 
-This desktop extension starts a locally built `phay-lsp` over stdio.
+This desktop extension registers `.phay` files as Phay and starts a locally
+built `phay-lsp` over stdio.
 **Phay: Show Compiler Info** requests the compiler library's version from the
 server. The extension does not bundle a server or provide language features
 such as diagnostics or hover yet.
@@ -23,5 +24,7 @@ Windows). The path must be valid on the machine running the extension. Reload
 the window after changing the path. The extension requires a trusted workspace.
 
 Run **Phay: Show Compiler Info** from the Command Palette. The notification
-should say `Phay compiler <version>`. No Phay file needs to be open. For a
-protocol-only check without VS Code, run `cargo test -p phay-lsp`.
+should say `Phay compiler <version>`. No Phay file needs to be open. To check
+language registration, open a `.phay` file and look for **Phay** in the status
+bar's language mode. For a protocol-only check without VS Code, run
+`cargo test -p phay-lsp`.
