@@ -19,8 +19,10 @@ files, blocks, and in-source modules share statement syntax.
 [phay-compiler](crates/phay-compiler/src/lib.rs) is the compiler library
 interface; it currently exposes only its version.
 [phay-lsp](crates/phay-lsp/README.md) makes that information available to
-editor clients over the Language Server Protocol. See the
-[implementation notes](IMPLEMENTATION.md) for planned work and open investigations.
+editor clients over the Language Server Protocol. The
+[VS Code extension](editors/vscode/README.md) displays it from the Command
+Palette. See the [implementation notes](IMPLEMENTATION.md) for planned work
+and open investigations.
 
 ## License
 

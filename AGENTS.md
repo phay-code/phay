@@ -30,6 +30,7 @@ Language features must remain useful outside mathematics, geometry, and CAD.
   set-theoretic types. It does not define phay's language-level types.
 - `crates/phay-typing/DETAILS.md`: architecture, design rationale, and
   differences from the reference papers.
+- `editors/vscode`: TypeScript extension that launches `phay-lsp` over stdio.
 - `IMPLEMENTATION.md`: unfinished work, limitations, and investigations.
 - Each crate has an `AGENTS.md` describing its contents and maintenance
   boundaries.

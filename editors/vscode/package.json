@@ -1,0 +1,55 @@
+{
+  "name": "phay",
+  "displayName": "Phay",
+  "description": "Connects VS Code to the Phay language server",
+  "publisher": "phay-code",
+  "version": "0.1.0",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "engines": {
+    "vscode": "^1.110.0"
+  },
+  "main": "./out/extension.js",
+  "extensionKind": ["workspace"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "phay.showCompilerInfo",
+        "title": "Show Compiler Info",
+        "category": "Phay"
+      }
+    ],
+    "configuration": {
+      "title": "Phay",
+      "properties": {
+        "phay.server.path": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "description": "Absolute path to the phay-lsp executable on the machine running the extension. Reload the window after changing it."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p ."
+  },
+  "dependencies": {
+    "vscode-languageclient": "11.0.1"
+  },
+  "overrides": {
+    "vscode-languageclient": {
+      "minimatch": "11.0.1"
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "1.110.0",
+    "typescript": "5.9.3"
+  }
+}
