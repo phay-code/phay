@@ -12,6 +12,10 @@ For a multi-edit notification the adapter prepares the new text in a temporary
 buffer before committing it as one revision, so invalid changes cannot commit
 part of a batch. The compiler remains the only persistent owner of the text.
 
+The compiler parses synchronously in `add_source` on open and in `update_source`
+once per accepted, nonempty change batch. The adapter does not parse text itself
+or publish the resulting diagnostics.
+
 If a newer edit batch fails, later ranges may address client text the server
 has not seen. The adapter rejects range edits until a newer full replacement
 provides a new baseline or the document is reopened. Older or duplicate

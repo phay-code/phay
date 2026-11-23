@@ -17,8 +17,8 @@ lossless syntax front end with tokenization, delimiter grouping, and parsing
 for source files, types, annotations, expressions, and declarations. Source
 files, blocks, and in-source modules share statement syntax.
 [phay-compiler](crates/phay-compiler/src/lib.rs) is the compiler library
-interface. It manages in-memory sources and their revisions but does not yet
-analyze or compile them.
+interface. It manages in-memory sources and provides a lossless syntax tree
+and diagnostics for each source's current revision.
 [phay-lsp](crates/phay-lsp/README.md) synchronizes open documents in memory and
 reports the compiler version over the Language Server Protocol. The
 [VS Code extension](editors/vscode/README.md) displays it from the Command

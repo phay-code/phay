@@ -92,6 +92,32 @@ fn later_ranges_in_a_batch_use_the_text_produced_by_earlier_changes() {
 }
 
 #[test]
+fn opening_and_editing_a_document_updates_the_compiler_cst() {
+    let mut sync = DocumentSync::default();
+    let key = SourceKey::new(URI);
+    open(&mut sync, URI, 1, "let value =");
+    let source = sync.compiler.source(&key).unwrap();
+    let initial_revision = source.revision();
+    assert_eq!(source.cst().source().text(), "let value =");
+    assert!(!source.cst().diagnostics().is_empty());
+
+    change(
+        &mut sync,
+        URI,
+        2,
+        json!([
+            { "range": { "start": { "line": 0, "character": 11 }, "end": { "line": 0, "character": 11 } }, "text": " (1" },
+            { "range": { "start": { "line": 0, "character": 14 }, "end": { "line": 0, "character": 14 } }, "text": ")" }
+        ]),
+    )
+    .unwrap();
+    let source = sync.compiler.source(&key).unwrap();
+    assert_ne!(source.revision(), initial_revision);
+    assert_eq!(source.cst().source().text(), "let value = (1)");
+    assert!(source.cst().diagnostics().is_empty());
+}
+
+#[test]
 fn rejects_a_whole_invalid_batch_and_requires_a_fresh_text_baseline() {
     let mut sync = DocumentSync::default();
     open(&mut sync, URI, 1, "original");

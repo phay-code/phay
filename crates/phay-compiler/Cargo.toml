@@ -4,3 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Library interface for the Phay compiler and language analyzer"
+
+[dependencies]
+phay-syntax = { path = "../phay-syntax" }

@@ -1,10 +1,12 @@
-//! In-memory source inputs and revision checks for a compiler session.
+//! In-memory source inputs, revision checks, and syntax trees for a compiler session.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::error::Error;
 use std::fmt;
 use std::ops::Range;
+
+use phay_syntax::{Cst, lex, parse_source_file};
 
 /// An opaque source identifier chosen by the caller.
 ///
@@ -27,13 +29,21 @@ impl SourceKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Revision(u64);
 
-/// The current text and revision of a source.
+/// The current revision of a source and its concrete syntax tree.
 pub struct Source {
-    text: String,
+    cst: Cst,
     revision: Revision,
 }
 
 impl Source {
+    /// Parses the text for a newly accepted revision.
+    fn parse(text: impl Into<String>, revision: Revision) -> Self {
+        Self {
+            cst: parse_source_file(lex(text)),
+            revision,
+        }
+    }
+
     /// Returns the revision of the current text.
     pub fn revision(&self) -> Revision {
         self.revision
@@ -43,7 +53,15 @@ impl Source {
     ///
     /// Later edits do not affect this snapshot.
     pub fn text_snapshot(&self) -> String {
-        self.text.clone()
+        self.cst.source().text().to_owned()
+    }
+
+    /// Borrows the lossless concrete syntax tree for the current revision.
+    ///
+    /// The tree is available even for malformed text. See [`Cst::diagnostics`]
+    /// for lexical, delimiter grouping, and grammar errors.
+    pub fn cst(&self) -> &Cst {
+        &self.cst
     }
 }
 
@@ -111,14 +129,16 @@ impl Error for SourceError {}
 ///
 /// let key = SourceKey::new("untitled:example");
 /// let mut compiler = Compiler::new();
-/// let base = compiler.add_source(key.clone(), "let x = 1")?;
+/// let base = compiler.add_source(key.clone(), "let x =")?;
+/// assert!(!compiler.source(&key).unwrap().cst().diagnostics().is_empty());
 /// let revision = compiler.update_source(&key, base, SourceEdit::ReplaceRange {
-///     range: 8..9,
-///     text: "42".into(),
+///     range: 7..7,
+///     text: " 42".into(),
 /// })?;
 /// let source = compiler.source(&key).unwrap();
 /// assert_eq!(source.revision(), revision);
 /// assert_eq!(source.text_snapshot(), "let x = 42");
+/// assert!(source.cst().diagnostics().is_empty());
 /// # Ok::<(), phay_compiler::SourceError>(())
 /// ```
 #[derive(Default)]
@@ -134,7 +154,10 @@ impl Compiler {
         Self::default()
     }
 
-    /// Adds a source and returns its initial revision.
+    /// Adds a source, parses it synchronously, and returns its initial revision.
+    ///
+    /// Malformed text is accepted; syntax diagnostics are available through
+    /// [`Source::cst`].
     ///
     /// Returns [`SourceError::DuplicateSource`] if the key is already present.
     /// Returns [`SourceError::RevisionExhausted`] if no new revision is available.
@@ -146,9 +169,8 @@ impl Compiler {
         let Entry::Vacant(entry) = self.sources.entry(key) else {
             return Err(SourceError::DuplicateSource);
         };
-        let text = text.into();
         let revision = issue_revision(&mut self.last_revision)?;
-        entry.insert(Source { text, revision });
+        entry.insert(Source::parse(text, revision));
         Ok(revision)
     }
 
@@ -165,12 +187,12 @@ impl Compiler {
         self.sources.remove(key)
     }
 
-    /// Applies an edit to the current revision and returns a new revision.
+    /// Applies an edit, reparses only that source synchronously, and returns a new revision.
     ///
     /// Unknown keys, stale revisions, and invalid ranges are rejected without
     /// changing the source. If no revision is available, returns
     /// [`SourceError::RevisionExhausted`]. A successful edit gets a new revision
-    /// even if the text is identical.
+    /// even if the text is identical or contains syntax errors.
     pub fn update_source(
         &mut self,
         key: &SourceKey,
@@ -188,7 +210,7 @@ impl Compiler {
             });
         }
         if let SourceEdit::ReplaceRange { range, .. } = &edit
-            && source.text.get(range.clone()).is_none()
+            && source.cst.source().text().get(range.clone()).is_none()
         {
             return Err(SourceError::InvalidRange {
                 range: range.clone(),
@@ -196,11 +218,15 @@ impl Compiler {
         }
 
         let revision = issue_revision(&mut self.last_revision)?;
-        match edit {
-            SourceEdit::ReplaceAll(text) => source.text = text,
-            SourceEdit::ReplaceRange { range, text } => source.text.replace_range(range, &text),
-        }
-        source.revision = revision;
+        let text = match edit {
+            SourceEdit::ReplaceAll(text) => text,
+            SourceEdit::ReplaceRange { range, text } => {
+                let mut updated = source.text_snapshot();
+                updated.replace_range(range, &text);
+                updated
+            }
+        };
+        *source = Source::parse(text, revision);
         Ok(revision)
     }
 }

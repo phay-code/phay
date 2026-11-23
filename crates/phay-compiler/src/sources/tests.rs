@@ -1,4 +1,74 @@
+use phay_syntax::diagnostic::{DiagnosticKind, ExpectedSyntax};
+
 use super::*;
+
+#[test]
+fn keeps_a_lossless_tree_and_all_syntax_diagnostics_for_malformed_source() {
+    let mut compiler = Compiler::new();
+    let key = SourceKey::new("example.phay");
+    let text = "let x = ;\r\n)\r\n@";
+    let revision = compiler.add_source(key.clone(), text).unwrap();
+    let source = compiler.source(&key).unwrap();
+    assert_eq!(source.revision(), revision);
+    assert_eq!(source.cst().source().text(), text);
+    let diagnostics = source.cst().diagnostics();
+    let lexical_error = diagnostics
+        .iter()
+        .find(|error| error.kind == DiagnosticKind::UnrecognizedCharacter { character: '@' })
+        .expect("the CST retains the unrecognized character diagnostic");
+    assert_eq!(&text[lexical_error.span.range()], "@");
+    assert!(diagnostics.iter().any(|error| matches!(
+        error.kind,
+        DiagnosticKind::UnexpectedClosingDelimiter { .. }
+    )));
+    assert!(diagnostics.iter().any(|error| {
+        error.kind
+            == DiagnosticKind::ExpectedSyntax {
+                expected: ExpectedSyntax::Item("expression"),
+            }
+    }));
+}
+
+#[test]
+fn both_edit_kinds_reparse_the_source_and_replace_its_diagnostics() {
+    let mut compiler = Compiler::new();
+    let key = SourceKey::new("example.phay");
+    let base = compiler.add_source(key.clone(), "let x = @").unwrap();
+    let source = compiler.source(&key).unwrap();
+    assert!(!source.cst().diagnostics().is_empty());
+
+    let valid = compiler
+        .update_source(&key, base, SourceEdit::ReplaceAll("let x = 1".into()))
+        .unwrap();
+    let source = compiler.source(&key).unwrap();
+    assert_eq!(source.revision(), valid);
+    assert_eq!(source.cst().source().text(), "let x = 1");
+    assert!(source.cst().diagnostics().is_empty());
+
+    let incomplete = compiler
+        .update_source(
+            &key,
+            valid,
+            SourceEdit::ReplaceRange {
+                range: 7..9,
+                text: String::new(),
+            },
+        )
+        .unwrap();
+    let source = compiler.source(&key).unwrap();
+    assert_eq!(source.revision(), incomplete);
+    assert_eq!(source.cst().source().text(), "let x =");
+    let [error] = source.cst().diagnostics() else {
+        panic!("expected one diagnostic for the missing initializer");
+    };
+    assert_eq!(error.span.range(), 7..7);
+    assert_eq!(
+        error.kind,
+        DiagnosticKind::ExpectedSyntax {
+            expected: ExpectedSyntax::Item("expression"),
+        }
+    );
+}
 
 #[test]
 fn replaces_whole_text_and_keeps_existing_snapshots() {
@@ -56,6 +126,8 @@ fn rejects_invalid_ranges_without_changing_text_or_revision() {
     let mut compiler = Compiler::new();
     let key = SourceKey::new("example.phay");
     let revision = compiler.add_source(key.clone(), "a😀b").unwrap();
+    let diagnostics = compiler.source(&key).unwrap().cst().diagnostics().to_vec();
+    assert!(!diagnostics.is_empty());
 
     for range in [2..5, 1..2, 6..7, Range { start: 5, end: 1 }] {
         let result = compiler.update_source(
@@ -70,6 +142,7 @@ fn rejects_invalid_ranges_without_changing_text_or_revision() {
         let source = compiler.source(&key).unwrap();
         assert_eq!(source.revision(), revision);
         assert_eq!(source.text_snapshot(), "a😀b");
+        assert_eq!(source.cst().diagnostics(), diagnostics);
     }
 }
 
@@ -94,8 +167,10 @@ fn rejects_duplicate_keys_unknown_keys_and_stale_edits() {
     );
 
     let current = compiler
-        .update_source(&key, initial, SourceEdit::ReplaceAll("updated".into()))
+        .update_source(&key, initial, SourceEdit::ReplaceAll("let x =".into()))
         .unwrap();
+    let diagnostics = compiler.source(&key).unwrap().cst().diagnostics().to_vec();
+    assert!(!diagnostics.is_empty());
     for base in [initial, other_revision] {
         assert_eq!(
             compiler.update_source(&key, base, SourceEdit::ReplaceAll("stale".into())),
@@ -104,7 +179,8 @@ fn rejects_duplicate_keys_unknown_keys_and_stale_edits() {
     }
     let source = compiler.source(&key).unwrap();
     assert_eq!(source.revision(), current);
-    assert_eq!(source.text_snapshot(), "updated");
+    assert_eq!(source.text_snapshot(), "let x =");
+    assert_eq!(source.cst().diagnostics(), diagnostics);
     let other_source = compiler.source(&other).unwrap();
     assert_eq!(other_source.revision(), other_revision);
     assert_eq!(other_source.text_snapshot(), "");

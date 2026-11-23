@@ -18,5 +18,6 @@ files. An invalid edit batch leaves the last accepted source intact. To resume
 after a rejected newer batch, send a newer change starting with a full-text
 replacement, or close and reopen the document.
 
-The server does not yet analyze documents or advertise diagnostics or hover.
+The compiler parses the synchronized text, but the server does not yet publish
+diagnostics or provide hover.
 Run `cargo test -p phay-lsp` to exercise the stdio session without an editor.

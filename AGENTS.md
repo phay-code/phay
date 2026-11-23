@@ -11,8 +11,8 @@ Language features must remain useful outside mathematics, geometry, and CAD.
 
 ## Workspace layout
 
-- `crates/phay-compiler`: the compiler library interface, with in-memory
-  source management and package version information.
+- `crates/phay-compiler`: the compiler library interface, with revisioned
+  in-memory sources, syntax trees and diagnostics, and package version information.
 - `crates/phay-lsp`: a stdio language server that exposes compiler library
   information to editor clients.
 - `crates/phay-syntax`: lossless tokenization, delimiter grouping with error
