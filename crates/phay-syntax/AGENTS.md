@@ -153,11 +153,11 @@ Do not expose implementation modules to create documentation namespaces.
   its leading trivia.
   Do not insert empty list or statement nodes. Standalone value terminators
   still belong to the root.
-- Leave direct `;`, `def`, `let`, and `mod` to the statement loop, even in malformed
-  angle text. Bound declarations at those markers without rescanning the same
-  suffix or treating nested groups as outer boundaries. Preserve a following
-  `type` where it cannot continue the current item, but never cut off a type
-  body, operand, or annotation that can consume it.
+- Leave direct `;`, `axiom`, `def`, `let`, `mod`, and `ruleset` to the statement
+  loop, even in malformed angle text. Bound declarations at these markers
+  without rescanning the same suffix or treating nested groups as outer
+  boundaries. Preserve a following `type` where it cannot continue the current
+  item, but never cut off a type body, operand, or annotation that can consume it.
 - Let a real `mod` or `ruleset` commit an item. Retain its body if its name is missing;
   leave visible later items to the containing list if the body is missing.
   Do not add these items to expression syntax or validate item placement.

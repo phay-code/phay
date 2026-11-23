@@ -5,25 +5,26 @@ use super::{Cursor, Expected, ParseError, modules, types, values};
 use crate::token::Token;
 
 pub(super) fn starts_statement(cursor: &Cursor<'_>) -> bool {
+    cursor.peek_token().is_some_and(starts_keyword_item) || values::starts_expression(cursor)
+}
+
+fn starts_keyword_item(token: &Token) -> bool {
     matches!(
-        cursor.peek_token(),
-        Some(Token::Type | Token::Def | Token::Let | Token::Mod)
-    ) || values::starts_expression(cursor)
+        token,
+        Token::Type | Token::Def | Token::Let | Token::Mod | Token::Ruleset | Token::Axiom
+    )
 }
 
 /// These tokens cannot occur in a valid declaration after its opening keyword.
 /// Unlike `type`, they can end a declaration even in malformed angle text.
 fn hard_boundary(token: &Token) -> bool {
-    matches!(
-        token,
-        Token::Semicolon | Token::Def | Token::Let | Token::Mod
-    )
+    *token == Token::Semicolon || (*token != Token::Type && starts_keyword_item(token))
 }
 
 pub(super) fn at_statement_marker(cursor: &Cursor<'_>) -> bool {
     cursor
         .peek_token()
-        .is_some_and(|token| hard_boundary(token) || *token == Token::Type)
+        .is_some_and(|token| *token == Token::Semicolon || starts_keyword_item(token))
 }
 
 /// Consumes a whole root or group interior, retaining one optional terminator

@@ -22,7 +22,6 @@ blocks, and module and ruleset bodies share a statement list grammar. Which item
 are permitted in each context and how module names and members resolve belong
 to later validation and name resolution.
 Define axiom payload syntax. The current item accepts only the `axiom` keyword.
-Preserve `axiom` and `ruleset` as item boundaries during malformed-item recovery.
 Keep recovery local as more grammatical contexts become available; the standalone
 type, type-definition, annotation, expression, and value-declaration entry points
 reject additional significant input rather than parsing another construct.

@@ -379,8 +379,9 @@ semicolon. Items, terminators, and recovery errors belong to one flat
 the terminator for a standalone value construct. Empty and trivia-only files
 have no list. The `;` in `{;}` belongs directly to the brace group.
 
-A temporary cursor end at the next direct `;`, `def`, `let`, or `mod` keeps declaration
-recovery from consuming that marker, even within unbalanced angle text.
+A temporary cursor end at the next direct `;`, `axiom`, `def`, `let`, `mod`, or
+`ruleset` keeps declaration recovery from consuming that marker, even within
+unbalanced angle text.
 The list scans forward once for these boundaries and leaves fixed groups atomic.
 `type` is not a hard declaration boundary: a type body, operand, or annotation
 may consume it. Expression recovery at statement scope can leave `type` for

@@ -332,6 +332,36 @@ fn recovery_keeps_later_items_in_both_scopes() {
 }
 
 #[test]
+fn recovery_leaves_axiom_and_ruleset_as_separate_items() {
+    for (prefix, first_kind) in [
+        ("<broken", CstKind::Error),
+        ("type T = X | <broken", CstKind::TypeDefinition),
+        ("let x: N::", CstKind::LetBinding),
+        ("def f = x +", CstKind::Definition),
+        ("mod M", CstKind::Module),
+        ("ruleset Missing", CstKind::Ruleset),
+        ("x + *", CstKind::Expression),
+        ("x.", CstKind::Expression),
+        ("x::", CstKind::Expression),
+    ] {
+        for (suffix, next_kind) in [
+            ("axiom", CstKind::Axiom),
+            ("ruleset R { axiom }", CstKind::Ruleset),
+        ] {
+            let source = format!("{prefix} {suffix}");
+            in_both_scopes(&source, |cst, in_block| {
+                assert!(!cst.diagnostics().is_empty(), "{source}");
+                assert_eq!(
+                    items(cst, in_block),
+                    [(first_kind, prefix), (next_kind, suffix)],
+                    "{source}",
+                );
+            });
+        }
+    }
+}
+
+#[test]
 fn recovery_does_not_let_inner_markers_split_an_outer_item() {
     let source = "let x = f({ type A = ; let y = 2; y }); type B = N; x";
     in_both_scopes(source, |cst, in_block| {
@@ -351,6 +381,28 @@ fn recovery_does_not_let_inner_markers_split_an_outer_item() {
             cst.diagnostics()[0].kind,
             DiagnosticKind::ExpectedSyntax {
                 expected: ExpectedSyntax::Item("type")
+            }
+        );
+    });
+}
+
+#[test]
+fn nested_axiom_and_ruleset_markers_do_not_end_the_outer_item() {
+    let initializer = "let x = f({ ruleset R { def f = axiom } axiom })";
+    let source = format!("{initializer} axiom");
+    in_both_scopes(&source, |cst, in_block| {
+        assert_eq!(
+            items(cst, in_block),
+            [
+                (CstKind::LetBinding, initializer),
+                (CstKind::Axiom, "axiom")
+            ],
+        );
+        assert_eq!(cst.diagnostics().len(), 1);
+        assert_eq!(
+            cst.diagnostics()[0].kind,
+            DiagnosticKind::ExpectedSyntax {
+                expected: ExpectedSyntax::Item("expression")
             }
         );
     });

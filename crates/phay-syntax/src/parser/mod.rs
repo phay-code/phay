@@ -83,6 +83,9 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 /// or ruleset missing its name or body keeps its item node. Inspect
 /// [`Cst::diagnostics`] for lexical, grouping, and grammar errors. The parser
 /// does not decide which recognized items are semantically valid in a given scope.
+/// Recovery leaves direct `;`, `axiom`, `def`, `let`, `mod`, and `ruleset` to the
+/// enclosing statement list. Markers inside a nested group do not end an outer
+/// item. A `type` keyword can start a new item or continue the current type.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_source_file};
@@ -670,10 +673,8 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// operand, path segment, or projection name. For example, `{bad: a:: good: 2}`
 /// retains both fields. Nested groups use their own recovery rules.
 ///
-/// In a statement list, recovery leaves the next direct `;`, `def`, `let`, or
-/// `mod` to the list, even if an earlier item is malformed. A `type`
-/// keyword can start another item or continue the type currently being parsed.
-/// Markers inside a nested group do not end an outer statement.
+/// Expression recovery in a statement list follows the item boundaries
+/// documented by [`parse_source_file`].
 ///
 /// [`Cst::diagnostics`] also retains lexical and grouping errors. Malformed
 /// strings keep their literal-expression shape and lexical diagnostics without
@@ -960,7 +961,8 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// under [`CstKind::Error`], resuming at a later expression start if possible;
 /// an empty or trivia-only remainder produces no expression node.
 /// Recovery leaves a direct `;` for the enclosing root or statement list.
-/// In a statement list it also leaves the next direct `def`, `let`, or `mod`.
+/// In a statement list it also respects the item boundaries documented by
+/// [`parse_source_file`].
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_let_binding, token::Token};
