@@ -7,6 +7,8 @@ use std::io;
 use lsp_server::{Connection, ErrorCode, Message, Response};
 use serde_json::json;
 
+mod documents;
+
 fn main() -> Result<(), Box<dyn Error>> {
     let (connection, io_threads) = Connection::stdio();
     serve(&connection)?;
@@ -22,7 +24,10 @@ fn serve(connection: &Connection) -> Result<(), Box<dyn Error>> {
     connection.initialize_finish(
         id,
         json!({
-            "capabilities": {},
+            "capabilities": {
+                "positionEncoding": "utf-16",
+                "textDocumentSync": { "openClose": true, "change": 2 },
+            },
             "serverInfo": {
                 "name": "phay-lsp",
                 "version": env!("CARGO_PKG_VERSION"),
@@ -30,6 +35,7 @@ fn serve(connection: &Connection) -> Result<(), Box<dyn Error>> {
         }),
     )?;
 
+    let mut documents = documents::DocumentSync::default();
     let mut shutting_down = false;
     for message in &connection.receiver {
         let response = match message {
@@ -69,6 +75,13 @@ fn serve(connection: &Connection) -> Result<(), Box<dyn Error>> {
                     format!("unsupported request: {}", request.method),
                 ),
             },
+            Message::Notification(notification) if !shutting_down => {
+                let method = notification.method.as_str();
+                if let Err(error) = documents.handle(method, notification.params) {
+                    eprintln!("phay-lsp: ignoring {method}: {error}");
+                }
+                continue;
+            }
             _ => continue,
         };
         connection.sender.send(response.into())?;

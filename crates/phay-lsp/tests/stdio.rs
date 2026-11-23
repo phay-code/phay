@@ -1,4 +1,4 @@
-use std::io::BufReader;
+use std::io::{BufReader, Read};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -107,7 +107,13 @@ impl Drop for Server {
 fn compiler_info_round_trips_over_stdio() {
     let mut server = Server::spawn();
     let initialized = server.initialize();
-    assert_eq!(initialized["capabilities"], json!({}));
+    assert_eq!(
+        initialized["capabilities"],
+        json!({
+            "positionEncoding": "utf-16",
+            "textDocumentSync": { "openClose": true, "change": 2 },
+        })
+    );
     assert_eq!(initialized["serverInfo"]["name"], "phay-lsp");
 
     let response = server.request("compiler-info".to_owned(), "phay/compilerInfo", Value::Null);
@@ -118,6 +124,62 @@ fn compiler_info_round_trips_over_stdio() {
     let shutdown = server.request(2, "shutdown", Value::Null);
     assert_eq!(shutdown.response_result.unwrap(), Value::Null);
     assert!(server.exit().success());
+}
+
+#[test]
+fn document_notifications_are_processed_over_stdio() {
+    let mut server = Server::spawn();
+    server.initialize();
+    let uri = "untitled:Phay-1";
+    server.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": uri, "languageId": "phay", "version": 1, "text": "😀\r\n" } }),
+    );
+    server.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": uri, "version": 2 },
+            "contentChanges": [{
+                "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 2 } },
+                "text": "x"
+            }]
+        }),
+    );
+    server.notify(
+        "textDocument/didClose",
+        json!({ "textDocument": { "uri": uri } }),
+    );
+    // An edit after close is rejected without ending the session.
+    server.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": uri, "version": 3 },
+            "contentChanges": [{ "text": "closed" }]
+        }),
+    );
+    let response = server.request(2, "phay/compilerInfo", Value::Null);
+    assert_eq!(
+        response.response_result.unwrap(),
+        json!({ "version": phay_compiler::version() })
+    );
+    server
+        .request(3, "shutdown", Value::Null)
+        .response_result
+        .unwrap();
+    assert!(server.exit().success());
+
+    let mut stderr = String::new();
+    server
+        .child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert_eq!(
+        stderr.lines().collect::<Vec<_>>(),
+        ["phay-lsp: ignoring textDocument/didChange: document is not open"]
+    );
 }
 
 #[test]

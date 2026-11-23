@@ -10,6 +10,13 @@ JSON-RPC request, `phay/compilerInfo`. Send it after initialization without
 The version in the standard `initialize` result's `serverInfo` identifies
 the language server itself.
 
-The server does not yet analyze documents or advertise diagnostic, hover, or
-other language features. Run `cargo test -p phay-lsp` to exercise the stdio
-session without an editor.
+The server advertises incremental text sync using UTF-16 line and column
+positions. It loads client-supplied text on `textDocument/didOpen`, accepts
+full replacements or ordered range edits on `textDocument/didChange`, and
+discards the in-memory source on `textDocument/didClose`. It does not read
+files. An invalid edit batch leaves the last accepted source intact. To resume
+after a rejected newer batch, send a newer change starting with a full-text
+replacement, or close and reopen the document.
+
+The server does not yet analyze documents or advertise diagnostics or hover.
+Run `cargo test -p phay-lsp` to exercise the stdio session without an editor.

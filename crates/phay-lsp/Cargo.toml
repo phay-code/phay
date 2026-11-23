@@ -8,4 +8,5 @@ description = "Language Server Protocol adapter for the Phay compiler"
 [dependencies]
 lsp-server = "0.10"
 phay-compiler = { path = "../phay-compiler" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
