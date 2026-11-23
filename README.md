@@ -17,7 +17,9 @@ lossless syntax front end with tokenization, delimiter grouping, and parsing
 for source files, types, annotations, expressions, and declarations. Source
 files, blocks, and in-source modules share statement syntax.
 [phay-compiler](crates/phay-compiler/src/lib.rs) is the compiler library
-interface; it currently exposes only its version. See the
+interface; it currently exposes only its version.
+[phay-lsp](crates/phay-lsp/README.md) makes that information available to
+editor clients over the Language Server Protocol. See the
 [implementation notes](IMPLEMENTATION.md) for planned work and open investigations.
 
 ## License

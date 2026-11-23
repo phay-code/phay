@@ -1,0 +1,163 @@
+use std::io::BufReader;
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::Duration;
+
+use lsp_server::{ErrorCode, Message, Notification, Request, RequestId, Response};
+use serde_json::{Value, json};
+
+/// Drives the actual binary without an editor. Bound response waits so a
+/// regression that stops answering cannot hang the test suite.
+struct Server {
+    child: Child,
+    stdin: ChildStdin,
+    messages: Receiver<std::io::Result<Message>>,
+}
+
+impl Server {
+    fn spawn() -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_phay-lsp"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let (send, messages) = mpsc::channel();
+        thread::spawn(move || {
+            loop {
+                match Message::read(&mut stdout) {
+                    Ok(Some(message)) => {
+                        if send.send(Ok(message)).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        let _ = send.send(Err(error));
+                        break;
+                    }
+                }
+            }
+        });
+        Self {
+            child,
+            stdin,
+            messages,
+        }
+    }
+
+    fn request(&mut self, id: impl Into<RequestId>, method: &str, params: Value) -> Response {
+        let id = id.into();
+        Message::from(Request::new(id.clone(), method.into(), params))
+            .write(&mut self.stdin)
+            .unwrap();
+        let message = self
+            .messages
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap_or_else(|error| panic!("{method} did not receive a response: {error}"))
+            .unwrap();
+        let Message::Response(response) = message else {
+            panic!("expected response to {method}, got {message:?}");
+        };
+        assert_eq!(response.id, id);
+        response
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        Message::from(Notification::new(method.into(), params))
+            .write(&mut self.stdin)
+            .unwrap();
+    }
+
+    fn initialize(&mut self) -> Value {
+        let result = self
+            .request(
+                1,
+                "initialize",
+                json!({ "processId": null, "capabilities": {} }),
+            )
+            .response_result
+            .unwrap();
+        self.notify("initialized", json!({}));
+        result
+    }
+
+    fn exit(&mut self) -> ExitStatus {
+        self.notify("exit", Value::Null);
+        // Keep stdin open to verify that `exit`, not EOF, stops the server.
+        assert!(matches!(
+            self.messages.recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+        self.child.wait().unwrap()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn compiler_info_round_trips_over_stdio() {
+    let mut server = Server::spawn();
+    let initialized = server.initialize();
+    assert_eq!(initialized["capabilities"], json!({}));
+    assert_eq!(initialized["serverInfo"]["name"], "phay-lsp");
+
+    let response = server.request("compiler-info".to_owned(), "phay/compilerInfo", Value::Null);
+    assert_eq!(
+        response.response_result.unwrap(),
+        json!({ "version": phay_compiler::version() })
+    );
+    let shutdown = server.request(2, "shutdown", Value::Null);
+    assert_eq!(shutdown.response_result.unwrap(), Value::Null);
+    assert!(server.exit().success());
+}
+
+#[test]
+fn requests_respect_lifecycle_and_method_contracts() {
+    let mut server = Server::spawn();
+    let early = server.request(0, "phay/compilerInfo", Value::Null);
+    assert_eq!(
+        early.response_result.unwrap_err().code,
+        ErrorCode::ServerNotInitialized as i32
+    );
+    server.initialize();
+    for (id, method, params, expected) in [
+        (
+            2,
+            "textDocument/hover",
+            json!({}),
+            ErrorCode::MethodNotFound,
+        ),
+        (3, "phay/compilerInfo", json!([]), ErrorCode::InvalidParams),
+        (4, "initialize", json!({}), ErrorCode::InvalidRequest),
+        (5, "shutdown", json!([]), ErrorCode::InvalidParams),
+    ] {
+        let response = server.request(id, method, params);
+        assert_eq!(response.response_result.unwrap_err().code, expected as i32);
+    }
+    server
+        .request(6, "shutdown", Value::Null)
+        .response_result
+        .unwrap();
+    let late = server.request(7, "phay/compilerInfo", Value::Null);
+    assert_eq!(
+        late.response_result.unwrap_err().code,
+        ErrorCode::InvalidRequest as i32
+    );
+    assert!(server.exit().success());
+}
+
+#[test]
+fn exit_without_shutdown_fails() {
+    let mut server = Server::spawn();
+    server.initialize();
+    assert_eq!(server.exit().code(), Some(1));
+}

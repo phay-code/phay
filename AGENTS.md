@@ -13,6 +13,8 @@ Language features must remain useful outside mathematics, geometry, and CAD.
 
 - `crates/phay-compiler`: the compiler library interface, currently limited to
   package version information.
+- `crates/phay-lsp`: a stdio language server that exposes compiler library
+  information to editor clients.
 - `crates/phay-syntax`: lossless tokenization, delimiter grouping with error
   recovery, type parsing (references, unions, intersections, definitions, tuples,
   records, function types, and singleton types for strings and numbers),
