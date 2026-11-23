@@ -15,7 +15,9 @@ The workspace contains [phay-typing](crates/phay-typing/README.md), the generic
 type-system library, and [phay-syntax](crates/phay-syntax/README.md), the language's
 lossless syntax front end with tokenization, delimiter grouping, and parsing
 for source files, types, annotations, expressions, and declarations. Source
-files, blocks, and in-source modules share statement syntax. See the
+files, blocks, and in-source modules share statement syntax.
+[phay-compiler](crates/phay-compiler/src/lib.rs) is the compiler library
+interface; it currently exposes only its version. See the
 [implementation notes](IMPLEMENTATION.md) for planned work and open investigations.
 
 ## License
