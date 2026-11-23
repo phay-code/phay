@@ -21,7 +21,11 @@
       {
         "id": "phay",
         "aliases": ["Phay"],
-        "extensions": [".phay"]
+        "extensions": [".phay"],
+        "icon": {
+          "light": "./icons/phay.svg",
+          "dark": "./icons/phay.svg"
+        }
       }
     ],
     "commands": [
