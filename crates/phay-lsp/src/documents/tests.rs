@@ -23,6 +23,7 @@ fn change(
         "textDocument/didChange",
         json!({ "textDocument": { "uri": uri, "version": version }, "contentChanges": changes }),
     )
+    .map(|_| ())
 }
 
 fn close(sync: &mut DocumentSync, uri: &str) {

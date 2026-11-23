@@ -13,8 +13,11 @@ buffer before committing it as one revision, so invalid changes cannot commit
 part of a batch. The compiler remains the only persistent owner of the text.
 
 The compiler parses synchronously in `add_source` on open and in `update_source`
-once per accepted, nonempty change batch. The adapter does not parse text itself
-or publish the resulting diagnostics.
+once per accepted, nonempty change batch. The adapter reads the resulting CST
+in the same handler and publishes diagnostics with the LSP document version.
+It converts byte spans against that CST's text, scanning it once for the
+diagnostic endpoints. Closing a document publishes an unversioned empty list.
+The compiler does not know about LSP messages or document versions.
 
 If a newer edit batch fails, later ranges may address client text the server
 has not seen. The adapter rejects range edits until a newer full replacement

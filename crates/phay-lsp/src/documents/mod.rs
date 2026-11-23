@@ -4,9 +4,12 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::ops::Range;
 
+use lsp_server::Notification;
 use phay_compiler::{Compiler, Source, SourceEdit, SourceKey};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+mod diagnostics;
 
 /// One connection's open documents. Only the compiler owns their text.
 #[derive(Default)]
@@ -23,38 +26,45 @@ struct DocumentState {
 }
 
 impl DocumentSync {
-    /// Applies recognized notifications in connection order. Other methods are ignored.
-    pub(super) fn handle(&mut self, method: &str, params: Value) -> Result<(), Box<dyn Error>> {
-        match method {
+    /// Applies recognized notifications in connection order and returns any diagnostic publication.
+    pub(super) fn handle(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<Option<Notification>, Box<dyn Error>> {
+        let publication = match method {
             "textDocument/didOpen" => {
                 let params: DocumentParams<OpenedDocument> = serde_json::from_value(params)?;
-                let document = params.text_document;
-                let key = SourceKey::new(document.uri);
-                self.compiler.add_source(key.clone(), document.text)?;
+                let OpenedDocument { uri, version, text } = params.text_document;
+                let key = SourceKey::new(uri.as_str());
+                self.compiler.add_source(key.clone(), text)?;
+                let publication = self.publish(&key, uri, version);
                 self.open.insert(
                     key,
                     DocumentState {
-                        version: document.version,
+                        version,
                         synchronized: true,
                     },
                 );
+                Some(publication)
             }
-            "textDocument/didChange" => self.change(serde_json::from_value(params)?)?,
+            "textDocument/didChange" => return self.change(serde_json::from_value(params)?),
             "textDocument/didClose" => {
                 let params: DocumentParams<DocumentIdentifier> = serde_json::from_value(params)?;
-                let key = SourceKey::new(params.text_document.uri);
+                let uri = params.text_document.uri;
+                let key = SourceKey::new(uri.as_str());
                 self.compiler.remove_source(&key);
-                self.open.remove(&key);
+                self.open.remove(&key).map(|_| diagnostics::clear(uri))
             }
-            _ => {}
-        }
-        Ok(())
+            _ => None,
+        };
+        Ok(publication)
     }
 
     /// Commits the entire batch or leaves the last accepted source unchanged.
-    fn change(&mut self, params: ChangeParams) -> Result<(), Box<dyn Error>> {
+    fn change(&mut self, params: ChangeParams) -> Result<Option<Notification>, Box<dyn Error>> {
         let VersionedDocument { uri, version } = params.text_document;
-        let key = SourceKey::new(uri);
+        let key = SourceKey::new(uri.as_str());
         let state = self.open.get_mut(&key).ok_or("document is not open")?;
         if version <= state.version {
             return Err("document version did not increase".into());
@@ -72,7 +82,7 @@ impl DocumentSync {
             }
         };
         let Some(first) = changes.next() else {
-            return Ok(());
+            return Ok(None);
         };
         if !state.synchronized && first.range.is_some() {
             return Err("document needs a full-text replacement or reopen".into());
@@ -87,7 +97,13 @@ impl DocumentSync {
         let edit = prepare_edit(source, first, changes)?;
         self.compiler.update_source(&key, revision, edit)?;
         state.synchronized = true;
-        Ok(())
+        Ok(Some(self.publish(&key, uri, version)))
+    }
+
+    /// Reads the CST immediately after accepting this document version.
+    fn publish(&self, key: &SourceKey, uri: String, version: i32) -> Notification {
+        let source = self.compiler.source(key).expect("accepted source exists");
+        diagnostics::publish(uri, version, source)
     }
 }
 
@@ -167,7 +183,7 @@ struct ContentChange {
     text: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct TextRange {
     start: Position,
     end: Position,
@@ -182,7 +198,7 @@ impl TextRange {
     }
 }
 
-#[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 struct Position {
     line: u32,
     character: u32,

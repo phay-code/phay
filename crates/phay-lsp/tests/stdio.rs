@@ -54,16 +54,28 @@ impl Server {
         Message::from(Request::new(id.clone(), method.into(), params))
             .write(&mut self.stdin)
             .unwrap();
-        let message = self
-            .messages
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap_or_else(|error| panic!("{method} did not receive a response: {error}"))
-            .unwrap();
+        let message = self.receive(method);
         let Message::Response(response) = message else {
             panic!("expected response to {method}, got {message:?}");
         };
         assert_eq!(response.id, id);
         response
+    }
+
+    fn receive(&self, context: &str) -> Message {
+        self.messages
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap_or_else(|error| panic!("{context}: did not receive a message: {error}"))
+            .unwrap()
+    }
+
+    fn published_diagnostics(&self) -> Value {
+        let message = self.receive("publish diagnostics");
+        let Message::Notification(notification) = message else {
+            panic!("expected diagnostics, got {message:?}");
+        };
+        assert_eq!(notification.method, "textDocument/publishDiagnostics");
+        notification.params
     }
 
     fn notify(&mut self, method: &str, params: Value) {
@@ -127,21 +139,79 @@ fn compiler_info_round_trips_over_stdio() {
 }
 
 #[test]
-fn document_notifications_are_processed_over_stdio() {
+fn publishes_versioned_utf16_diagnostics_and_clears_them_over_stdio() {
     let mut server = Server::spawn();
     server.initialize();
     let uri = "untitled:Phay-1";
     server.notify(
         "textDocument/didOpen",
-        json!({ "textDocument": { "uri": uri, "languageId": "phay", "version": 1, "text": "😀\r\n" } }),
+        json!({ "textDocument": { "uri": uri, "languageId": "phay", "version": 1, "text": "// header\r\n\"😀\"; @" } }),
+    );
+    let published = server.published_diagnostics();
+    assert_eq!(published["uri"], uri);
+    assert_eq!(published["version"], 1);
+    let diagnostics = published["diagnostics"].as_array().unwrap();
+    let lexical = diagnostics
+        .iter()
+        .find(|error| error["message"].as_str().unwrap().contains("unrecognized"))
+        .expect("compiler's unrecognized character diagnostic");
+    assert_eq!(lexical["source"], "phay");
+    assert_eq!(lexical["severity"], 1);
+    assert_eq!(
+        lexical["range"],
+        json!({ "start": { "line": 1, "character": 6 }, "end": { "line": 1, "character": 7 } })
+    );
+
+    // A stale edit must not publish or change the baseline of the next edit.
+    server.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": uri, "version": 1 },
+            "contentChanges": [{ "text": "stale" }]
+        }),
     );
     server.notify(
         "textDocument/didChange",
         json!({
             "textDocument": { "uri": uri, "version": 2 },
             "contentChanges": [{
-                "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 2 } },
-                "text": "x"
+                "range": { "start": { "line": 1, "character": 6 }, "end": { "line": 1, "character": 7 } },
+                "text": ""
+            }]
+        }),
+    );
+    assert_eq!(
+        server.published_diagnostics(),
+        json!({ "uri": uri, "version": 2, "diagnostics": [] })
+    );
+
+    server.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": uri, "version": 3 },
+            "contentChanges": [{ "text": "let x =" }]
+        }),
+    );
+    let published = server.published_diagnostics();
+    assert_eq!(published["uri"], uri);
+    assert_eq!(published["version"], 3);
+    assert_eq!(
+        published["diagnostics"],
+        json!([{
+            "range": { "start": { "line": 0, "character": 7 }, "end": { "line": 0, "character": 7 } },
+            "source": "phay",
+            "severity": 1,
+            "message": "expected expression",
+        }])
+    );
+    // A newer batch with an invalid range must not publish either.
+    server.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": uri, "version": 4 },
+            "contentChanges": [{
+                "range": { "start": { "line": 1, "character": 0 }, "end": { "line": 1, "character": 0 } },
+                "text": "invalid"
             }]
         }),
     );
@@ -149,11 +219,15 @@ fn document_notifications_are_processed_over_stdio() {
         "textDocument/didClose",
         json!({ "textDocument": { "uri": uri } }),
     );
+    assert_eq!(
+        server.published_diagnostics(),
+        json!({ "uri": uri, "diagnostics": [] })
+    );
     // An edit after close is rejected without ending the session.
     server.notify(
         "textDocument/didChange",
         json!({
-            "textDocument": { "uri": uri, "version": 3 },
+            "textDocument": { "uri": uri, "version": 5 },
             "contentChanges": [{ "text": "closed" }]
         }),
     );
@@ -178,7 +252,11 @@ fn document_notifications_are_processed_over_stdio() {
         .unwrap();
     assert_eq!(
         stderr.lines().collect::<Vec<_>>(),
-        ["phay-lsp: ignoring textDocument/didChange: document is not open"]
+        [
+            "phay-lsp: ignoring textDocument/didChange: document version did not increase",
+            "phay-lsp: ignoring textDocument/didChange: line out of bounds",
+            "phay-lsp: ignoring textDocument/didChange: document is not open",
+        ]
     );
 }
 

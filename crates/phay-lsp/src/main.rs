@@ -77,8 +77,10 @@ fn serve(connection: &Connection) -> Result<(), Box<dyn Error>> {
             },
             Message::Notification(notification) if !shutting_down => {
                 let method = notification.method.as_str();
-                if let Err(error) = documents.handle(method, notification.params) {
-                    eprintln!("phay-lsp: ignoring {method}: {error}");
+                match documents.handle(method, notification.params) {
+                    Ok(Some(publication)) => connection.sender.send(publication.into())?,
+                    Ok(None) => {}
+                    Err(error) => eprintln!("phay-lsp: ignoring {method}: {error}"),
                 }
                 continue;
             }

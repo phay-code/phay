@@ -18,6 +18,10 @@ files. An invalid edit batch leaves the last accepted source intact. To resume
 after a rejected newer batch, send a newer change starting with a full-text
 replacement, or close and reopen the document.
 
-The compiler parses the synchronized text, but the server does not yet publish
-diagnostics or provide hover.
-Run `cargo test -p phay-lsp` to exercise the stdio session without an editor.
+After an open or accepted nonempty change batch, the server sends syntax
+errors through `textDocument/publishDiagnostics` with the editor's document
+version. A clean parse or document close sends an empty list to clear old
+errors. Rejected changes do not publish diagnostics.
+
+Run `cargo test -p phay-lsp` to exercise text sync and diagnostics over stdio
+without an editor.
