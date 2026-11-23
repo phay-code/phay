@@ -73,8 +73,10 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 ///
 /// Module and ruleset bodies always use block syntax, not record syntax.
 /// Both `{}` and `{;}` are valid empty bodies. Modules and rulesets can nest,
-/// and their bodies accept every item. `axiom` is a keyword-only item with no
-/// payload and can occur in any statement list, not just inside a ruleset.
+/// and their bodies accept every item. A ruleset name is one identifier, not a
+/// qualified path. `axiom` can occur in any statement list, not just inside a
+/// ruleset. It has no payload: `axiom x` is an axiom item followed by the
+/// expression `x`. Neither construct is a value expression.
 ///
 /// The root contains a [`CstKind::StatementList`] unless the file is empty or
 /// trivia-only. Items and real terminators are direct children of the list;
@@ -90,7 +92,10 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_source_file};
 ///
-/// let cst = parse_source_file(lex("type Count = Int; mod Inner { def zero: Count = 0 }\nruleset R { axiom; }\nlet x = 0; x"));
+/// let cst = parse_source_file(lex(
+///     "type Count = Int; mod Inner { def zero: Count = 0 }\n\
+///      ruleset R { axiom; let y = 1; }\naxiom; let x = 0; x",
+/// ));
 /// assert!(cst.diagnostics().is_empty());
 /// let root = cst.node(cst.root()).unwrap();
 /// let list = cst.node(root.children()[0]).unwrap();
@@ -98,7 +103,7 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 /// let kinds: Vec<_> = list.children().iter().filter_map(|id|
 ///     cst.node(*id).map(|item| item.kind())).collect();
 /// assert_eq!(kinds, [
-///     CstKind::TypeDefinition, CstKind::Module, CstKind::Ruleset,
+///     CstKind::TypeDefinition, CstKind::Module, CstKind::Ruleset, CstKind::Axiom,
 ///     CstKind::LetBinding, CstKind::Expression,
 /// ]);
 /// ```

@@ -314,7 +314,7 @@ Use these authoritative homes when consolidating or extending documentation:
 | Tokenization-result ownership, access, and transfer | `Lexed` and its methods in `src/lexer/mod.rs`. |
 | Token representations and fixed vocabulary | `Token`, `NumericLiteral`, `Delimiter`, and vocabulary constants in `src/token/mod.rs`. |
 | Delimiter grouping and its recovery | `group` in `src/cst/group/mod.rs`. |
-| Source files, in-source modules, shared statement lists, and terminators | `parse_source_file` in `src/parser/mod.rs`. |
+| Source files, modules, rulesets, axiom items, and shared statement lists | `parse_source_file` in `src/parser/mod.rs`. |
 | Supported type forms, precedence, and grouping | `parse_type` in `src/parser/mod.rs`. |
 | Type-definition syntax, shared identifier-only parameter lists, body association, and singleton wrappers | `parse_type_definition` in `src/parser/mod.rs`. |
 | Optional parameter prefixes and annotation boundaries | `parse_type_annotation` in `src/parser/mod.rs`; link to shared type and parameter-list rules. |
@@ -322,7 +322,7 @@ Use these authoritative homes when consolidating or extending documentation:
 | `let` syntax and shared value-declaration header/recovery rules | `parse_let_binding` in `src/parser/mod.rs`. |
 | `def` syntax and its distinct result kind | `parse_definition` in `src/parser/mod.rs`; link to shared declaration rules. |
 | Shared recursive type-nesting limit | `MAX_TYPE_NESTING` in `src/parser/mod.rs`. |
-| Shared expression and module-body nesting limit | `MAX_EXPRESSION_NESTING` in `src/parser/mod.rs`. |
+| Shared expression and block-body nesting limit | `MAX_EXPRESSION_NESTING` in `src/parser/mod.rs`. |
 | Losslessness, tree structure, child shapes, and delimiter access | `Cst`, `CstNode`, `CstKind`, and their items in `src/cst/mod.rs`. |
 | Leaf traversal and source reconstruction | `Cst::leaves` in `src/cst/mod.rs`; `Leaves` documents iterator-specific guarantees. |
 | Tree inspection and output layout | `Cst::tree` in `src/cst/mod.rs`; `RenderedTree` links to it. |

@@ -135,6 +135,11 @@ fn ruleset_bodies_are_explicit_blocks_with_shared_item_syntax() {
             CstKind::Expression,
         ]
     );
+    let nested = child(&cst, body, CstKind::Ruleset).unwrap();
+    let nested_block = child(&cst, nested, CstKind::Block).unwrap();
+    let nested_group = child(&cst, nested_block, CstKind::Group(Delimiter::Brace)).unwrap();
+    let nested_list = child(&cst, nested_group, CstKind::StatementList).unwrap();
+    assert!(child(&cst, nested_list, CstKind::Axiom).is_some());
 
     for source in ["ruleset R {}", "ruleset R {;}"] {
         let cst = assert_parse_with(source, parse_source_file);
@@ -143,6 +148,30 @@ fn ruleset_bodies_are_explicit_blocks_with_shared_item_syntax() {
         let block = child(&cst, ruleset, CstKind::Block).unwrap();
         let group = child(&cst, block, CstKind::Group(Delimiter::Brace)).unwrap();
         assert!(child(&cst, group, CstKind::StatementList).is_none());
+    }
+}
+
+#[test]
+fn ruleset_body_with_a_record_like_prefix_still_uses_block_syntax() {
+    let cst = assert_parse_with("ruleset R { x: 1; axiom }", parse_source_file);
+    assert!(!cst.diagnostics().is_empty());
+    let ruleset = child(&cst, list(&cst, false), CstKind::Ruleset).unwrap();
+    let block = child(&cst, ruleset, CstKind::Block).unwrap();
+    let group = child(&cst, block, CstKind::Group(Delimiter::Brace)).unwrap();
+    let body = child(&cst, group, CstKind::StatementList).unwrap();
+    assert!(child(&cst, body, CstKind::Axiom).is_some());
+}
+
+#[test]
+fn axiom_and_ruleset_are_items_not_expression_forms() {
+    for (item, kind) in [
+        ("axiom", CstKind::Axiom),
+        ("ruleset R {}", CstKind::Ruleset),
+    ] {
+        let cst = assert_parse_with(item, parse_expression);
+        assert!(!cst.diagnostics().is_empty(), "{item}");
+        assert!(child(&cst, cst.root(), kind).is_none());
+        assert!(child(&cst, cst.root(), CstKind::StatementList).is_none());
     }
 }
 
@@ -410,7 +439,10 @@ fn nested_axiom_and_ruleset_markers_do_not_end_the_outer_item() {
 
 #[test]
 fn source_file_truncations_preserve_all_source() {
-    let source = "// é\n type A[T] = Box[T]; def f: A[N] = {type B = \"🦀\"; let x = 1; x}\n f()";
+    let source = concat!(
+        "// é\n type A[T] = Box[T]; def f: A[N] = {type B = \"🦀\"; let x = 1; x}\n f()",
+        "\nruleset /* é */ Outer { ruleset Inner { axiom; } axiom x }\naxiom;",
+    );
     for end in source
         .char_indices()
         .map(|(index, _)| index)
