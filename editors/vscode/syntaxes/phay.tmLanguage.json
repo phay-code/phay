@@ -1,0 +1,64 @@
+{
+  "name": "Phay",
+  "scopeName": "source.phay",
+  "patterns": [
+    { "include": "#line-comment" },
+    { "include": "#block-comment" },
+    { "include": "#string" },
+    {
+      "name": "keyword.declaration.phay",
+      "match": "(?:axiom|def|let|mod|ruleset|type)(?![A-Za-z0-9_])"
+    },
+    {
+      "name": "entity.name.type.phay",
+      "match": "[A-Z][A-Za-z0-9_]*"
+    },
+    {
+      "name": "variable.other.phay",
+      "match": "[a-z_][A-Za-z0-9_]*"
+    },
+    {
+      "name": "constant.numeric.phay",
+      "match": "[0-9]+(?:\\.[0-9]+)?"
+    },
+    {
+      "name": "keyword.operator.phay",
+      "match": "->|&&|\\|\\||==|!=|<=|>=|[+*/%^!&|=<>-]"
+    },
+    {
+      "name": "punctuation.separator.phay",
+      "match": "::|\\.\\.|[:,.]"
+    },
+    {
+      "name": "punctuation.section.group.phay",
+      "match": "[(){}\\[\\]]"
+    },
+    {
+      "name": "punctuation.terminator.statement.phay",
+      "match": ";"
+    }
+  ],
+  "repository": {
+    "line-comment": {
+      "name": "comment.line.double-slash.phay",
+      "match": "//[^\\r\\n]*"
+    },
+    "block-comment": {
+      "name": "comment.block.phay",
+      "begin": "/\\*",
+      "end": "\\*/",
+      "patterns": [{ "include": "#block-comment" }]
+    },
+    "string": {
+      "name": "string.quoted.double.phay",
+      "begin": "\"",
+      "end": "\"|(?=[\\r\\n]|$)",
+      "patterns": [
+        {
+          "name": "constant.character.escape.phay",
+          "match": "\\\\[\"\\\\nrt0]"
+        }
+      ]
+    }
+  }
+}

@@ -4,6 +4,9 @@
 behind `phay-lsp`. Use `vscode-languageclient` for the stdio session and keep
 the executable path in user settings, not repository settings.
 
+`syntaxes/phay.tmLanguage.json` provides lexical highlighting without the
+server. Keep its token spellings and boundaries aligned with `phay-syntax`.
+
 Run `npm ci` and `npm run build` in this directory. The README describes the
 Extension Development Host smoke test.
 

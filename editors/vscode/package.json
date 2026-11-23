@@ -28,6 +28,13 @@
         }
       }
     ],
+    "grammars": [
+      {
+        "language": "phay",
+        "scopeName": "source.phay",
+        "path": "./syntaxes/phay.tmLanguage.json"
+      }
+    ],
     "commands": [
       {
         "command": "phay.showCompilerInfo",
