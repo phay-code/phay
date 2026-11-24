@@ -24,3 +24,10 @@ If a newer edit batch fails, later ranges may address client text the server
 has not seen. The adapter rejects range edits until a newer full replacement
 provides a new baseline or the document is reopened. Older or duplicate
 versions are rejected without invalidating an otherwise valid baseline.
+
+`phay/syntaxTree` reads the same CST used for diagnostics. It rejects requests
+for documents without a synchronized baseline, so it cannot label an older
+tree with a newer rejected version. The response uses a flat array of nodes
+and tokens with child indices, keeping JSON nesting shallow even when the
+parser recovers deeply nested input. Token text is taken from CST source
+slices, and all positions are converted against that same snapshot.

@@ -60,6 +60,7 @@ fn serve(connection: &Connection) -> Result<(), Box<dyn Error>> {
                 "phay/compilerInfo" if request.params.is_null() => {
                     Response::new_ok(request.id, json!({ "version": phay_compiler::version() }))
                 }
+                "phay/syntaxTree" => documents.syntax_tree(request),
                 "shutdown" | "phay/compilerInfo" => Response::new_err(
                     request.id,
                     ErrorCode::InvalidParams as i32,

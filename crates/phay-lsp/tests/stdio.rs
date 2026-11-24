@@ -84,6 +84,22 @@ impl Server {
             .unwrap();
     }
 
+    fn open_document(&mut self, uri: &str, version: i32, text: &str) {
+        self.notify(
+            "textDocument/didOpen",
+            json!({ "textDocument": { "uri": uri, "languageId": "phay", "version": version, "text": text } }),
+        );
+        assert_eq!(self.published_diagnostics()["version"], version);
+    }
+
+    fn syntax_tree(&mut self, id: i32, uri: &str) -> Response {
+        self.request(
+            id,
+            "phay/syntaxTree",
+            json!({ "textDocument": { "uri": uri } }),
+        )
+    }
+
     fn initialize(&mut self) -> Value {
         let result = self
             .request(
@@ -258,6 +274,186 @@ fn publishes_versioned_utf16_diagnostics_and_clears_them_over_stdio() {
             "phay-lsp: ignoring textDocument/didChange: document is not open",
         ]
     );
+}
+
+#[test]
+fn syntax_tree_contains_lossless_entries_for_the_current_unsaved_version() {
+    let mut server = Server::spawn();
+    server.initialize();
+    let uri = "untitled:Phay-tree";
+    let text = "// header\r\nlet x = (\"😀\");\r\n";
+    server.open_document(uri, 10, text);
+
+    let tree = server.syntax_tree(2, uri).response_result.unwrap();
+    assert_eq!(tree["uri"], uri);
+    assert_eq!(tree["version"], 10);
+    assert_eq!(reconstruct_syntax_tree(&tree), text);
+    let entries = tree["entries"].as_array().unwrap();
+    let root_id = tree["root"].as_u64().unwrap() as usize;
+    assert_eq!(
+        entries[root_id]["range"],
+        json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 2, "character": 0 } })
+    );
+    let string = entries
+        .iter()
+        .find(|entry| entry["kind"] == "StringLiteral")
+        .unwrap();
+    assert_eq!(string["text"], "\"😀\"");
+    assert_eq!(
+        string["range"],
+        json!({ "start": { "line": 1, "character": 9 }, "end": { "line": 1, "character": 13 } })
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry["kind"] == "Trivia" && entry["text"] == "// header")
+    );
+    let group = entries
+        .iter()
+        .find(|entry| entry["kind"] == "Group(Parenthesis)")
+        .unwrap();
+    let closer_id = group["delimiters"]["closing"].as_u64().unwrap() as usize;
+    assert_eq!(entries[closer_id]["text"], ")");
+    assert_eq!(
+        group["children"].as_array().unwrap().last().unwrap(),
+        &group["delimiters"]["closing"]
+    );
+
+    let addition = "let y = (1, @";
+    server.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": uri, "version": 11 },
+            "contentChanges": [{
+                "range": { "start": { "line": 2, "character": 0 }, "end": { "line": 2, "character": 0 } },
+                "text": addition
+            }]
+        }),
+    );
+    assert!(
+        !server.published_diagnostics()["diagnostics"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let tree = server.syntax_tree(3, uri).response_result.unwrap();
+    assert_eq!(tree["version"], 11);
+    assert_eq!(reconstruct_syntax_tree(&tree), format!("{text}{addition}"));
+    let entries = tree["entries"].as_array().unwrap();
+    let group = entries
+        .iter()
+        .find(|entry| entry["kind"] == "Group(Parenthesis)" && entry["range"]["start"]["line"] == 2)
+        .unwrap();
+    assert_eq!(group["delimiters"]["opening"], group["children"][0]);
+    assert_eq!(group["delimiters"].get("closing"), Some(&Value::Null));
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry["kind"] == "Invalid" && entry["text"] == "@")
+    );
+    server
+        .request(4, "shutdown", Value::Null)
+        .response_result
+        .unwrap();
+    assert!(server.exit().success());
+}
+
+/// Follow child indices (not array order) and require every entry to appear once.
+fn reconstruct_syntax_tree(tree: &Value) -> String {
+    let index = |id: &Value| id.as_u64().unwrap() as usize;
+    let entries = tree["entries"].as_array().unwrap();
+    let root = index(&tree["root"]);
+    assert_eq!(entries[root]["kind"], "Root");
+    let mut pending = vec![root];
+    let mut seen = vec![false; entries.len()];
+    let mut text = String::new();
+    while let Some(id) = pending.pop() {
+        assert!(!seen[id], "entry {id} is reachable more than once");
+        seen[id] = true;
+        let entry = &entries[id];
+        match entry["entryType"].as_str().unwrap() {
+            "node" => pending.extend(
+                entry["children"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .rev()
+                    .map(index),
+            ),
+            "token" => text.push_str(entry["text"].as_str().unwrap()),
+            other => panic!("unknown entry type {other}"),
+        }
+    }
+    assert!(seen.into_iter().all(|seen| seen));
+    text
+}
+
+#[test]
+fn deeply_nested_syntax_tree_round_trips_over_stdio() {
+    let mut server = Server::spawn();
+    server.initialize();
+    let uri = "untitled:Phay-deep-tree";
+    // Exceed both the parser's expression nesting limit and serde_json's
+    // default decoding depth. Grouping retains the inner delimiters.
+    let text = format!("{}0{}", "(".repeat(160), ")".repeat(160));
+    server.open_document(uri, 1, &text);
+    let tree = server.syntax_tree(2, uri).response_result.unwrap();
+    assert_eq!(reconstruct_syntax_tree(&tree), text);
+    server
+        .request(3, "shutdown", Value::Null)
+        .response_result
+        .unwrap();
+    assert!(server.exit().success());
+}
+
+#[test]
+fn syntax_tree_requires_an_open_synchronized_document() {
+    let mut server = Server::spawn();
+    server.initialize();
+    let uri = "file:///not-read-from-disk.phay";
+    let request_failed = ErrorCode::RequestFailed as i32;
+
+    let invalid = server.request(2, "phay/syntaxTree", json!({ "textDocument": {} }));
+    assert_eq!(
+        invalid.response_result.unwrap_err().code,
+        ErrorCode::InvalidParams as i32,
+    );
+    let unopened = server.syntax_tree(3, uri).response_result.unwrap_err();
+    assert_eq!(unopened.code, request_failed);
+    assert_eq!(unopened.message, "document is not open");
+
+    server.open_document(uri, 1, "let x = 1");
+    server.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": uri, "version": 2 }, "contentChanges": [{ "text": 42 }] }),
+    );
+    let unsynchronized = server.syntax_tree(4, uri).response_result.unwrap_err();
+    assert_eq!(unsynchronized.code, request_failed);
+    assert!(unsynchronized.message.contains("out of sync"));
+
+    server.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": uri, "version": 3 }, "contentChanges": [{ "text": "" }] }),
+    );
+    server.published_diagnostics();
+    let empty = server.syntax_tree(5, uri).response_result.unwrap();
+    assert_eq!(empty["version"], 3);
+    assert_eq!(empty["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(reconstruct_syntax_tree(&empty), "");
+
+    server.notify(
+        "textDocument/didClose",
+        json!({ "textDocument": { "uri": uri } }),
+    );
+    server.published_diagnostics();
+    let closed = server.syntax_tree(6, uri).response_result.unwrap_err();
+    assert_eq!(closed.code, request_failed);
+    assert_eq!(closed.message, "document is not open");
+    server
+        .request(7, "shutdown", Value::Null)
+        .response_result
+        .unwrap();
+    assert!(server.exit().success());
 }
 
 #[test]

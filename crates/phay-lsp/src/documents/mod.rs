@@ -1,4 +1,4 @@
-//! Translates LSP document notifications into compiler source operations.
+//! Synchronizes LSP documents with compiler sources and serves their syntax.
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -11,6 +11,7 @@ use serde_json::Value;
 use crate::positions::TextRange;
 
 mod diagnostics;
+mod syntax_tree;
 
 /// One connection's open documents. Only the compiler owns their text.
 #[derive(Default)]
