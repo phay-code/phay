@@ -1475,10 +1475,17 @@ fn reference_type(tokens: &[&str]) -> bool {
                 || (integer(tokens, position)
                     && (!eat(tokens, position, "/") || integer(tokens, position)))
         } else if eat(tokens, position, "A") {
-            (tokens.get(*position) != Some(&"[")
-                || (tokens.get(*position + 1) != Some(&"]")
-                    && type_list(tokens, position, "[", "]")))
-                && (tokens.get(*position) != Some(&"(") || tuple(tokens, position))
+            if tokens.get(*position) == Some(&"[")
+                && (tokens.get(*position + 1) == Some(&"]")
+                    || !type_list(tokens, position, "[", "]"))
+            {
+                return false;
+            }
+            if tokens.get(*position) == Some(&"(") {
+                tuple(tokens, position)
+            } else {
+                !eat(tokens, position, "->") || ty(tokens, position)
+            }
         } else if eat(tokens, position, "type") {
             eat(tokens, position, "A")
                 && parameters(tokens, position)
@@ -1783,6 +1790,15 @@ impl Shape {
                     .unwrap_or_default()
             ),
             Self::Tuple(elements) => format!("({})", list(elements)),
+            Self::Function(parameters, returned)
+                if !trailing && matches!(parameters.as_slice(), [Self::Ref(_)]) =>
+            {
+                format!(
+                    "{} -> {}",
+                    parameters[0].source_with_trailing_commas(trailing),
+                    returned.source_with_trailing_commas(trailing)
+                )
+            }
             Self::Function(parameters, returned) => format!(
                 "({}) -> {}",
                 list(parameters),
@@ -1849,13 +1865,26 @@ impl Shape {
 fn lowered(cst: &Cst, id: crate::source::CstId) -> Shape {
     let node = cst.node(id).unwrap();
     match node.kind() {
-        CstKind::FunctionType => Shape::Function(
-            elements(cst, child(cst, id, CstKind::Tuple))
-                .into_iter()
-                .map(|id| lowered(cst, id))
-                .collect(),
-            Box::new(lowered(cst, child(cst, id, CstKind::Type))),
-        ),
+        CstKind::FunctionType => {
+            let parameter = node
+                .children()
+                .iter()
+                .copied()
+                .find(|id| cst.node(*id).is_some())
+                .unwrap();
+            let parameters = match cst.node(parameter).unwrap().kind() {
+                CstKind::Tuple => elements(cst, parameter)
+                    .into_iter()
+                    .map(|id| lowered(cst, id))
+                    .collect(),
+                CstKind::TypeRef => vec![lowered(cst, parameter)],
+                kind => panic!("unexpected function parameter: {kind:?}"),
+            };
+            Shape::Function(
+                parameters,
+                Box::new(lowered(cst, child(cst, id, CstKind::Type))),
+            )
+        }
         CstKind::NumericLiteralType => Shape::NumericLiteral(NumericSingleton::from_node(cst, id)),
         CstKind::StringLiteralType => Shape::StringLiteral(
             node.children()
@@ -2273,6 +2302,7 @@ fn a_bare_identifier_records_each_rule_without_allocating_source_ids() {
                 kind: GrammarKind::Type,
                 position: 0
             },
+            Event::Placeholder,
             Event::Placeholder,
             Event::Placeholder,
             Event::Start {

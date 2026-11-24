@@ -176,16 +176,18 @@ pub fn parse_source_file(lexed: crate::Lexed) -> Cst {
 /// # Function types
 ///
 /// Function types use a parameter tuple and a complete return type: `() -> R`,
-/// `(A) -> B`, or `(A, B,) -> C`. Arrows associate to the right, and returns
+/// `(A) -> B`, or `(A, B,) -> C`. For one parameter, an unsuffixed type path can
+/// omit the parentheses: `A -> B` or `Core::Box[T] -> T`. Arrows associate to the
+/// right, and returns
 /// include following unions/intersections: `(A) -> (B) -> C | D` means
 /// `(A) -> ((B) -> (C | D))`. Group the entire function type to put it in a larger
 /// union: `((A) -> B) | C`.
 ///
-/// The parameter tuple is required; `A -> B` is invalid. Reference and
-/// type-definition header suffixes remain ordinary tuples, so `Foo(A) -> B`
-/// and `type Foo(A) -> B` are also invalid. Parameter tuple elements are full
-/// types, not names. Use [`parse_type_annotation`] for an optional prefix of
-/// type parameters; that prefix is not part of the general type grammar.
+/// Use a tuple for other parameter forms, such as `(A | B) -> C`. Reference and
+/// type-definition header suffixes remain ordinary tuples: `Foo(A) -> B` and
+/// `type Foo(A) -> B` are invalid, but `(Foo(A)) -> B` is valid. Parameter
+/// tuple elements are types, not parameter declarations. Use
+/// [`parse_type_annotation`] for an optional prefix of type parameters.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_type};
@@ -199,7 +201,8 @@ pub fn parse_source_file(lexed: crate::Lexed) -> Cst {
 ///     cst.node(*id).filter(|node| node.kind() == CstKind::Type)).unwrap();
 /// assert!(result.children().iter().any(|id|
 ///     cst.node(*id).is_some_and(|node| node.kind() == CstKind::Union)));
-/// assert!(!parse_type(lex("A -> B")).diagnostics().is_empty());
+/// assert!(parse_type(lex("Core::Box[T] -> T")).diagnostics().is_empty());
+/// assert!(!parse_type(lex("Foo(A) -> B")).diagnostics().is_empty());
 /// ```
 ///
 /// # Records and singleton types

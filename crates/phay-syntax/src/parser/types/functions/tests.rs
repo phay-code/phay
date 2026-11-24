@@ -4,7 +4,9 @@ use crate::diagnostic::DiagnosticKind;
 use crate::parser::tests::assert_parse_with;
 use crate::source::CstId;
 use crate::token::Delimiter;
-use crate::{group, lex, parse_type, parse_type_definition};
+use crate::{
+    group, lex, parse_let_binding, parse_type, parse_type_annotation, parse_type_definition,
+};
 use proptest::prelude::*;
 
 /// Checks tokens, groups, all source identities/spans, and diagnostic order.
@@ -57,8 +59,9 @@ fn parenthesized_function_parameters_and_full_returns_work_in_every_type_positio
             .is_empty()
     );
     for source in [
-        "A -> B",
         "Foo(A) -> B",
+        "Core::Foo[A](B) -> C",
+        "type Foo -> B",
         "type Foo(A) -> B",
         "{x: A} -> B",
         "-1 -> B",
@@ -73,7 +76,15 @@ fn parenthesized_function_parameters_and_full_returns_work_in_every_type_positio
             .diagnostics()
             .is_empty()
     );
-    for source in ["()", "(A)", "(A,)", "Foo(A)", "type Foo(A)"] {
+    for source in [
+        "()",
+        "(A)",
+        "(A,)",
+        "A",
+        "Core::Box[T]",
+        "Foo(A)",
+        "type Foo(A)",
+    ] {
         let cst = checked(source);
         assert!(cst.diagnostics().is_empty());
         assert!(
@@ -83,6 +94,52 @@ fn parenthesized_function_parameters_and_full_returns_work_in_every_type_positio
                 .contains("FunctionType")
         );
     }
+}
+
+#[test]
+fn shorthand_parameter_is_an_unsuffixed_reference_with_no_synthetic_tuple() {
+    for (source, spelling) in [
+        ("T -> U", "T"),
+        (
+            " /*é*/ Core::Box[T] /*arrow*/ -> T //tail",
+            " /*é*/ Core::Box[T]",
+        ),
+        ("Outer[A]::Inner[B,] -> C", "Outer[A]::Inner[B,]"),
+    ] {
+        let cst = checked(source);
+        assert!(cst.diagnostics().is_empty(), "{source:?}");
+        let func = function(&cst);
+        let parameter = child(&cst, func, CstKind::TypeRef);
+        assert_eq!(cst.source().slice(parameter), Some(spelling));
+        assert!(cst.node(func).unwrap().children().iter().all(|id| {
+            cst.node(*id)
+                .is_none_or(|node| node.kind() != CstKind::Tuple)
+        }));
+        child(&cst, func, CstKind::Type);
+    }
+}
+
+#[test]
+fn shorthand_function_types_work_in_nested_types_and_binding_annotations() {
+    for source in [
+        "Box[A -> B]",
+        "{f: A -> B, ..}",
+        "(A -> B, () -> C)",
+        "type F[T] = T -> T",
+        "(Foo(A)) -> B",
+    ] {
+        assert!(checked(source).diagnostics().is_empty(), "{source:?}");
+    }
+    assert!(
+        assert_parse_with("[T] T -> T", parse_type_annotation)
+            .diagnostics()
+            .is_empty()
+    );
+    assert!(
+        assert_parse_with("let id: T -> T = Builtins::identity", parse_let_binding)
+            .diagnostics()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -110,6 +167,8 @@ fn returns_are_right_associative_and_consume_complete_unions_and_intersections()
     for (source, outer_kind) in [
         ("A | (B) -> C | D & E", CstKind::Union),
         ("A & (B) -> C | D & E", CstKind::Intersection),
+        ("A | B -> C | D & E", CstKind::Union),
+        ("A & B -> C | D & E", CstKind::Intersection),
     ] {
         let cst = checked(source);
         assert!(cst.diagnostics().is_empty());
@@ -137,6 +196,30 @@ fn returns_are_right_associative_and_consume_complete_unions_and_intersections()
         child(&cst, declaration, CstKind::Type),
         CstKind::Union,
     );
+}
+
+#[test]
+fn shorthand_arrows_associate_to_the_right() {
+    let cst = checked("A -> B -> C | D");
+    assert!(cst.diagnostics().is_empty());
+    let outer = function(&cst);
+    let inner = child(
+        &cst,
+        child(&cst, outer, CstKind::Type),
+        CstKind::FunctionType,
+    );
+    for (id, name) in [(outer, "A"), (inner, "B")] {
+        assert_eq!(
+            cst.source()
+                .slice(child(&cst, id, CstKind::TypeRef))
+                .unwrap()
+                .trim(),
+            name
+        );
+    }
+    let returned = child(&cst, inner, CstKind::Type);
+    assert_eq!(cst.source().slice(returned).unwrap().trim(), "C | D");
+    child(&cst, returned, CstKind::Union);
 }
 
 #[test]
@@ -177,6 +260,9 @@ fn functions_keep_the_parameter_tuple_group_identity_delimiters_and_trivia() {
 fn incomplete_functions_recover_locally_without_losing_later_items() {
     for (source, expected) in [
         ("() ->", Expected::Item("type")),
+        ("A ->", Expected::Item("type")),
+        ("Box[A ->, Next]", Expected::Item("type")),
+        ("A:: -> B", Expected::Item("identifier")),
         ("Box[() ->, Next]", Expected::Item("type")),
         ("(() ->, Next)", Expected::Item("type")),
         ("{ f: () ->, next: B }", Expected::Item("type")),
@@ -233,21 +319,23 @@ fn incomplete_functions_recover_locally_without_losing_later_items() {
 
 #[test]
 fn function_width_is_iterative_and_returns_share_and_restore_the_depth_budget() {
-    for depth in [MAX_TYPE_NESTING, MAX_TYPE_NESTING + 1, 4096] {
-        let cst = checked(&format!("{}B", "(A) -> ".repeat(depth)));
-        assert_eq!(
-            cst.diagnostics().len(),
-            usize::from(depth > MAX_TYPE_NESTING),
-            "{depth}"
-        );
-        if depth > MAX_TYPE_NESTING {
-            assert!(matches!(
-                cst.diagnostics()[0].kind,
-                DiagnosticKind::TypeNestingLimitExceeded { .. }
-            ));
+    for prefix in ["(A) -> ", "A -> "] {
+        for depth in [MAX_TYPE_NESTING, MAX_TYPE_NESTING + 1, 4096] {
+            let cst = checked(&format!("{}B", prefix.repeat(depth)));
+            assert_eq!(
+                cst.diagnostics().len(),
+                usize::from(depth > MAX_TYPE_NESTING),
+                "{prefix:?}, {depth}"
+            );
+            if depth > MAX_TYPE_NESTING {
+                assert!(matches!(
+                    cst.diagnostics()[0].kind,
+                    DiagnosticKind::TypeNestingLimitExceeded { .. }
+                ));
+            }
         }
     }
-    let cst = checked(&format!("({}B, () -> C)", "(A) -> ".repeat(4096)));
+    let cst = checked(&format!("({}B, () -> C)", "A -> ".repeat(4096)));
     assert_eq!(cst.diagnostics().len(), 1);
     let tuple = child(&cst, root_type(&cst), CstKind::Tuple);
     let group = child(&cst, tuple, CstKind::Group(Delimiter::Parenthesis));
@@ -301,6 +389,7 @@ fn function_truncations_are_lossless_and_recognition_is_immutable() {
         " /*é🦀*/ ((A) -> B, {f: () -> C},) -> Box[(D) -> E | F] //tail",
         "type F[T] = (type A, T,) -> (T) -> {result: T}",
         "Box[(A) -> @ [B,C], () -> -1/0]",
+        " /*é*/ Core::Box[A -> B]::Inner[T] -> T -> Box[T | B] //tail",
     ] {
         for end in 0..=source.len() {
             if source.is_char_boundary(end) {
@@ -314,7 +403,7 @@ fn function_truncations_are_lossless_and_recognition_is_immutable() {
     let mut cursor = Cursor::new(&cst, cst.root()).unwrap();
     let mut events = Vec::new();
     let mut recovery = Recovery::default();
-    parse_tuple_or_function(&mut cursor, &mut events, &mut recovery).unwrap();
+    parse_tuple_or_reference_atom(&mut cursor, &mut events, &mut recovery).unwrap();
     assert!(recovery.diagnostics.is_empty());
     assert_eq!(recovery.depth, 0);
     assert!(cursor.at(&Token::Comma));
@@ -332,6 +421,8 @@ fn function_truncations_are_lossless_and_recognition_is_immutable() {
 proptest! {
     #[test]
     fn malformed_function_returns_preserve_all_scopes(parts in prop::collection::vec(prop::sample::select(vec!["A", "type", "=", "->", "|", "&", "::", ":", "..", "<", ">", ",", "(", ")", "[", "]", "{", "}", "/*é*/", "@", "\"->\"", "-1/0"]), 0..100)) {
-        checked(&format!("(A) -> {}", parts.join(" ")));
+        let suffix = parts.join(" ");
+        checked(&format!("(A) -> {suffix}"));
+        checked(&format!("Core::A[T] -> {suffix}"));
     }
 }

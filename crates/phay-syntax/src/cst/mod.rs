@@ -203,8 +203,10 @@ pub enum CstKind {
     /// comma; it denotes its element's type.
     /// Delimiter accessors belong to the child group, not this wrapper.
     Tuple,
-    /// A parameter `Tuple`, `->`, and a full return `Type`, with intervening trivia.
-    /// Parameters remain inside the tuple's original parenthesis group.
+    /// A parameter `Tuple` or unsuffixed `TypeRef`, `->`, and a full return `Type`.
+    /// A tuple retains its original parenthesis group; a shorthand parameter
+    /// retains its reference directly, with no synthetic tuple. Trivia stays in
+    /// source order.
     /// Return types consume complete unions and intersections; chained arrows
     /// associate to the right. Recovery may omit required syntax or retain
     /// depth-rejected parameters/returns under `Error` nodes.

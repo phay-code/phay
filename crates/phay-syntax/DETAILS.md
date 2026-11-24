@@ -518,11 +518,12 @@ TypeAtom         = TypeRef | TypeDefinition | Tuple | FunctionType | Record
                  | StringLiteral | NumericSingleton
 NumericSingleton = [ "-" ] ( Decimal | Integer [ "/" Integer ] )
 Tuple            = "(" [ Type { "," Type } [ "," ] ] ")"
-FunctionType     = Tuple "->" Type
+FunctionType     = ( Tuple | TypePath ) "->" Type
 Record           = "{" [ RecordItem { "," RecordItem } [ "," ] ] "}"
 RecordItem       = Property | ".."
 Property         = Identifier ":" Type
-TypeRef          = TypeSegment { "::" TypeSegment } [ Tuple ]
+TypeRef          = TypePath [ Tuple ]
+TypePath         = TypeSegment { "::" TypeSegment }
 TypeSegment      = Identifier [ GenericArguments ]
 GenericArguments = "[" Type { "," Type } [ "," ] "]"
 ```
@@ -539,16 +540,20 @@ parser retains all tuple nodes, including singletons; semantic normalization
 belongs to later stages.
 
 Function types use a tuple as their parameter list: `() -> R`, `(A) -> B`, or
-`(A, B,) -> C`. A return is a complete `Type`, so `(A) -> B | C & D` includes the
+`(A, B,) -> C`. A single parameter may omit parentheses if it is an unsuffixed
+type path, as in `A -> B` or `Core::Box[T] -> T`. A return is a complete `Type`,
+so `A -> B | C & D` includes the
 union and intersection in its return. This also makes arrows right-associative:
 `(A) -> (B) -> C` means `(A) -> ((B) -> C)`. To combine the whole function type
 with another operand, group it: `((A) -> B) | C`. In `X | (A) -> B | C`, the
 outer union contains `X` and a function type whose return is `B | C`.
-Only a tuple type atom can introduce a function type. A reference's tuple suffix
-and a type definition's header tuple remain distinct syntax, so `A -> B` and
-`Foo(A) -> B` are invalid. Parameter tuple elements and return types use the
-full type grammar, including type definitions, nested function types, and
-record types. The parameter tuple contains types, not names or annotations.
+An arrow belongs to the atom that precedes it, so `A | B -> C` is the union of
+`A` and `B -> C`. Write `(A | B) -> C` to take a union parameter. A reference's
+tuple suffix and a definition's header tuple remain distinct from function
+parameters, so `Foo(A) -> B` and `type Foo(A) -> B` are invalid. Wrap a
+suffixed reference to use it as a parameter: `(Foo(A)) -> B`. Tuple elements
+and returns use the full type grammar, including nested function types and
+type definitions.
 
 Record properties use the full type grammar: `{ foo: A | B, bar: type C }`.
 They may be empty or contain `..` markers, with optional trailing commas.
@@ -704,13 +709,13 @@ a direct `Tuple` child of its `TypeRef` or `TypeDefinition`, separate from refer
 declarations, and the definition's optional body. Keeping an explicit empty
 suffix distinct from an absent one leaves interpretation to later stages.
 
-For a tuple type atom, recognition reserves a placeholder event before parsing
-the tuple. A following `->` turns it into a `FunctionType` start event;
-otherwise it allocates no node.
-This distinguishes tuples from function types without backtracking or moving
-events. A `FunctionType` retains the parameter `Tuple`, its real arrow, and the
-return `Type` as children, with leading/intervening trivia. The parameter tuple
-keeps its original group, span, and delimiters.
+For a tuple or reference atom, recognition reserves a placeholder event before
+parsing it. A following `->` turns it into a `FunctionType` start event unless
+the reference has a tuple suffix. Otherwise it allocates no node. This avoids
+backtracking or moving events. A `FunctionType` retains the parameter `Tuple`
+or `TypeRef`, the real arrow, and the return `Type` as children, with trivia.
+Tuple parameters keep their original group, span, and delimiters; shorthand
+parameters are references, not synthesized tuples.
 
 The root ID and all previously allocated spans stay valid, with no detached arena
 nodes or duplicated token occurrences. Grammar nodes can be allocated after the
@@ -746,7 +751,9 @@ nodes. Initial recognition errors change no events, while committed constructs
 complete their events after local recovery. The root suppresses an extra
 end-of-input error at a token already explained by a missing path segment.
 
-An arrow commits a tuple atom to a function type even when its return type is missing.
+An arrow commits a tuple or unsuffixed reference atom to a function type even
+when its return type is missing. Path recovery leaves a visible arrow for the
+function type parser.
 Return recovery resumes at a type start or comma without consuming an
 enclosing list separator or closer. Over-depth returns are retained iteratively,
 including their infix operators, rather than recursively recognized. If the

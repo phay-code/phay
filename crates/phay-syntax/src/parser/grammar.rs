@@ -71,7 +71,7 @@ pub(super) enum GrammarKind {
     NumericLiteralType,
     /// A tuple around one original parenthesis group, including empty/singleton tuples.
     Tuple,
-    /// A parameter tuple, real arrow, and complete return type, possibly recovered.
+    /// A parameter tuple or name path, real arrow, and full return type.
     FunctionType,
     /// A record around its original brace group.
     Record,

@@ -1,29 +1,36 @@
-//! Tuple-prefixed function types and their complete return types.
+//! Function types with tuple or shorthand parameters and complete return types.
 //!
-//! A provisional event wraps a parsed tuple only when a following arrow commits
-//! to a function type. Tuple scopes and IDs stay unchanged. Return types recurse
-//! into the full type grammar under the shared type nesting budget.
+//! A provisional event wraps the parsed parameter syntax only when a following
+//! arrow commits to a function type. Return types recurse into the full type
+//! grammar under the shared type nesting budget.
 
-use super::{parse_tuple, parse_type, starts_type};
+use super::{parse_tuple, parse_type, parse_type_ref, starts_type};
 use crate::parser::grammar::{Event, GrammarKind, Recovery, at_parentheses, can_descend, skip_to};
 use crate::parser::{Cursor, Expected, MAX_TYPE_NESTING, ParseError};
 use crate::token::Token;
 
-/// Parses a recognized parenthesis group as a tuple, optionally followed by
-/// `-> Type`. Only type atoms use this rule; header and reference suffixes call
-/// the tuple rule directly. Leading trivia belongs to a committed function type,
-/// otherwise to the tuple's parent. Recognition allocates no syntax identities.
-pub(super) fn parse_tuple_or_function(
+/// Parses a tuple or reference atom and wraps it in a function type only when
+/// it can be followed by `-> Type`. A reference with a tuple suffix cannot use
+/// the shorthand. Header and reference suffixes call the tuple rule directly.
+pub(super) fn parse_tuple_or_reference_atom(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
-    debug_assert!(at_parentheses(cursor));
     let marker = events.len();
     let position = cursor.position();
     events.push(Event::Placeholder);
-    let parameters_rejected = recovery.depth >= MAX_TYPE_NESTING;
-    parse_tuple(cursor, events, recovery)?;
+    let tuple_rejected = if at_parentheses(cursor) {
+        let rejected = recovery.depth >= MAX_TYPE_NESTING;
+        parse_tuple(cursor, events, recovery)?;
+        rejected
+    } else {
+        debug_assert!(matches!(cursor.peek_token(), Some(Token::Identifier(_))));
+        if parse_type_ref(cursor, events, recovery)? {
+            return Ok(());
+        }
+        false
+    };
     if cursor.eat(&Token::Arrow).is_none() {
         return Ok(());
     }
@@ -33,7 +40,7 @@ pub(super) fn parse_tuple_or_function(
     };
     // A rejected parameter group already explains this over-depth function type.
     // Skip its return as well instead of issuing another limit/missing-type error.
-    let result = if parameters_rejected {
+    let result = if tuple_rejected {
         skip_return(cursor, events);
         Ok(())
     } else {

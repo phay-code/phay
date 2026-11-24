@@ -149,22 +149,19 @@ fn parse_infix_chain(
     Ok(())
 }
 
-/// Definitions and function types consume complete right-hand types. A tuple
-/// prefix becomes a function only when followed by an arrow; reference and
-/// definition header suffixes remain ordinary tuples.
+/// Definitions and function types consume complete right-hand types. An arrow
+/// can follow a tuple or an unsuffixed name path to introduce a function type.
 fn parse_atom(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
-    if at_parentheses(cursor) {
-        functions::parse_tuple_or_function(cursor, events, recovery)
+    if at_parentheses(cursor) || matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
+        functions::parse_tuple_or_reference_atom(cursor, events, recovery)
     } else if at_group(cursor, Delimiter::Brace) {
         records::parse_record(cursor, events, recovery)
     } else if cursor.at(&Token::Type) {
         definitions::parse_definition(cursor, events, recovery)
-    } else if matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
-        parse_type_ref(cursor, events, recovery)
     } else if matches!(cursor.peek_token(), Some(Token::StringLiteral(_))) {
         parse_string_literal_type(cursor, events)
     } else if matches!(
@@ -268,15 +265,15 @@ fn parse_type_elements(
     parse_group_items(cursor, events, recovery, "type", parse_type, starts_type)
 }
 
-/// Parses flat path segments followed by at most one optional tuple. The suffix
-/// belongs to the whole reference, not a segment. Consuming `::` commits to another
-/// segment: a missing identifier is diagnosed and synchronized locally, not
-/// silently accepted as the end of a valid prefix.
+/// Parses flat path segments and reports whether a tuple suffix was consumed.
+/// The suffix belongs to the whole reference, not a segment. A real `::` commits
+/// to another segment; recovery leaves a visible arrow for the atom parser.
 fn parse_type_ref(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
-) -> Result<(), ParseError> {
+) -> Result<bool, ParseError> {
+    let mut has_suffix = false;
     parse_node(GrammarKind::TypeRef, cursor, events, |cursor, events| {
         let segment = GrammarKind::TypeSegment;
         parse_name_segment(segment, cursor, events, recovery)?;
@@ -295,6 +292,7 @@ fn parse_type_ref(
                                         | Token::ColonColon
                                         | Token::Type
                                         | Token::Comma
+                                        | Token::Arrow
                                         | Token::Pipe
                                         | Token::Ampersand
                                 )
@@ -307,11 +305,13 @@ fn parse_type_ref(
                 }
             }
         }
-        if at_parentheses(cursor) {
+        has_suffix = at_parentheses(cursor);
+        if has_suffix {
             parse_tuple(cursor, events, recovery)?;
         }
         Ok(())
-    })
+    })?;
+    Ok(has_suffix)
 }
 
 /// Parses an identifier and optional type arguments in a type or value path.

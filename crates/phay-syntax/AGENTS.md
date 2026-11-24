@@ -33,7 +33,7 @@ Do not expose implementation modules to create documentation namespaces.
 | `src/parser/types/mod.rs` | Union/intersection/reference/tuple/literal rules, permissive definition operands, and local recovery. |
 | `src/parser/types/annotations/mod.rs` | Optional type parameter prefixes followed by full types, with annotation-local recovery. |
 | `src/parser/types/definitions/mod.rs` | Type-definition headers, optional bodies, and local recovery. |
-| `src/parser/types/functions/mod.rs` | Tuple-prefixed function types, full return types, and local recovery. |
+| `src/parser/types/functions/mod.rs` | Tuple and shorthand function parameters, full return types, and local recovery. |
 | `src/parser/types/parameters/mod.rs` | Identifier-only type parameter lists shared by type definitions and annotations. |
 | `src/parser/types/records/mod.rs` | Record types with identifier properties, full property types, and `..` markers. |
 | `src/parser/values/mod.rs` | Internal entry points for expressions and value declarations. |
@@ -92,9 +92,10 @@ Do not expose implementation modules to create documentation namespaces.
 - Keep one original bracket group under each `GenericArguments` or
   `TypeParameters` node. The group owns its delimiters and recovery boundary.
   A bracket group is not a type or value atom, or an index operation.
-- Parse `Tuple "->" Type` as a function type only in type-atom positions.
-  Retain the parameter `Tuple` under `FunctionType`; reference and definition-header
-  suffixes remain tuples, not functions. Complete return types make arrows
+- Parse `(Tuple | TypePath) "->" Type` as a function type only in type-atom
+  positions. Retain the parameter `Tuple` or unsuffixed `TypeRef` under
+  `FunctionType`; reference and definition-header suffixes remain tuples, not
+  functions. Complete return types make arrows
   right-associative and consume following unions/intersections. Emit a function
   wrapper only when its real arrow occurs; preserve incomplete functions after
   recovery without synthesizing return types.

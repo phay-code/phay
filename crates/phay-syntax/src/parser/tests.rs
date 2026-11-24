@@ -410,8 +410,14 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                 let parameters = significant.next().unwrap();
                 assert!(matches!(
                     cst.node(parameters).unwrap().kind(),
-                    CstKind::Tuple | CstKind::Error
+                    CstKind::Tuple | CstKind::TypeRef | CstKind::Error
                 ));
+                if cst.node(parameters).unwrap().kind() == CstKind::TypeRef {
+                    assert!(!cst.node(parameters).unwrap().children().iter().any(|id| {
+                        cst.node(*id)
+                            .is_some_and(|child| child.kind() == CstKind::Tuple)
+                    }));
+                }
                 assert_eq!(cst.token(significant.next().unwrap()), Some(&Token::Arrow));
                 for returned in significant {
                     assert!(matches!(
