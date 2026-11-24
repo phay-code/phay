@@ -180,10 +180,9 @@ pub fn parse_source_file(lexed: crate::Lexed) -> Cst {
 /// Function types use a parameter tuple and a complete return type: `() -> R`,
 /// `(A) -> B`, or `(A, B,) -> C`. For one parameter, an unsuffixed type path can
 /// omit the parentheses: `A -> B` or `Core::Box[T] -> T`. Arrows associate to the
-/// right, and returns
-/// include following unions/intersections: `(A) -> (B) -> C | D` means
-/// `(A) -> ((B) -> (C | D))`. Group the entire function type to put it in a larger
-/// union: `((A) -> B) | C`.
+/// right, and returns include following unions and intersections: `A -> B -> C | D`
+/// means `A -> (B -> (C | D))`. To put the entire function in a union, write
+/// `(A -> B) | C`.
 ///
 /// Use a tuple for other parameter forms, such as `(A | B) -> C`. Reference and
 /// type-definition header suffixes remain ordinary tuples: `Foo(A) -> B` and
@@ -546,8 +545,8 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// At the start of a primary, a bare identifier or parenthesis group followed
 /// by `->` introduces a function. Without the arrow, a name or parentheses
 /// retain their usual meaning. A bare parameter is unannotated; parameters
-/// inside parentheses can each carry a [`parse_type_annotation`] annotation.
-/// `() -> 0` has no parameters, and `(x, y: T,) -> x` has two.
+/// inside parentheses can each carry a [type annotation](parse_type_annotation).
+/// `() -> 0` has no parameters, and `(f: T -> U, x: T,) -> f(x)` has two.
 ///
 /// The body is a full expression up to the enclosing boundary. For example,
 /// `x -> y -> x + y` has a function as its body, and `apply(x -> x + 1, 42)`
@@ -730,6 +729,8 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///     ("()", CstKind::TupleExpression),
 ///     ("(1, name, (\"foo\",))", CstKind::TupleExpression),
 ///     ("{point: {x: 1, y: 2},}", CstKind::RecordExpression),
+///     ("x -> x", CstKind::FunctionExpression),
+///     ("(f: T -> U, x: T,) -> f(x)", CstKind::FunctionExpression),
 /// ] {
 ///     let cst = parse_expression(lex(source));
 ///     assert!(cst.diagnostics().is_empty());

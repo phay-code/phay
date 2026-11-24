@@ -1,5 +1,5 @@
 // Phay syntax sampler. This file is for parsing and highlighting, not running.
-// Names such as Number, Builtins, and Tools are placeholders.
+// Names such as Number and Tools are placeholders.
 /* Block comments can nest: /* inner comment */ */
 
 mod Geometry {
@@ -10,8 +10,7 @@ mod Geometry {
     type Transform = (Point, Number) -> Point;
 
     def origin: Point = { x: 0, y: 0, label: "origin" };
-    // A function type annotation, not a function body.
-    def identity: [T] (T) -> T = Builtins::identity;
+    def identity: [T] T -> T = (value: T) -> value;
 
     mod Units {
         def scale = 2.5;
@@ -27,6 +26,14 @@ let message = "A \"point\"\n";
 let pair: Geometry::Pair[Number, Number] = (1, 2,);
 let singleton = (message,);
 let unit = ();
+
+let id: Number -> Number = value -> value;
+def apply = (f: Number -> Number, value: Number,) -> {
+    let result = f(value);
+    result
+};
+let incremented = apply(x -> x + 1, id(41));
+let doubled = (x -> x * 2)(21);
 
 let sample = {
     let x = -(2 ^ 3) + 4 * Geometry::Units::scale;

@@ -167,6 +167,59 @@ fn body_owns_operators_and_calls_but_not_the_argument_separator() {
 }
 
 #[test]
+fn immediate_invocation_calls_the_grouped_function_not_its_body() {
+    let cst = assert_parse_with("(x -> x + 1)(42)", parse_expression);
+    assert!(cst.diagnostics().is_empty());
+    let expression = child(&cst, cst.root(), CstKind::Expression);
+    let postfix = child(&cst, expression, CstKind::PostfixExpression);
+    let grouped = child(&cst, postfix, CstKind::ParenthesizedExpression);
+    let group = child(&cst, grouped, CstKind::Group(Delimiter::Parenthesis));
+    let inner = child(&cst, group, CstKind::Expression);
+    let function = child(&cst, inner, CstKind::FunctionExpression);
+    let body = child(&cst, function, CstKind::Expression);
+    assert_eq!(cst.source().slice(body), Some(" x + 1"));
+    let suffix = child(&cst, postfix, CstKind::CallSuffix);
+    assert_eq!(cst.source().slice(suffix), Some("(42)"));
+}
+
+#[test]
+fn incomplete_parameter_lists_preserve_later_parameters_and_the_body() {
+    let cst = assert_parse_with("(x: , y: T -> U,) -> y(x)", parse_expression);
+    assert_eq!(cst.diagnostics().len(), 1);
+    assert_eq!(
+        cst.diagnostics()[0].kind,
+        DiagnosticKind::ExpectedSyntax {
+            expected: ExpectedSyntax::Item("type annotation"),
+        },
+    );
+    let expression = child(&cst, cst.root(), CstKind::Expression);
+    let function = child(&cst, expression, CstKind::FunctionExpression);
+    let list = child(&cst, function, CstKind::FunctionParameters);
+    let group = child(&cst, list, CstKind::Group(Delimiter::Parenthesis));
+    let params: Vec<_> = children(&cst, group, CstKind::FunctionParameter).collect();
+    assert_eq!(params.len(), 2);
+    assert_eq!(cst.source().slice(params[0]), Some("x:"));
+    let annotation = child(&cst, params[1], CstKind::TypeAnnotation);
+    let ty = child(&cst, annotation, CstKind::Type);
+    child(&cst, ty, CstKind::FunctionType);
+    let body = child(&cst, function, CstKind::Expression);
+    assert_eq!(cst.source().slice(body), Some(" y(x)"));
+}
+
+#[test]
+fn truncating_function_syntax_preserves_source_and_tree_invariants() {
+    for source in [
+        "def id: [T] T -> T = (value: T,) -> /*é*/ value;",
+        "let apply = (f: T -> U, x: T) -> { let result = f(x); result };",
+        "apply(x -> x + 1, (y -> y)(42));",
+    ] {
+        for end in (0..=source.len()).filter(|&end| source.is_char_boundary(end)) {
+            assert_parse_with(&source[..end], parse_source_file);
+        }
+    }
+}
+
+#[test]
 fn missing_or_malformed_body_does_not_consume_the_next_argument() {
     for source in ["apply(x ->, next)", "apply((x) -> <, next)"] {
         let cst = assert_parse_with(source, parse_expression);

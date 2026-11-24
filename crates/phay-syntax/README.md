@@ -18,11 +18,11 @@ input. Errors are reported separately so callers can inspect incomplete input.
   Type arguments and parameter lists use square brackets, as in `Box[Int]`
   and `type Box[T] = T`.
   Supported forms include type references, unions, intersections, tuples,
-  record types, function types, and string and numeric
-  singleton types.
+  record types, function types such as `T -> T`, and singleton types for
+  strings and numbers.
 - **Parse values:** recognize literals, names such as `pkg::make[T]`, grouping,
-  tuples, records, blocks, function expressions, projection/call chains,
-  unary negation, and binary operators.
+  tuples, records, blocks, function expressions such as `x -> x`,
+  projection/call chains, unary negation, and binary operators.
   Parse standalone expressions and `def`/`let` declarations, each with an
   optional semicolon.
 - **Inspect source:** read tree structure, source locations, and structured
@@ -50,7 +50,8 @@ assert_eq!(reconstructed, source); // Includes the comment and line ending.
   logical `!`, or bitwise operators.
 - The parser does not resolve names, validate semantics, or evaluate expressions.
   This crate is specific to phay syntax and independent of `phay-typing`.
-- Recursive types have a separate limit from expressions and block bodies;
+- Recursive types have a separate limit from expressions, including function
+  and block bodies;
   see `MAX_TYPE_NESTING` and `MAX_EXPRESSION_NESTING` for recovery behavior.
 - Diagnostics provide source spans and short messages, not source excerpts,
   line/column conversion, or terminal/editor rendering.
