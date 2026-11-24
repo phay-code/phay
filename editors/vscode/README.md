@@ -22,17 +22,20 @@ just vscode
 ```
 
 The recipe builds `phay-lsp`, installs the extension's npm dependencies, builds
-the extension, and opens the repository in the Extension Development Host.
+the extension, and opens [the syntax sampler](../syntax-sampler.phay) in the
+Extension Development Host without opening the repository as a workspace.
+If a Development Host already has the repository open, close that window
+before running the recipe.
 
 In the **Extension Development Host**, set `phay.server.path` in **User
 Settings** to the absolute path to `target/debug/phay-lsp` (`phay-lsp.exe` on
 Windows). The path must be valid on the machine running the extension. Reload
 the window after changing the path. The extension requires a trusted workspace.
 
-Open a `.phay` file and check that the status bar shows **Phay** as its language
-mode. Type `let x = 1 // comment` to check highlighting.
+Check that the sampler uses **Phay** language mode in the status bar and that
+its syntax is highlighted.
 
 Run **Phay: Show Compiler Info** from the Command Palette. The notification
-should say `Phay compiler <version>`. Replace `1` with `@` to see a syntax
-error, then restore `1` to clear it without saving. For a protocol-only check
-without VS Code, run `cargo test -p phay-lsp`.
+should say `Phay compiler <version>`. In `def scale = 2.5`, replace `2.5` with
+`@` to see a syntax error, then undo the edit to clear it without saving. For
+a protocol-only check without VS Code, run `cargo test -p phay-lsp`.

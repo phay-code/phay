@@ -1,0 +1,39 @@
+// Phay syntax sampler. This file is for parsing and highlighting, not running.
+// Names such as Number, Builtins, and Tools are placeholders.
+/* Block comments can nest: /* inner comment */ */
+
+mod Geometry {
+    type Pair[A, B] = (A, B);
+    type Label = "point" | "origin";
+    type Point = { x: Number, y: Number, .. } & { label: Label };
+    type Exact = -1/2 | 0 | 2.5;
+    type Transform = (Point, Number) -> Point;
+
+    def origin: Point = { x: 0, y: 0, label: "origin" };
+    // A function type annotation, not a function body.
+    def identity: [T] (T) -> T = Builtins::identity;
+
+    mod Units {
+        def scale = 2.5;
+    }
+}
+
+ruleset Simplify {
+    // Axiom items are keyword-only for now.
+    axiom;
+}
+
+let message = "A \"point\"\n";
+let pair: Geometry::Pair[Number, Number] = (1, 2,);
+let singleton = (message,);
+let unit = ();
+
+let sample = {
+    let x = -(2 ^ 3) + 4 * Geometry::Units::scale;
+    let y = 3 / 2;
+    { x: x, y: y, label: "point" }
+};
+
+let inside = sample.x >= 0 && sample.y < 10 || sample.x == 0;
+let same = Geometry::identity[Number](sample.x);
+let result = Tools::make[Geometry::Point](sample).map[Number](same).value;
