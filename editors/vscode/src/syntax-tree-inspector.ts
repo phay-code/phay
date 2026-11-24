@@ -277,18 +277,7 @@ function webviewHtml(webview: vscode.Webview, scripts: vscode.Uri, media: vscode
     <link rel="stylesheet" href="${style}">
 </head>
 <body>
-    <header>
-        <h1>Syntax Tree <span id="path"></span></h1>
-        <div class="controls">
-            <button id="pin" type="button" aria-pressed="false">Pin</button>
-            <button id="reveal" type="button" disabled>Reveal Source</button>
-            <button id="refresh" type="button" disabled>Refresh</button>
-            <label>Search <input id="search" type="search" placeholder="Node kind or token text"></label>
-            <label><input id="trivia" type="checkbox"> Show Trivia</label>
-        </div>
-        <p id="status" role="status">Loading syntax tree…</p>
-    </header>
-    <main id="tree" aria-label="Concrete syntax tree"></main>
+    <div id="inspector"></div>
     <script type="module" nonce="${nonce}" src="${script}"></script>
 </body>
 </html>`;

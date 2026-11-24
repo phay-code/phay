@@ -24,16 +24,17 @@ The inspector works on unsaved and malformed text. After editing, use
 ## Run from source
 
 Install [Just](https://just.systems/), and make sure Cargo, VS Code 1.110 or
-later (`code`), and Node.js 22 or later with npm are on your `PATH`. From the
-repository root:
+later (`code`), and Node.js 22.12+ (22.x) or 24+ with npm are on your `PATH`.
+From the repository root:
 
 ```sh
 just vscode
 ```
 
-The recipe builds `phay-lsp`, installs the extension's npm dependencies, builds
-the extension, and opens [the syntax sampler](../syntax-sampler.phay) in the
-Extension Development Host without opening the repository as a workspace.
+The recipe builds `phay-lsp`, installs the extension's npm dependencies,
+builds the extension and its Svelte webview bundle, and opens
+[the syntax sampler](../syntax-sampler.phay) in the Extension Development Host
+without opening the repository as a workspace.
 If a Development Host already has the repository open, close that window
 before running the recipe.
 

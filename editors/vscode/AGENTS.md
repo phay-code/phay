@@ -8,8 +8,9 @@ the executable path in user settings, not repository settings.
 server. Keep its token spellings and boundaries aligned with `phay-syntax`.
 
 `src/syntax-tree-inspector.ts` manages the CST companion tab and its connection
-to the extension's language client. `src/webview/` renders it with browser
-TypeScript and `media/` contains its styles. Render source text as text, and
+to the extension's language client. `src/webview/` contains the Svelte
+components and plain TypeScript tree traversal. Vite bundles the webview into
+`out/webview/`; `media/` contains its styles. Render source text as text and
 check the snapshot before revealing a source range.
 
 Run `npm ci` and `npm run build` in this directory. The README describes the

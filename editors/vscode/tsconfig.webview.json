@@ -1,10 +1,14 @@
 {
-  "extends": "./tsconfig.json",
   "compilerOptions": {
+    "target": "ES2022",
     "module": "ES2022",
+    "moduleResolution": "Bundler",
     "lib": ["ES2022", "DOM"],
+    "strict": true,
+    "noEmit": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
     "types": []
   },
-  "include": ["src/webview/**/*.ts"],
-  "exclude": []
+  "include": ["src/webview/**/*.ts", "src/webview/**/*.svelte"]
 }
