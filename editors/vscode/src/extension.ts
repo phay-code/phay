@@ -6,6 +6,8 @@ import {
     TransportKind,
 } from "vscode-languageclient/node";
 
+import { registerSyntaxTreeInspector } from "./syntax-tree-inspector";
+
 interface CompilerInfo {
     version: string;
 }
@@ -17,6 +19,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const clientReady = startClient();
     context.subscriptions.push(
         vscode.commands.registerCommand("phay.showCompilerInfo", () => showCompilerInfo(clientReady)),
+        registerSyntaxTreeInspector(context.extensionUri, clientReady),
     );
 }
 

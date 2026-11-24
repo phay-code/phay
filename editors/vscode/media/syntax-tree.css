@@ -1,0 +1,118 @@
+body {
+    padding: 0;
+    color: var(--vscode-foreground);
+    background: var(--vscode-editor-background);
+    font-family: var(--vscode-font-family);
+    font-size: var(--vscode-font-size);
+}
+
+header {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+    padding: 0.75rem 1rem 0.25rem;
+    background: var(--vscode-editor-background);
+    border-block-end: 1px solid var(--vscode-widget-border, transparent);
+}
+
+h1 {
+    margin: 0 0 0.6rem;
+    font-size: 1.15em;
+    overflow-wrap: anywhere;
+}
+
+#path,
+#status {
+    color: var(--vscode-descriptionForeground);
+}
+
+.controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+}
+
+button,
+input {
+    font: inherit;
+}
+
+.controls button {
+    padding: 0.2em 0.65em;
+    border: 1px solid var(--vscode-button-border, transparent);
+    background: var(--vscode-button-secondaryBackground);
+    color: var(--vscode-button-secondaryForeground);
+}
+
+.controls button:hover:not(:disabled) {
+    background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.controls button[aria-pressed="true"] {
+    border-color: var(--vscode-focusBorder);
+}
+
+button:disabled {
+    opacity: 0.55;
+}
+
+button:focus-visible,
+input:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
+}
+
+#search {
+    padding: 0.2em 0.35em;
+    border: 1px solid var(--vscode-input-border, transparent);
+    color: var(--vscode-input-foreground);
+    background: var(--vscode-input-background);
+}
+
+main {
+    overflow-x: auto;
+    padding: 0.5rem 1rem;
+}
+
+.entry {
+    display: flex;
+    align-items: center;
+    width: max-content;
+    min-width: 100%;
+    box-sizing: border-box;
+    padding-inline-start: calc(var(--depth) * 1rem);
+    font-family: var(--vscode-editor-font-family);
+}
+
+.entry:hover {
+    background: var(--vscode-list-hoverBackground);
+    color: var(--vscode-list-hoverForeground, var(--vscode-foreground));
+}
+
+.entry button {
+    background: transparent;
+    color: inherit;
+    border: 0;
+    cursor: pointer;
+}
+
+.disclosure {
+    flex: 0 0 1.35em;
+    padding: 0;
+}
+
+.entry-label {
+    padding: 0.15em 0.25em;
+    text-align: start;
+    white-space: pre;
+}
+
+.token {
+    color: var(--vscode-descriptionForeground);
+    unicode-bidi: isolate;
+}
+
+.recovery {
+    color: var(--vscode-editorWarning-foreground);
+}

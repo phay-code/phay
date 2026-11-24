@@ -7,6 +7,11 @@ the executable path in user settings, not repository settings.
 `syntaxes/phay.tmLanguage.json` provides lexical highlighting without the
 server. Keep its token spellings and boundaries aligned with `phay-syntax`.
 
+`src/syntax-tree-inspector.ts` manages the CST companion tab and its connection
+to the extension's language client. `src/webview/` renders it with browser
+TypeScript and `media/` contains its styles. Render source text as text, and
+check the snapshot before revealing a source range.
+
 Run `npm ci` and `npm run build` in this directory. The README describes the
 Extension Development Host smoke test.
 

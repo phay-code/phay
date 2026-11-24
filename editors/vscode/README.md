@@ -9,6 +9,18 @@ Opening a Phay document starts the configured `phay-lsp` over stdio for live
 syntax diagnostics. **Phay: Show Compiler Info** uses the same server to
 show the compiler version, even if no Phay document is open.
 
+## Inspect a syntax tree
+
+With a Phay document active, run **Phay: Inspect Syntax Tree** to open a
+companion tab beside it. The inspector follows the active Phay editor.
+**Pin** keeps it on the current document while you switch editors.
+
+Expand or collapse branches, search by node kind or token text, and use
+**Show Trivia** to include whitespace and comments. Select an entry to reveal
+its range in the source, or use **Reveal Source** to focus the source editor.
+The inspector works on unsaved and malformed text. After editing, use
+**Refresh** to load the new tree.
+
 ## Run from source
 
 Install [Just](https://just.systems/), and make sure Cargo, VS Code 1.110 or

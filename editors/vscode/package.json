@@ -41,6 +41,11 @@
         "command": "phay.showCompilerInfo",
         "title": "Show Compiler Info",
         "category": "Phay"
+      },
+      {
+        "command": "phay.inspectSyntaxTree",
+        "title": "Inspect Syntax Tree",
+        "category": "Phay"
       }
     ],
     "configuration": {
@@ -56,7 +61,7 @@
     }
   },
   "scripts": {
-    "build": "tsc -p ."
+    "build": "tsc -p . && tsc -p tsconfig.webview.json"
   },
   "dependencies": {
     "vscode-languageclient": "11.0.1"

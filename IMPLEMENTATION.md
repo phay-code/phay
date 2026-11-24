@@ -77,6 +77,12 @@ Rejected groups remain intact under error nodes.
 Postfix and operator chains do not consume recursive depth.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 
+## Editor tooling
+
+The VS Code syntax tree inspector requires a manual refresh after source edits.
+Add a debounced refresh for the displayed document. Keep the version check for
+responses and source navigation, including when the inspector is pinned.
+
 ## Planned typing work
 
 1. Add row polymorphism later. Consider Castagna and Peyrot's *Polymorphic
