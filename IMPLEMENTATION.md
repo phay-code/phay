@@ -77,12 +77,6 @@ Rejected groups remain intact under error nodes.
 Postfix and operator chains do not consume recursive depth.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 
-## Editor tooling
-
-Add cursor-to-tree navigation in the VS Code inspector. Reveal the smallest
-entry containing the primary cursor or selection, and keep temporary branch
-expansion separate from manual expansion.
-
 ## Planned typing work
 
 1. Add row polymorphism later. Consider Castagna and Peyrot's *Polymorphic

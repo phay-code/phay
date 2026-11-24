@@ -18,6 +18,13 @@ companion tab beside it. The inspector follows the active Phay editor.
 Expand or collapse branches, search by node kind or token text, and use
 **Show Trivia** to include whitespace and comments. Select an entry to reveal
 its range in the source, or use **Reveal Source** to focus the source editor.
+
+Moving the primary cursor or changing its selection highlights the smallest
+tree entry that contains it. The inspector opens only the branches needed to
+show that entry. Those branches close when you move away unless you interact
+with them or had already opened them. The inspector doesn't take focus or
+change your search.
+
 The tree updates after a short typing pause, even for unsaved or malformed
 text. Search and trivia settings stay in place, and branches that still match
 keep their expansion state. While the tree is updating, you can browse the

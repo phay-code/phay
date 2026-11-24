@@ -2,10 +2,9 @@ import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
 import { LanguageClient, RequestType } from "vscode-languageclient/node";
 
-import type { InspectorView, SyntaxTree, TextRange } from "./syntax-tree-protocol";
+import type { InspectorMessage, InspectorView, SyntaxTree, TextRange } from "./syntax-tree-protocol";
 
 type ClientReady = Promise<LanguageClient | undefined>;
-type PhayEditor = { document: vscode.TextDocument; column: vscode.ViewColumn | undefined };
 
 const editRefreshDelayMs = 150;
 const syntaxTree = new RequestType<{ textDocument: { uri: string } }, SyntaxTree, void>(
@@ -32,17 +31,24 @@ export function registerSyntaxTreeInspector(
     return vscode.Disposable.from(command, { dispose: () => inspector?.dispose() });
 }
 
-function phayEditor(editor: vscode.TextEditor | undefined): PhayEditor | undefined {
+function phayEditor(editor: vscode.TextEditor | undefined): vscode.TextEditor | undefined {
     if (editor?.document.languageId === "phay" && !editor.document.isClosed) {
-        return { document: editor.document, column: editor.viewColumn };
+        return editor;
     }
+}
+
+function textRange({ start, end }: vscode.Range): TextRange {
+    return {
+        start: { line: start.line, character: start.character },
+        end: { line: end.line, character: end.character },
+    };
 }
 
 class SyntaxTreeInspector {
     private readonly panel: vscode.WebviewPanel;
     private readonly subscriptions: vscode.Disposable[];
-    private target: PhayEditor;
-    private lastPhayEditor: PhayEditor;
+    private target: vscode.TextEditor;
+    private lastPhayEditor: vscode.TextEditor;
     private pinned = false;
     private epoch = 0;
     private disposed = false;
@@ -54,7 +60,7 @@ class SyntaxTreeInspector {
     constructor(
         extensionUri: vscode.Uri,
         private readonly clientReady: ClientReady,
-        editor: PhayEditor,
+        editor: vscode.TextEditor,
         onClose: () => void,
     ) {
         this.target = this.lastPhayEditor = editor;
@@ -82,6 +88,11 @@ class SyntaxTreeInspector {
                     this.follow(next);
                 }
             }),
+            vscode.window.onDidChangeTextEditorSelection(({ textEditor, selections }) => {
+                if (textEditor === this.target && selections.length > 0) {
+                    this.publishSelection(selections[0]);
+                }
+            }),
             vscode.workspace.onDidChangeTextDocument(({ document, contentChanges }) => {
                 if (document === this.target.document && contentChanges.length > 0) {
                     this.scheduleRefresh();
@@ -102,7 +113,7 @@ class SyntaxTreeInspector {
         this.panel.dispose();
     }
 
-    reveal(editor: PhayEditor | undefined): void {
+    reveal(editor: vscode.TextEditor | undefined): void {
         const previous = this.target.document;
         if (editor) {
             this.follow(editor, false);
@@ -111,16 +122,17 @@ class SyntaxTreeInspector {
         void this.refresh(this.target.document === previous);
     }
 
-    private follow(editor: PhayEditor, refreshOnChange = true): void {
+    private follow(editor: vscode.TextEditor, refreshOnChange = true): void {
         this.lastPhayEditor = editor;
-        if (!this.pinned) {
-            const changed = editor.document !== this.target.document;
-            this.target = editor;
-            if (changed && refreshOnChange) {
-                void this.refresh(false);
-            }
-        } else if (editor.document === this.target.document) {
-            this.target = editor; // Remember the pinned document's current column.
+        const changed = editor.document !== this.target.document;
+        if (this.target === editor || (this.pinned && changed)) {
+            return;
+        }
+        this.target = editor;
+        if (changed && refreshOnChange) {
+            void this.refresh(false);
+        } else if (!changed) {
+            this.publishSelection(editor.selection);
         }
     }
 
@@ -238,21 +250,43 @@ class SyntaxTreeInspector {
             : vscode.workspace.asRelativePath(document.uri, true);
         this.panel.title = `CST · ${document.fileName.split(/[/\\]/).at(-1)}`;
         const view: InspectorView = {
+            type: "view",
             path,
             pinned: this.pinned,
             sourceOpen: !document.isClosed,
             status: this.status,
             refreshing: this.refreshing,
             snapshot: this.snapshot,
+            selection: this.currentSnapshot() ? textRange(this.target.selection) : undefined,
         };
-        void this.panel.webview.postMessage(view);
+        this.post(view);
+    }
+
+    private currentSnapshot(): InspectorView["snapshot"] {
+        const snapshot = this.snapshot;
+        const { document } = this.target;
+        if (snapshot && !document.isClosed && snapshot.tree.version === document.version
+            && snapshot.tree.uri === document.uri.toString()) {
+            return snapshot;
+        }
+    }
+
+    private publishSelection(selection: vscode.Selection): void {
+        const snapshot = this.currentSnapshot();
+        if (snapshot) {
+            this.post({ type: "selection", snapshotId: snapshot.id, selection: textRange(selection) });
+        }
+    }
+
+    private post(message: InspectorMessage): void {
+        void this.panel.webview.postMessage(message);
     }
 
     private async revealSource(selection?: {
         snapshot: NonNullable<InspectorView["snapshot"]>;
         range: TextRange;
     }): Promise<void> {
-        const { document, column } = this.target;
+        const { document, viewColumn: column } = this.target;
         const isCurrent = () =>
             !this.disposed && this.target.document === document && !document.isClosed
             && (!selection || (this.snapshot === selection.snapshot

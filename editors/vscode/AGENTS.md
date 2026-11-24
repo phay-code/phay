@@ -13,9 +13,10 @@ components and plain TypeScript tree traversal. Vite bundles the webview into
 `out/webview/`; `media/` contains its styles. Render source text as text and
 check the snapshot before revealing a source range. CST entry IDs are local
 to a response; match branches across versions rather than reusing their IDs.
+Keep cursor-driven expansion separate from manual expansion.
 
-Run `npm ci` and `npm run build` in this directory. The README describes the
-Extension Development Host smoke test.
+Run `npm ci`, `npm run build`, and `npm test` in this directory. The README
+describes the Extension Development Host smoke test.
 
 The `minimatch` override uses the patched version for GHSA-g3hv-75wg-m249.
 Remove it once `vscode-languageclient` depends on a patched release.

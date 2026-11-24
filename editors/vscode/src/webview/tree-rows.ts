@@ -100,6 +100,7 @@ export function treeRows(
     search: string,
     showTrivia: boolean,
     expansion: ReadonlyMap<number, boolean>,
+    temporarilyExpanded: ReadonlySet<number>,
 ): TreeRow[] {
     const query = search.trim().toLowerCase();
     const matches = query ? searchPaths(tree, query, showTrivia) : undefined;
@@ -115,7 +116,8 @@ export function treeRows(
         const entry = tree.entries[id];
         const children = entry.entryType === "node" ? entry.children : [];
         const hasChildren = children.some(visible);
-        const expanded = hasChildren && (matches !== undefined || (expansion.get(id) ?? depth < 2));
+        const expanded = hasChildren && (matches !== undefined || temporarilyExpanded.has(id)
+            || (expansion.get(id) ?? depth < 2));
         rows.push({ id, depth, entry, expanded, canToggle: hasChildren && !matches });
         if (expanded) {
             for (let index = children.length - 1; index >= 0; index--) {

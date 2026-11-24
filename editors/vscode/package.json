@@ -61,7 +61,8 @@
     }
   },
   "scripts": {
-    "build": "tsc -p . && svelte-check --tsconfig tsconfig.webview.json && vite build"
+    "build": "tsc -p . && svelte-check --tsconfig tsconfig.webview.json && vite build",
+    "test": "node --experimental-strip-types --test"
   },
   "dependencies": {
     "vscode-languageclient": "11.0.1"

@@ -27,6 +27,7 @@ export interface SyntaxTree {
 }
 
 export interface InspectorView {
+    type: "view";
     path: string;
     pinned: boolean;
     sourceOpen: boolean;
@@ -34,7 +35,11 @@ export interface InspectorView {
     /** The webview may show its previous tree, but must not reveal its ranges. */
     refreshing: boolean;
     snapshot?: { id: number; tree: SyntaxTree };
+    selection?: TextRange;
 }
+
+export type InspectorMessage = InspectorView
+    | { type: "selection"; snapshotId: number; selection: TextRange };
 
 export type InspectorAction =
     | { type: "ready" | "refresh" | "togglePin" | "revealSource" }
