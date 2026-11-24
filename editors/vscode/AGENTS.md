@@ -11,7 +11,8 @@ server. Keep its token spellings and boundaries aligned with `phay-syntax`.
 to the extension's language client. `src/webview/` contains the Svelte
 components and plain TypeScript tree traversal. Vite bundles the webview into
 `out/webview/`; `media/` contains its styles. Render source text as text and
-check the snapshot before revealing a source range.
+check the snapshot before revealing a source range. CST entry IDs are local
+to a response; match branches across versions rather than reusing their IDs.
 
 Run `npm ci` and `npm run build` in this directory. The README describes the
 Extension Development Host smoke test.

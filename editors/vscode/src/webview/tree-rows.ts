@@ -8,6 +8,64 @@ export interface TreeRow {
     canToggle: boolean;
 }
 
+/**
+ * CST IDs are local to one snapshot. Match node children by kind and order
+ * within matched parents, skipping kinds whose sibling counts changed.
+ */
+export function carryExpansion(
+    previous: SyntaxTree,
+    next: SyntaxTree,
+    expansion: ReadonlyMap<number, boolean>,
+): Map<number, boolean> {
+    const carried = new Map<number, boolean>();
+    if (previous.uri !== next.uri || expansion.size === 0) {
+        return carried;
+    }
+    const pending = [[previous.root, next.root]];
+    while (pending.length > 0) {
+        const [beforeId, afterId] = pending.pop()!;
+        const before = previous.entries[beforeId];
+        const after = next.entries[afterId];
+        if (before.entryType !== "node" || after.entryType !== "node" || before.kind !== after.kind) {
+            continue;
+        }
+        const expanded = expansion.get(beforeId);
+        if (expanded !== undefined) {
+            carried.set(afterId, expanded);
+            if (carried.size === expansion.size) {
+                break;
+            }
+        }
+        const beforeGroups = nodeChildrenByKind(previous, before.children);
+        const afterGroups = nodeChildrenByKind(next, after.children);
+        for (const [kind, beforeIds] of beforeGroups) {
+            const afterIds = afterGroups.get(kind);
+            if (afterIds?.length === beforeIds.length) {
+                for (let index = 0; index < beforeIds.length; index++) {
+                    pending.push([beforeIds[index], afterIds[index]]);
+                }
+            }
+        }
+    }
+    return carried;
+}
+
+function nodeChildrenByKind(tree: SyntaxTree, children: number[]): Map<string, number[]> {
+    const groups = new Map<string, number[]>();
+    for (const id of children) {
+        const entry = tree.entries[id];
+        if (entry.entryType === "node") {
+            const ids = groups.get(entry.kind);
+            if (ids) {
+                ids.push(id);
+            } else {
+                groups.set(entry.kind, [id]);
+            }
+        }
+    }
+    return groups;
+}
+
 function isVisible(entry: SyntaxEntry, showTrivia: boolean): boolean {
     return showTrivia || entry.entryType !== "token" || entry.kind !== "Trivia";
 }

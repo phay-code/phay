@@ -3,11 +3,12 @@
 
     interface Props {
         row: TreeRow;
+        canReveal: boolean;
         onToggle: () => void;
         onReveal: () => void;
     }
 
-    const { row, onToggle, onReveal }: Props = $props();
+    const { row, canReveal, onToggle, onReveal }: Props = $props();
     const entry = $derived(row.entry);
 </script>
 
@@ -23,7 +24,7 @@
     {:else}
         <span class="disclosure"></span>
     {/if}
-    <button class="entry-label" type="button" onclick={onReveal}>
+    <button class="entry-label" type="button" disabled={!canReveal} onclick={onReveal}>
         {entry.kind}{#if entry.entryType === "token"}{" "}<span class="token">{JSON.stringify(entry.text)}</span>
         {:else if entry.delimiters?.closing === null}<span class="recovery"> (missing closer)</span>
         {/if}

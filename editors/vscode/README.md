@@ -18,8 +18,11 @@ companion tab beside it. The inspector follows the active Phay editor.
 Expand or collapse branches, search by node kind or token text, and use
 **Show Trivia** to include whitespace and comments. Select an entry to reveal
 its range in the source, or use **Reveal Source** to focus the source editor.
-The inspector works on unsaved and malformed text. After editing, use
-**Refresh** to load the new tree.
+The tree updates after a short typing pause, even for unsaved or malformed
+text. Search and trivia settings stay in place, and branches that still match
+keep their expansion state. While the tree is updating, you can browse the
+previous tree, but its entries cannot jump to source ranges. Use **Refresh**
+to request the latest tree immediately.
 
 ## Run from source
 

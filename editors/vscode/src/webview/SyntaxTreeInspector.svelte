@@ -10,7 +10,7 @@
 
     import type { InspectorAction, InspectorView } from "../syntax-tree-protocol";
     import SyntaxTreeRow from "./SyntaxTreeRow.svelte";
-    import { treeRows } from "./tree-rows";
+    import { carryExpansion, treeRows } from "./tree-rows";
 
     interface Props {
         preferences?: Preferences;
@@ -25,6 +25,7 @@
         pinned: false,
         sourceOpen: false,
         status: "Loading syntax tree…",
+        refreshing: false,
     });
     let snapshot = $state.raw<InspectorView["snapshot"]>();
     let expansion = $state.raw(new Map<number, boolean>());
@@ -35,8 +36,15 @@
     function updateView({ data }: MessageEvent<InspectorView>): void {
         view = data;
         if (snapshot?.id !== data.snapshot?.id) {
-            snapshot = data.snapshot;
-            expansion = new Map();
+            if (data.snapshot) {
+                expansion = snapshot
+                    ? carryExpansion(snapshot.tree, data.snapshot.tree, expansion)
+                    : new Map();
+                snapshot = data.snapshot;
+            } else if (!data.refreshing) {
+                snapshot = undefined;
+                expansion = new Map();
+            }
         }
     }
 
@@ -75,6 +83,7 @@
             {#each rows as row (row.id)}
                 <SyntaxTreeRow
                     {row}
+                    canReveal={!view.refreshing}
                     onToggle={() => setExpanded(row.id, !row.expanded)}
                     onReveal={() => send({ type: "revealEntry", snapshotId, entryId: row.id })}
                 />

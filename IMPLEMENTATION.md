@@ -79,9 +79,9 @@ See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 
 ## Editor tooling
 
-The VS Code syntax tree inspector requires a manual refresh after source edits.
-Add a debounced refresh for the displayed document. Keep the version check for
-responses and source navigation, including when the inspector is pinned.
+Add cursor-to-tree navigation in the VS Code inspector. Reveal the smallest
+entry containing the primary cursor or selection, and keep temporary branch
+expansion separate from manual expansion.
 
 ## Planned typing work
 

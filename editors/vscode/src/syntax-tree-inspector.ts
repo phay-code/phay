@@ -7,6 +7,7 @@ import type { InspectorView, SyntaxTree, TextRange } from "./syntax-tree-protoco
 type ClientReady = Promise<LanguageClient | undefined>;
 type PhayEditor = { document: vscode.TextDocument; column: vscode.ViewColumn | undefined };
 
+const editRefreshDelayMs = 150;
 const syntaxTree = new RequestType<{ textDocument: { uri: string } }, SyntaxTree, void>(
     "phay/syntaxTree",
 );
@@ -46,6 +47,8 @@ class SyntaxTreeInspector {
     private epoch = 0;
     private disposed = false;
     private status = "";
+    private refreshing = false;
+    private refreshTimer: ReturnType<typeof setTimeout> | undefined;
     private snapshot: InspectorView["snapshot"];
 
     constructor(
@@ -66,6 +69,7 @@ class SyntaxTreeInspector {
         this.subscriptions = [
             this.panel.onDidDispose(() => {
                 this.disposed = true;
+                this.clearRefreshTimer();
                 for (const subscription of this.subscriptions) {
                     subscription.dispose();
                 }
@@ -80,18 +84,18 @@ class SyntaxTreeInspector {
             }),
             vscode.workspace.onDidChangeTextDocument(({ document, contentChanges }) => {
                 if (document === this.target.document && contentChanges.length > 0) {
-                    // Live requests are a separate step; never reveal old ranges.
-                    this.invalidate("Source changed. Refresh to inspect the new version.");
+                    this.scheduleRefresh();
                 }
             }),
             vscode.workspace.onDidCloseTextDocument((document) => {
                 if (document === this.target.document) {
+                    this.clearRefreshTimer();
                     this.invalidate("Source closed.");
                 }
             }),
         ];
         this.panel.webview.html = webviewHtml(this.panel.webview, scripts, media);
-        void this.refresh();
+        void this.refresh(false);
     }
 
     dispose(): void {
@@ -99,11 +103,12 @@ class SyntaxTreeInspector {
     }
 
     reveal(editor: PhayEditor | undefined): void {
+        const previous = this.target.document;
         if (editor) {
             this.follow(editor, false);
         }
         this.panel.reveal(this.panel.viewColumn, true);
-        void this.refresh();
+        void this.refresh(this.target.document === previous);
     }
 
     private follow(editor: PhayEditor, refreshOnChange = true): void {
@@ -112,7 +117,7 @@ class SyntaxTreeInspector {
             const changed = editor.document !== this.target.document;
             this.target = editor;
             if (changed && refreshOnChange) {
-                void this.refresh();
+                void this.refresh(false);
             }
         } else if (editor.document === this.target.document) {
             this.target = editor; // Remember the pinned document's current column.
@@ -154,20 +159,40 @@ class SyntaxTreeInspector {
         }
     }
 
-    private invalidate(status: string): void {
+    private clearRefreshTimer(): void {
+        clearTimeout(this.refreshTimer);
+        this.refreshTimer = undefined;
+    }
+
+    private scheduleRefresh(): void {
+        this.clearRefreshTimer();
+        this.invalidate("Updating syntax tree…", true);
+        this.refreshTimer = setTimeout(() => void this.refresh(), editRefreshDelayMs);
+    }
+
+    private invalidate(status: string, refreshing = false): void {
         this.epoch++;
         this.snapshot = undefined;
+        // Repeated edits invalidate in-flight requests but need not repaint the same status.
+        if (refreshing && this.refreshing && status === this.status) {
+            return;
+        }
         this.status = status;
+        this.refreshing = refreshing;
         this.publish();
     }
 
-    private async refresh(): Promise<void> {
+    private async refresh(keepPreviousTree = true): Promise<void> {
+        this.clearRefreshTimer();
         const { document } = this.target;
         if (document.isClosed) {
             this.invalidate("Source closed.");
             return;
         }
-        this.invalidate("Loading syntax tree…");
+        this.invalidate(
+            keepPreviousTree ? "Updating syntax tree…" : "Loading syntax tree…",
+            keepPreviousTree,
+        );
         const epoch = this.epoch;
         const version = document.version;
         const uri = document.uri.toString();
@@ -193,6 +218,7 @@ class SyntaxTreeInspector {
             }
             this.snapshot = { id: epoch, tree };
             this.status = `Document version ${version}`;
+            this.refreshing = false;
             this.publish();
         } catch (error) {
             if (isCurrent()) {
@@ -216,6 +242,7 @@ class SyntaxTreeInspector {
             pinned: this.pinned,
             sourceOpen: !document.isClosed,
             status: this.status,
+            refreshing: this.refreshing,
             snapshot: this.snapshot,
         };
         void this.panel.webview.postMessage(view);

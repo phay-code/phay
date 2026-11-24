@@ -31,6 +31,8 @@ export interface InspectorView {
     pinned: boolean;
     sourceOpen: boolean;
     status: string;
+    /** The webview may show its previous tree, but must not reveal its ranges. */
+    refreshing: boolean;
     snapshot?: { id: number; tree: SyntaxTree };
 }
 
