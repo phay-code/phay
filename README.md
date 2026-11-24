@@ -22,7 +22,8 @@ and diagnostics for each source's current revision.
 [phay-lsp](crates/phay-lsp/README.md) synchronizes open documents in memory and
 publishes syntax diagnostics over the Language Server Protocol. The
 [VS Code extension](editors/vscode/README.md) highlights Phay syntax and shows
-diagnostics when connected to the language server. See the
+diagnostics when connected to the language server. Run `just vscode` to build
+it and launch the Extension Development Host. See the
 [implementation notes](IMPLEMENTATION.md) for planned work and open investigations.
 
 ## License

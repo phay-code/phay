@@ -13,15 +13,16 @@ Opening a Phay file alone does not start the server.
 
 ## Run from source
 
-Use VS Code 1.110 or later and Node.js 22 or later with npm. From the repository
-root:
+Install [Just](https://just.systems/), and make sure Cargo, VS Code 1.110 or
+later (`code`), and Node.js 22 or later with npm are on your `PATH`. From the
+repository root:
 
 ```sh
-cargo build -p phay-lsp
-npm --prefix editors/vscode ci
-npm --prefix editors/vscode run build
-code --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD"
+just vscode
 ```
+
+The recipe builds `phay-lsp`, installs the extension's npm dependencies, builds
+the extension, and opens the repository in the Extension Development Host.
 
 In the **Extension Development Host**, set `phay.server.path` in **User
 Settings** to the absolute path to `target/debug/phay-lsp` (`phay-lsp.exe` on
