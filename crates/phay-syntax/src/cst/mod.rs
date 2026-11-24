@@ -107,6 +107,18 @@ pub enum CstKind {
     /// `(x,)` is a one-element tuple, distinct from grouping `(x)`.
     /// The wrapper span matches the group; delimiter accessors belong to the group.
     TupleExpression,
+    /// A bare [`Self::FunctionParameter`] or parenthesized
+    /// [`Self::FunctionParameters`], the real `->`, and a full `Expression` body.
+    /// Trivia stays in source order. Recovery can omit the body or retain
+    /// depth-rejected syntax under `Error`. See [`crate::parse_expression`].
+    FunctionExpression,
+    /// A list of [`Self::FunctionParameter`] nodes inside their original
+    /// parenthesis group. That group owns the delimiters, commas, and trivia.
+    /// Empty lists and one trailing comma after a parameter are allowed.
+    FunctionParameters,
+    /// An identifier, with optional `:` and [`Self::TypeAnnotation`] in a
+    /// parenthesized parameter list. The name is not an expression.
+    FunctionParameter,
     /// A record value whose sole child is its original brace group.
     /// The group contains `RecordField` nodes, real commas, trivia, and any errors
     /// in source order. Empty records and one trailing comma are allowed; duplicate

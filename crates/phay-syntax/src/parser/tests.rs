@@ -223,6 +223,7 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                         | CstKind::NamePathExpression
                         | CstKind::ParenthesizedExpression
                         | CstKind::TupleExpression
+                        | CstKind::FunctionExpression
                         | CstKind::RecordExpression
                         | CstKind::Block
                         | CstKind::PostfixExpression
@@ -307,6 +308,7 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                         | CstKind::NamePathExpression
                         | CstKind::ParenthesizedExpression
                         | CstKind::TupleExpression
+                        | CstKind::FunctionExpression
                         | CstKind::RecordExpression
                         | CstKind::Block
                         | CstKind::Error
@@ -322,6 +324,7 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                     | CstKind::Record
                     | CstKind::ParenthesizedExpression
                     | CstKind::TupleExpression
+                    | CstKind::FunctionParameters
                     | CstKind::RecordExpression
                     | CstKind::Block
                     | CstKind::CallSuffix
@@ -334,6 +337,7 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                         CstKind::Tuple
                         | CstKind::ParenthesizedExpression
                         | CstKind::TupleExpression
+                        | CstKind::FunctionParameters
                         | CstKind::CallSuffix => crate::token::Delimiter::Parenthesis,
                         CstKind::Record | CstKind::RecordExpression | CstKind::Block =>
                             crate::token::Delimiter::Brace,

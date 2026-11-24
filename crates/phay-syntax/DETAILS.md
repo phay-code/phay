@@ -30,14 +30,13 @@ both libraries. `parse_type`, `parse_type_definition`, and `parse_type_annotatio
 group lexical output and recognize one type, type definition, or type annotation.
 Supported forms include unions, intersections, tuple types,
 record types, function types, and string and numeric singleton types.
-`parse_expression` recognizes literals, names, grouping, tuple,
-and record expressions, blocks, postfix chains, unary negation, and binary
+`parse_expression` recognizes literals, names, grouping, tuples, records,
+blocks, function expressions, postfix chains, unary negation, and binary
 operators. `parse_definition` and `parse_let_binding` recognize `def` and `let`
 value declarations with optional type annotations and expression initializers.
 `parse_source_file` recognizes lists of type definitions, value declarations,
 in-source modules, rulesets, keyword-only axioms, and expressions. These
-parsers add grammar nodes and recover locally. Function expressions are not
-supported.
+parsers add grammar nodes and recover locally.
 
 Square bracket groups enclose type arguments in type names, value names, and
 projections, or type parameter declarations in definitions and annotations.
@@ -428,12 +427,31 @@ Unconsumed trailing trivia stays with the enclosing scope; recovery through EOF
 can instead include it in an `Error` node.
 
 Primary parentheses with an empty significant interior or a real direct comma
-are tuples; other primary parentheses are grouping. Call parentheses are never
+are tuples unless followed by `->`; other primary parentheses without an
+arrow are grouping. Call parentheses are never
 classified as either primary form. Unlike singleton tuple types, singleton tuple
 values require a comma, so `(x)` and `(x,)` must stay distinct. The lossless CST
 never normalizes either form away. Classification scans only direct original
 children, so nested commas cannot change the outer kind, and recovery cannot
 invent a tuple by retaining extra elements without a comma.
+
+### Function expressions
+
+At the start of a primary, a bare identifier or parenthesis group followed
+by `->` commits to a function expression. Lookahead checks only the next
+significant child in the current scope. This selects the parameter grammar
+without scanning the group or retrying a failed grouping or tuple parse.
+Parentheses in a call suffix still contain arguments, not parameters.
+
+Inside `FunctionExpression`, the bare `FunctionParameter` or parenthesized
+`FunctionParameters` precedes the real arrow and the body `Expression`.
+Parenthesized parameters share comma-list recovery and can contain a full
+type annotation. The parameter group keeps its original delimiters and
+identity. The body reuses the enclosing expression boundary, so an argument
+or field separator stays with the caller. Body recursion shares the
+expression nesting budget; parameter annotations use the type budget.
+
+### Expression boundaries and recovery
 
 The rule consumes a prefix, leaving punctuation and later input to its caller.
 It fails without consumption or events unless a primary or unary minus starts at

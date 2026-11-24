@@ -610,7 +610,7 @@ fn initializers_reject_unsupported_expression_grammar_and_extra_declarations() {
         for suffix in [
             " x = value\nlet next = other\ndef later = next",
             " x = type Alias = A",
-            " f = (f) -> f",
+            " f = (f) ->",
             " x = ([)]",
             " x = ( /*missing",
         ] {

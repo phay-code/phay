@@ -39,15 +39,17 @@ mod values;
 /// consume it.
 pub const MAX_TYPE_NESTING: usize = 64;
 
-/// Maximum simultaneously active expression groups and explicit block bodies.
+/// Maximum simultaneously active expression groups, explicit blocks, and function bodies.
 ///
-/// Grouping, tuple, record, and call-argument interiors share this budget
-/// with expression blocks, module bodies, and ruleset bodies, independently of
-/// [`MAX_TYPE_NESTING`]. Literals, name paths, and successive postfix
+/// Grouping, tuple, record, call-argument, and function-parameter interiors
+/// share this budget with expression blocks, module bodies, ruleset bodies,
+/// and function bodies, independently of [`MAX_TYPE_NESTING`]. Literals, name
+/// paths, and successive postfix
 /// operations and operator chains do not themselves consume it.
-/// The parser retains a rejected group under an error node without entering its
-/// interior. The budget is restored for following elements and suffixes. It
-/// bounds group entry, not CST depth: operator nodes can nest more deeply.
+/// Rejected groups and function bodies are retained under error nodes without
+/// recursive descent. The budget is restored for following elements and
+/// suffixes. It bounds recursion, not CST depth: operator nodes can nest more
+/// deeply.
 pub const MAX_EXPRESSION_NESTING: usize = 64;
 
 /// Parses a source file into a lossless CST.
@@ -120,8 +122,8 @@ pub fn parse_source_file(lexed: crate::Lexed) -> Cst {
 /// syntax. [`Cst`] describes source preservation and [`CstKind`] describes node
 /// shapes. The supported forms are type references, unions, intersections,
 /// tuple, function, and record types, string and numeric
-/// singleton types, and type definitions. Value declarations use separate
-/// entry points; function-expression grammar is not implemented.
+/// singleton types, and type definitions. See [`parse_expression`] for function
+/// expressions in value positions.
 ///
 /// # References and type arguments
 ///
@@ -479,7 +481,10 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// Power          = Postfix [ "^" Negation ]
 /// Postfix        = Primary { Projection | Call }
 /// Primary        = StringLiteral | NumericLiteral | NamePath
-///                | Grouping | Tuple | Record | Block
+///                | Grouping | Tuple | Record | Block | FunctionExpression
+/// FunctionExpression = ( Identifier | FunctionParameters ) "->" Expression
+/// FunctionParameters = "(" [ FunctionParameter { "," FunctionParameter } [ "," ] ] ")"
+/// FunctionParameter  = Identifier [ ":" TypeAnnotation ]
 /// NamePath       = NameSegment { "::" NameSegment }
 /// NameSegment    = Identifier [ TypeArguments ]
 /// TypeArguments  = "[" Type { "," Type } [ "," ] "]"
@@ -535,6 +540,26 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// one-element [`CstKind::TupleExpression`], and `()` is an empty tuple.
 /// Tuple elements use the full expression rule. One trailing
 /// comma after an element is allowed; comma-only and repeated-comma lists are errors.
+///
+/// # Function expressions
+///
+/// At the start of a primary, a bare identifier or parenthesis group followed
+/// by `->` introduces a function. Without the arrow, a name or parentheses
+/// retain their usual meaning. A bare parameter is unannotated; parameters
+/// inside parentheses can each carry a [`parse_type_annotation`] annotation.
+/// `() -> 0` has no parameters, and `(x, y: T,) -> x` has two.
+///
+/// The body is a full expression up to the enclosing boundary. For example,
+/// `x -> y -> x + y` has a function as its body, and `apply(x -> x + 1, 42)`
+/// has two call arguments. Write `(x -> x)(42)` to call the function itself:
+/// in `x -> x(42)` the call is part of the body. Parentheses already attached
+/// as a call cannot introduce a function; in a statement list, `f; (x) -> x`
+/// separates the two expressions. Braces in a function body use the normal
+/// record and block rules.
+///
+/// Both `let` and `def` accept function expressions as initializers. The parser
+/// does not bind parameters, resolve captures, or check whether parameter
+/// annotations agree with the binding annotation.
 ///
 /// # Records and blocks
 ///
@@ -617,7 +642,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// commas, trivia, and real delimiters. Delimiter accessors on the suffix itself
 /// return `None`. Trailing trivia stays under the root unless recovery includes it
 /// in skipped source. Token variants, IDs, spans, and spelling remain unchanged.
-/// Value group interiors share [`MAX_EXPRESSION_NESTING`]. Type argument lists
+/// Value group interiors and function bodies share [`MAX_EXPRESSION_NESTING`]. Type argument lists
 /// use [`MAX_TYPE_NESTING`] instead. Paths, postfix chains, and operator chains
 /// do not themselves add recursive depth.
 ///
@@ -628,8 +653,8 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// # Limits
 ///
 /// Strings, integers, and decimals use the spellings documented by [`crate::lex`].
-/// Unary `+`, logical `!`, bitwise operators, and function expressions are not
-/// supported. Square brackets do not introduce collection literals or index
+/// Unary `+`, logical `!`, and bitwise operators are not supported.
+/// Square brackets do not introduce collection literals or index
 /// expressions.
 ///
 /// Comparison and equality chains such as `a < b < c` and `a == b == c`

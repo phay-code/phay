@@ -1,0 +1,110 @@
+//! Function primaries with a bare name or a parenthesized parameter list.
+
+use super::{parse_bounded_expression, recover_operand, starts_expression};
+use crate::parser::grammar::{
+    Event, GrammarKind, GroupBudget, Recovery, at_parentheses, can_descend_expression, parse_group,
+    parse_group_items, parse_node, skip_to,
+};
+use crate::parser::types::{parse_annotation, starts_annotation};
+use crate::parser::{Cursor, Expected, MAX_EXPRESSION_NESTING, ParseError};
+use crate::token::Token;
+
+/// Parses a function after the caller has recognized a parameter head and arrow.
+/// Parameters and the body use the expression depth budget independently; type
+/// annotations use the type budget. The body inherits the caller's boundary.
+pub(super) fn parse_function(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+    boundary: &dyn Fn(&Cursor<'_>) -> bool,
+) -> Result<(), ParseError> {
+    parse_node(
+        GrammarKind::FunctionExpression,
+        cursor,
+        events,
+        |cursor, events| {
+            let parameters_rejected = if at_parentheses(cursor) {
+                let rejected = recovery.expression_depth >= MAX_EXPRESSION_NESTING;
+                parse_group(
+                    GrammarKind::FunctionParameters,
+                    GroupBudget::Expression,
+                    cursor,
+                    events,
+                    recovery,
+                    parse_parameters,
+                    starts_parameter,
+                )?;
+                rejected
+            } else {
+                parse_parameter(cursor, events, recovery)?;
+                false
+            };
+            cursor.expect(&Token::Arrow)?;
+
+            if parameters_rejected {
+                skip_to(cursor, events, |_| false, boundary);
+                return Ok(());
+            }
+            if boundary(cursor) || !starts_expression(cursor) {
+                recovery.report_once(cursor.error(Expected::Item("expression")));
+                if !recover_operand(cursor, events, boundary) {
+                    return Ok(());
+                }
+            }
+            if !can_descend_expression(cursor, recovery) {
+                skip_to(cursor, events, |_| false, boundary);
+                return Ok(());
+            }
+            recovery.expression_depth += 1;
+            let body = parse_bounded_expression(cursor, events, recovery, boundary);
+            recovery.expression_depth -= 1;
+            body
+        },
+    )
+}
+
+fn starts_parameter(cursor: &Cursor<'_>) -> bool {
+    matches!(cursor.peek_token(), Some(Token::Identifier(_)))
+}
+
+fn parse_parameters(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+) -> Result<(), ParseError> {
+    parse_group_items(
+        cursor,
+        events,
+        recovery,
+        "parameter",
+        parse_parameter,
+        starts_parameter,
+    )
+}
+
+fn parse_parameter(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+) -> Result<(), ParseError> {
+    debug_assert!(starts_parameter(cursor));
+    parse_node(
+        GrammarKind::FunctionParameter,
+        cursor,
+        events,
+        |cursor, events| {
+            cursor.bump();
+            if cursor.eat(&Token::Colon).is_some() {
+                if starts_annotation(cursor) {
+                    parse_annotation(cursor, events, recovery)?;
+                } else {
+                    recovery.report_once(cursor.error(Expected::Item("type annotation")));
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests;

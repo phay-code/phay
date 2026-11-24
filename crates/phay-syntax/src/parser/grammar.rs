@@ -36,6 +36,12 @@ pub(super) enum GrammarKind {
     ParenthesizedExpression,
     /// A tuple value around its original parenthesis group, including empty tuples.
     TupleExpression,
+    /// Function parameters, a real arrow, and an expression body.
+    FunctionExpression,
+    /// A parenthesized list of function parameters.
+    FunctionParameters,
+    /// An identifier with an optional type annotation.
+    FunctionParameter,
     /// A record value around its original brace group.
     RecordExpression,
     /// A block around its original brace group.
@@ -92,7 +98,7 @@ pub(super) enum GrammarKind {
 }
 
 /// Per-parse diagnostics and active nesting. Types have their own budget;
-/// expression groups and explicit block bodies share another. Monotone cursor movement
+/// expression groups and function bodies share another. Monotone cursor movement
 /// keeps primary error positions nondecreasing, including on recovery.
 #[derive(Default)]
 pub(super) struct Recovery {
@@ -101,8 +107,7 @@ pub(super) struct Recovery {
     /// Active generic argument lists, type tuple and record interiors,
     /// definition bodies, and function returns.
     pub(super) depth: usize,
-    /// Active expression-group interiors and explicit block bodies. Sharing a
-    /// budget bounds the stack even when expressions and items nest together.
+    /// Active expression-group interiors, explicit blocks, and function bodies.
     pub(super) expression_depth: usize,
 }
 
@@ -186,11 +191,25 @@ pub(super) fn can_descend(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool 
     false
 }
 
+/// Checks the shared expression budget at a group opener or a function body.
+pub(super) fn can_descend_expression(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool {
+    if recovery.expression_depth < MAX_EXPRESSION_NESTING {
+        return true;
+    }
+    recovery.diagnostics.push(Diagnostic {
+        kind: DiagnosticKind::ExpressionNestingLimitExceeded {
+            limit: MAX_EXPRESSION_NESTING,
+        },
+        span: cursor.error(Expected::Item("expression")).span,
+    });
+    false
+}
+
 /// The nesting budget charged for entering a fixed group.
 #[derive(Clone, Copy)]
 pub(super) enum GroupBudget {
     Type,
-    /// Shared by expression groups and all brace blocks.
+    /// Shared by expression groups, brace blocks, and function bodies.
     Expression,
     /// Type parameter lists contain only identifiers and do not recurse.
     Unmetered,
@@ -198,7 +217,7 @@ pub(super) enum GroupBudget {
 
 /// Wraps a real group in a grammar node and parses its interior. `kind` determines
 /// the delimiter; the caller selects the nesting budget independently.
-/// Grouping, tuples, and calls require parentheses; records and blocks require
+/// Grouping, tuples, calls, and function parameter lists require parentheses; records and blocks require
 /// braces; type argument and parameter lists require square brackets.
 /// The wrapper starts at the opener, leaving preceding trivia with its parent.
 /// The callback recognizes a list, a grouped expression, a sequence of block
@@ -218,6 +237,7 @@ pub(super) fn parse_group(
         GrammarKind::Tuple
         | GrammarKind::TupleExpression
         | GrammarKind::ParenthesizedExpression
+        | GrammarKind::FunctionParameters
         | GrammarKind::CallSuffix => Delimiter::Parenthesis,
         GrammarKind::GenericArguments | GrammarKind::TypeParameters => Delimiter::Bracket,
         GrammarKind::Record | GrammarKind::RecordExpression | GrammarKind::Block => {
@@ -231,16 +251,8 @@ pub(super) fn parse_group(
     let id = cursor.peek().unwrap();
     let can_enter = match budget {
         GroupBudget::Type => can_descend(cursor, recovery),
-        GroupBudget::Expression if recovery.expression_depth >= MAX_EXPRESSION_NESTING => {
-            recovery.diagnostics.push(Diagnostic {
-                kind: DiagnosticKind::ExpressionNestingLimitExceeded {
-                    limit: MAX_EXPRESSION_NESTING,
-                },
-                span: cursor.error(Expected::Item("expression")).span,
-            });
-            false
-        }
-        GroupBudget::Expression | GroupBudget::Unmetered => true,
+        GroupBudget::Expression => can_descend_expression(cursor, recovery),
+        GroupBudget::Unmetered => true,
     };
     if !can_enter {
         cursor.bump();

@@ -21,11 +21,10 @@ Language features must remain useful outside mathematics, geometry, and CAD.
   standalone type annotations with optional identifier-only parameters, `def`/`let`
   declarations with expression initializers, primary expression parsing (literals,
   names with optional qualification and type arguments, grouping, tuples,
-  records, and blocks) with projection/call
+  records, blocks, and functions) with projection/call
   chains, unary negation, binary operators, source-location storage, and syntax
   diagnostics. Source files, expression blocks, module bodies, and ruleset
-  bodies share statement lists. Axioms are keyword-only items. Function
-  expressions are not implemented.
+  bodies share statement lists. Axioms are keyword-only items.
 - `crates/phay-typing`: generic representations and algorithms for
   set-theoretic types. It does not define phay's language-level types.
 - `crates/phay-typing/DETAILS.md`: architecture, design rationale, and

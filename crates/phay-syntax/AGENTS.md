@@ -39,6 +39,7 @@ Do not expose implementation modules to create documentation namespaces.
 | `src/parser/values/mod.rs` | Internal entry points for expressions and value declarations. |
 | `src/parser/values/declarations/mod.rs` | Shared `def`/`let` headers, optional type annotations, expression initializers, and local recovery. |
 | `src/parser/values/expressions/mod.rs` | Value brace disambiguation, primary/postfix expressions, and iterative operator recognition under the expression nesting budget. |
+| `src/parser/values/expressions/functions/mod.rs` | Function parameters and expression bodies. |
 | `src/parser/values/records/mod.rs` | Record expressions with identifier fields, full expressions, and recovery within each brace group. |
 | `src/parser/grammar.rs` | Shared grammar events, recovery state, and iterative synchronization helpers. |
 | `src/parser/build.rs` | Iterative grammar-node construction from balanced boundaries and completed-operand wrap events. |
@@ -134,6 +135,12 @@ Do not expose implementation modules to create documentation namespaces.
   or real direct commas indicate tuples; other interiors indicate grouping, even
   during recovery. `(x)` and `(x,)` must remain distinct value forms.
   Elements are full expressions and share group-local list recovery with types.
+- In primary position, a bare identifier or parenthesis group followed by
+  `->` starts a `FunctionExpression` before grouping or tuple classification.
+  Keep the real arrow, a bare `FunctionParameter` or the original group under
+  `FunctionParameters`, and a full body expression. Parameters are identifiers.
+  Only parameters inside parentheses can have a `TypeAnnotation`. The body
+  inherits the enclosing expression's boundaries.
 - Keep record values distinct from record types: `RecordExpression` wraps its
   original brace group, containing `RecordField` nodes with identifier name
   tokens, real colons, and full expression values. A recovered field must retain
@@ -183,8 +190,9 @@ Do not expose implementation modules to create documentation namespaces.
   Call suffixes retain their original group and full expression arguments,
   including empty lists and one trailing comma. Do not validate receiver
   support or call arity, or conflate multiple arguments with one tuple argument.
-- Check `MAX_EXPRESSION_NESTING` before entering grouping,
-  tuple, record, block (including module and ruleset bodies), or call-argument interiors.
+- Check `MAX_EXPRESSION_NESTING` before entering grouping, tuple, record,
+  block (including module and ruleset bodies), call-argument, or
+  function-parameter interiors, and before parsing a function body.
   Restore its budget for following items, elements, and
   suffixes; flat chains themselves consume no
   depth, nor do operator chains. Keep the type budget separate; retain rejected

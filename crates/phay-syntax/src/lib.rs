@@ -17,8 +17,8 @@
 //!   intersections, tuple types, record types, function types,
 //!   and string and numeric singleton types.
 //! - **Parse values:** [`parse_expression`] recognizes literals, names such
-//!   as `pkg::make[T]`, grouping, tuples, records, blocks, projection/call chains,
-//!   unary negation, and binary operators.
+//!   as `pkg::make[T]`, grouping, tuples, records, blocks, function expressions,
+//!   projection/call chains, unary negation, and binary operators.
 //!   [`parse_definition`] and [`parse_let_binding`] recognize `def` and `let`
 //!   declarations with optional type annotations and expression initializers.
 //! - **Inspect source:** use [`Cst`] for structure, source locations, diagnostics,
@@ -38,8 +38,8 @@
 //!
 //! # Limits
 //!
-//! Expression grammar, including value initializers, does not support function
-//! expressions, unary `+`, logical `!`, or bitwise operators.
+//! Expression grammar, including value initializers, does not support unary
+//! `+`, logical `!`, or bitwise operators.
 //! Name resolution, type checking, and semantic validation are not provided.
 //! This crate is specific to phay syntax and independent of `phay-typing`.
 //!

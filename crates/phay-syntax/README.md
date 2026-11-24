@@ -21,7 +21,8 @@ input. Errors are reported separately so callers can inspect incomplete input.
   record types, function types, and string and numeric
   singleton types.
 - **Parse values:** recognize literals, names such as `pkg::make[T]`, grouping,
-  tuples, records, blocks, projection/call chains, unary negation, and binary operators.
+  tuples, records, blocks, function expressions, projection/call chains,
+  unary negation, and binary operators.
   Parse standalone expressions and `def`/`let` declarations, each with an
   optional semicolon.
 - **Inspect source:** read tree structure, source locations, and structured
@@ -45,8 +46,8 @@ assert_eq!(reconstructed, source); // Includes the comment and line ending.
 
 ## Limits
 
-- Expressions, including value initializers, do not support function
-  expressions, unary `+`, logical `!`, or bitwise operators.
+- Expressions, including value initializers, do not support unary `+`,
+  logical `!`, or bitwise operators.
 - The parser does not resolve names, validate semantics, or evaluate expressions.
   This crate is specific to phay syntax and independent of `phay-typing`.
 - Recursive types have a separate limit from expressions and block bodies;

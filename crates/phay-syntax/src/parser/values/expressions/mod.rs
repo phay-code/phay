@@ -2,8 +2,8 @@
 //!
 //! Literals and names retain original tokens. Name paths are flat and their type
 //! arguments use the type budget. Grouping, tuples,
-//! records, blocks, and calls enter groups under the shared expression
-//! depth budget. Postfix suffixes form a flat, left-to-right chain without recursive
+//! records, blocks, and calls enter groups under the same depth budget as
+//! function bodies. Postfix suffixes form a flat, left-to-right chain without recursive
 //! descent per suffix or shifting already-emitted events.
 //! Prefix/infix operations use an explicit stack and completed-operand wrap events;
 //! operator count adds neither recursive recognition nor recursive ownership.
@@ -18,7 +18,10 @@ use crate::parser::grammar::{
 use crate::parser::statements::at_statement_marker;
 use crate::parser::types::{parse_name_segment, parse_optional_generic_arguments};
 use crate::parser::{Cursor, Expected, MAX_EXPRESSION_NESTING, ParseError};
+use crate::source::CstId;
 use crate::token::{Delimiter, Token};
+
+mod functions;
 
 /// Parses one expression, including leading trivia. Trailing trivia stays
 /// unconsumed unless recovery skips through the end of the scope.
@@ -56,7 +59,18 @@ pub(in crate::parser) fn parse_expression_until(
             )
         ) || boundary(cursor)
     };
-    if at_boundary(cursor) || !starts_expression(cursor) {
+    parse_bounded_expression(cursor, events, recovery, &at_boundary)
+}
+
+/// Parses inside the current scope, including function bodies that reuse the
+/// enclosing boundary. Nested groups install their own boundary in their scope.
+fn parse_bounded_expression(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+    boundary: &dyn Fn(&Cursor<'_>) -> bool,
+) -> Result<(), ParseError> {
+    if boundary(cursor) || !starts_expression(cursor) {
         return Err(cursor.error(Expected::Item("expression")));
     }
     parse_node(GrammarKind::Expression, cursor, events, |cursor, events| {
@@ -64,7 +78,7 @@ pub(in crate::parser) fn parse_expression_until(
         loop {
             // A prefix begins the pending operand; it cannot reduce a power
             // that is still waiting for that operand, as in `2^-3`.
-            while !at_boundary(cursor) && cursor.at(&Token::Minus) {
+            while !boundary(cursor) && cursor.at(&Token::Minus) {
                 operators.push(Operator {
                     kind: GrammarKind::UnaryExpression,
                     precedence: NEGATION_PRECEDENCE,
@@ -72,17 +86,17 @@ pub(in crate::parser) fn parse_expression_until(
                 });
                 cursor.bump();
             }
-            if at_boundary(cursor) || !starts_primary(cursor) {
+            if boundary(cursor) || !starts_primary(cursor) {
                 recovery.report_once(cursor.error(Expected::Item("expression")));
-                if recover_operand(cursor, events, &at_boundary) {
+                if recover_operand(cursor, events, boundary) {
                     // Retry at a real operand, including any new prefix minuses.
                     continue;
                 }
                 break;
             }
             let mut start = cursor.position();
-            parse_postfix(cursor, events, recovery, &at_boundary)?;
-            if at_boundary(cursor) {
+            parse_postfix(cursor, events, recovery, boundary)?;
+            if boundary(cursor) {
                 break;
             }
             let Some((precedence, right)) = binary_precedence(cursor.peek_token()) else {
@@ -117,7 +131,7 @@ pub(in crate::parser) fn parse_expression_until(
 fn recover_operand(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
-    boundary: &impl Fn(&Cursor<'_>) -> bool,
+    boundary: &dyn Fn(&Cursor<'_>) -> bool,
 ) -> bool {
     let start = cursor.position();
     let found_operand = loop {
@@ -181,7 +195,7 @@ fn parse_postfix(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
-    boundary: &impl Fn(&Cursor<'_>) -> bool,
+    boundary: &dyn Fn(&Cursor<'_>) -> bool,
 ) -> Result<(), ParseError> {
     let marker = events.len();
     let position = cursor.position();
@@ -223,10 +237,24 @@ fn parse_primary(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
-    boundary: &impl Fn(&Cursor<'_>) -> bool,
+    boundary: &dyn Fn(&Cursor<'_>) -> bool,
 ) -> Result<(), ParseError> {
-    if at_parentheses(cursor) {
-        return parse_parentheses(cursor, events, recovery);
+    let parenthesized = at_parentheses(cursor);
+    if parenthesized || matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
+        let after = cursor
+            .remaining()
+            .iter()
+            .copied()
+            .filter(|id| !matches!(cursor.cst.token(*id), Some(Token::Trivia(_))))
+            .nth(1);
+        if after.and_then(|id| cursor.cst.token(id)) == Some(&Token::Arrow) {
+            return functions::parse_function(cursor, events, recovery, boundary);
+        }
+        return if parenthesized {
+            parse_parentheses(cursor, events, recovery)
+        } else {
+            parse_name(cursor, events, recovery, boundary, after)
+        };
     }
     if at_group(cursor, Delimiter::Brace) {
         // At the limit neither form needs interior lookahead; the group parser
@@ -242,7 +270,6 @@ fn parse_primary(
     let kind = match cursor.peek_token() {
         Some(Token::StringLiteral(_)) => GrammarKind::StringLiteralExpression,
         Some(Token::NumericLiteral(_)) => GrammarKind::NumericLiteralExpression,
-        Some(Token::Identifier(_)) => return parse_name(cursor, events, recovery, boundary),
         _ => unreachable!("expression start must identify a supported primary"),
     };
     parse_node(kind, cursor, events, |cursor, _| {
@@ -257,14 +284,9 @@ fn parse_name(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
-    boundary: &impl Fn(&Cursor<'_>) -> bool,
+    boundary: &dyn Fn(&Cursor<'_>) -> bool,
+    after_name: Option<CstId>,
 ) -> Result<(), ParseError> {
-    let after_name = cursor
-        .remaining()
-        .iter()
-        .copied()
-        .filter(|id| !matches!(cursor.cst.token(*id), Some(Token::Trivia(_))))
-        .nth(1);
     let is_path = after_name.is_some_and(|id| {
         cursor.cst.token(id) == Some(&Token::ColonColon)
             || cursor
@@ -331,7 +353,7 @@ fn parse_projection(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
-    boundary: &impl Fn(&Cursor<'_>) -> bool,
+    boundary: &dyn Fn(&Cursor<'_>) -> bool,
 ) -> Result<(), ParseError> {
     parse_node(
         GrammarKind::ProjectionSuffix,

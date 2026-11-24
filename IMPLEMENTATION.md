@@ -15,7 +15,7 @@ Add the remaining type grammar beyond references, unions, intersections,
 definitions, tuples, records, function types, and string and numeric
 singleton types and standalone annotations with optional type parameters.
 Expression parsing recognizes scalar literals, names, grouping, tuples,
-records and blocks with left-to-right projection and call chains,
+records, blocks, and function expressions with left-to-right projection and call chains,
 unary negation, and arithmetic/comparison/equality/boolean binary operators,
 including in `def`/`let` initializers. Add other expression forms. Source files,
 blocks, and module and ruleset bodies share a statement list grammar. Which items
@@ -72,8 +72,8 @@ tuple and record interiors, definition bodies, and function return
 types share the budget. Supporting deeper valid types requires revisiting that
 limit or replacing recursive recognition; rejected text is retained and skipped
 iteratively.
-Expression group interiors and explicit block bodies share a separate 64-level limit.
-Rejected groups remain intact under error nodes.
+Expression group interiors, explicit blocks, and function bodies share a
+separate 64-level limit. Rejected groups and bodies remain under error nodes.
 Postfix and operator chains do not consume recursive depth.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 
