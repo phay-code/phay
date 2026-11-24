@@ -11,6 +11,7 @@
   },
   "main": "./out/extension.js",
   "extensionKind": ["workspace"],
+  "activationEvents": ["onLanguage:phay"],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false

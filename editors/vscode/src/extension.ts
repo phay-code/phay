@@ -14,8 +14,9 @@ const compilerInfo = new RequestType0<CompilerInfo, void>("phay/compilerInfo");
 let client: LanguageClient | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
+    const clientReady = startClient();
     context.subscriptions.push(
-        vscode.commands.registerCommand("phay.showCompilerInfo", showCompilerInfo),
+        vscode.commands.registerCommand("phay.showCompilerInfo", () => showCompilerInfo(clientReady)),
     );
 }
 
@@ -23,10 +24,24 @@ export async function deactivate(): Promise<void> {
     await client?.dispose();
 }
 
-async function showCompilerInfo(): Promise<string | undefined> {
+async function startClient(): Promise<LanguageClient | undefined> {
     try {
-        const server = client ??= createClient();
+        const server = createClient();
+        client = server;
         await server.start();
+        return server;
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        void vscode.window.showErrorMessage(`Could not start the Phay language server: ${message}`);
+    }
+}
+
+async function showCompilerInfo(clientReady: Promise<LanguageClient | undefined>): Promise<string | undefined> {
+    const server = await clientReady;
+    if (!server) {
+        return;
+    }
+    try {
         const info = await server.sendRequest(compilerInfo);
         void vscode.window.showInformationMessage(`Phay compiler ${info.version}`);
         return info.version;

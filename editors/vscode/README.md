@@ -5,11 +5,9 @@ using the active VS Code color theme. Highlighting does not need the server.
 It treats names starting with a capital letter as types and other identifiers
 as variables based on spelling alone.
 
-The extension starts a locally built `phay-lsp` over stdio when you run
-**Phay: Show Compiler Info**. The command shows the compiler version. Once
-the server is running, the extension synchronizes documents in Phay language
-mode and displays syntax diagnostics.
-Opening a Phay file alone does not start the server.
+Opening a Phay document starts the configured `phay-lsp` over stdio for live
+syntax diagnostics. **Phay: Show Compiler Info** uses the same server to
+show the compiler version, even if no Phay document is open.
 
 ## Run from source
 
@@ -35,7 +33,7 @@ the window after changing the path. The extension requires a trusted workspace.
 Check that the sampler uses **Phay** language mode in the status bar and that
 its syntax is highlighted.
 
-Run **Phay: Show Compiler Info** from the Command Palette. The notification
-should say `Phay compiler <version>`. In `def scale = 2.5`, replace `2.5` with
-`@` to see a syntax error, then undo the edit to clear it without saving. For
-a protocol-only check without VS Code, run `cargo test -p phay-lsp`.
+In `def scale = 2.5`, replace `2.5` with `@` to see a syntax error, then undo
+the edit to clear it without saving. No command is needed. To check the server
+version, run **Phay: Show Compiler Info** from the Command Palette. For a
+protocol-only check without VS Code, run `cargo test -p phay-lsp`.
