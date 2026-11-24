@@ -124,10 +124,10 @@ fn parse_bounded_expression(
     })
 }
 
-/// After a real operator, keep unexpected input under Error until the next
-/// operand start or boundary. Fixed groups are single cursor items. Angle
-/// tokens are comparison punctuation here, not delimiters: an extra `<`
-/// must not hide a following operand or a later list item or field.
+/// After an operator or function arrow, keep unexpected input under Error
+/// until the next expression start or boundary. Fixed groups are single
+/// cursor items. Angle tokens are comparison punctuation here, not delimiters:
+/// an extra `<` must not hide a following operand or a later list item or field.
 fn recover_operand(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,

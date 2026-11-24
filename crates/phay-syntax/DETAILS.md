@@ -447,9 +447,12 @@ Inside `FunctionExpression`, the bare `FunctionParameter` or parenthesized
 `FunctionParameters` precedes the real arrow and the body `Expression`.
 Parenthesized parameters share comma-list recovery and can contain a full
 type annotation. The parameter group keeps its original delimiters and
-identity. The body reuses the enclosing expression boundary, so an argument
-or field separator stays with the caller. Body recursion shares the
-expression nesting budget; parameter annotations use the type budget.
+identity. The body reuses the enclosing expression boundary. An incomplete
+body leaves separators and later fields or statements for the caller. With a
+real arrow already consumed, recovery can resume at the next expression
+start, treating angles as operators. When the depth budget is exhausted,
+the parser skips the body up to the same boundary without descending into
+fixed groups. Parameter annotations use the separate type budget.
 
 ### Expression boundaries and recovery
 

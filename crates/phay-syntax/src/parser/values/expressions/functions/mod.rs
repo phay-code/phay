@@ -43,24 +43,37 @@ pub(super) fn parse_function(
 
             if parameters_rejected {
                 skip_to(cursor, events, |_| false, boundary);
-                return Ok(());
+                Ok(())
+            } else {
+                parse_body(cursor, events, recovery, boundary)
             }
-            if boundary(cursor) || !starts_expression(cursor) {
-                recovery.report_once(cursor.error(Expected::Item("expression")));
-                if !recover_operand(cursor, events, boundary) {
-                    return Ok(());
-                }
-            }
-            if !can_descend_expression(cursor, recovery) {
-                skip_to(cursor, events, |_| false, boundary);
-                return Ok(());
-            }
-            recovery.expression_depth += 1;
-            let body = parse_bounded_expression(cursor, events, recovery, boundary);
-            recovery.expression_depth -= 1;
-            body
         },
     )
+}
+
+/// After the real arrow, recover like an operand: leave the caller's boundary
+/// untouched, or resume at a full expression. Rejected bodies stay opaque;
+/// skipping their direct children cannot consume the next list item or statement.
+fn parse_body(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+    boundary: &dyn Fn(&Cursor<'_>) -> bool,
+) -> Result<(), ParseError> {
+    if boundary(cursor) || !starts_expression(cursor) {
+        recovery.report_once(cursor.error(Expected::Item("expression")));
+        if !recover_operand(cursor, events, boundary) {
+            return Ok(());
+        }
+    }
+    if !can_descend_expression(cursor, recovery) {
+        skip_to(cursor, events, |_| false, boundary);
+        return Ok(());
+    }
+    recovery.expression_depth += 1;
+    let result = parse_bounded_expression(cursor, events, recovery, boundary);
+    recovery.expression_depth -= 1;
+    result
 }
 
 fn starts_parameter(cursor: &Cursor<'_>) -> bool {

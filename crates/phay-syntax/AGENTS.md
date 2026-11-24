@@ -140,7 +140,8 @@ Do not expose implementation modules to create documentation namespaces.
   Keep the real arrow, a bare `FunctionParameter` or the original group under
   `FunctionParameters`, and a full body expression. Parameters are identifiers.
   Only parameters inside parentheses can have a `TypeAnnotation`. The body
-  inherits the enclosing expression's boundaries.
+  inherits the enclosing expression's boundaries for parsing and recovery.
+  A missing body adds no node; skip over-depth bodies without entering groups.
 - Keep record values distinct from record types: `RecordExpression` wraps its
   original brace group, containing `RecordField` nodes with identifier name
   tokens, real colons, and full expression values. A recovered field must retain

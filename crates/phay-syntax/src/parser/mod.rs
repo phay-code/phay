@@ -684,10 +684,15 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// delimiter scope, as do type argument lists. Missing path segments and
 /// projection names produce an identifier expectation, preserving binary
 /// operators, later suffixes, and enclosing list separators where possible.
-/// Primary parentheses with empty significant interiors or real direct commas
-/// retain tuple shape even during recovery; other primary parentheses retain
-/// grouping shape. Call parentheses are not classified as grouping or tuple values.
+/// Primary parentheses without an arrow retain tuple shape if empty or if
+/// they contain a direct comma; other such parentheses retain grouping shape.
+/// Call parentheses are not classified as grouping or tuple values.
 /// Unsupported or depth-rejected groups stay intact under error nodes.
+///
+/// A real function arrow retains the function even when its body is missing.
+/// Recovery can skip unexpected input under `Error` and resume at a body
+/// expression. It leaves enclosing punctuation and later fields or statements
+/// unconsumed. No body node is inserted if no expression can be recovered.
 ///
 /// When an operator lacks an operand, the parser reports `expected expression`.
 /// It keeps unexpected tokens under [`CstKind::Error`] inside the operator node
