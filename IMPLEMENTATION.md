@@ -22,8 +22,7 @@ blocks, and module and ruleset bodies share a statement list grammar. Which item
 are permitted in each context and how module names and members resolve belong
 to later validation and name resolution.
 Define axiom payload syntax. The current item accepts only the `axiom` keyword.
-Improve record-pattern field recovery so a missing subpattern does not consume
-a later field name. Complete record patterns before adding branching syntax.
+Add branching syntax using the shared pattern grammar.
 Keep recovery local as more grammatical contexts become available; the standalone
 type, type-definition, annotation, expression, pattern, and value-declaration
 entry points reject additional significant input rather than parsing another

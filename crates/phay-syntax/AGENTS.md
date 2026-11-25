@@ -147,6 +147,9 @@ Do not expose implementation modules to create documentation namespaces.
   brace group. Field names are identifiers and field values are full patterns.
   Keep each real `..` token directly under the original group as a list item,
   following record-type marker syntax without checking placement or multiplicity.
+  Preserve direct commas, markers, and field starts (`name:` or a bare colon)
+  during recovery even when skipping malformed angle text. Recovered fields
+  must contain a real name or colon.
 - In primary position, a bare identifier or parenthesis group followed by
   `->` starts a `FunctionExpression` before grouping or tuple classification.
   Keep the real arrow, a bare `FunctionParameter` or the original group under

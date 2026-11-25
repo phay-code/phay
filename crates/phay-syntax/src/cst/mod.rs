@@ -135,8 +135,8 @@ pub enum CstKind {
     /// The group contains [`Self::RecordPatternField`] nodes, real `..` tokens,
     /// commas, trivia, and recovery errors in source order.
     RecordPattern,
-    /// An identifier field name, `:`, and a subpattern. Recovery can omit
-    /// required parts; the field name is not itself a pattern.
+    /// An identifier field name, `:`, and a subpattern. A recovered field
+    /// retains at least a real name or colon. The field name is not a pattern.
     RecordPatternField,
     /// A record value whose sole child is its original brace group.
     /// The group contains `RecordField` nodes, real commas, trivia, and any errors

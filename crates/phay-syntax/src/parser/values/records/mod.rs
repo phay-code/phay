@@ -7,7 +7,8 @@
 
 use super::expressions::{parse_expression_until, starts_expression};
 use crate::parser::grammar::{
-    Event, GrammarKind, GroupBudget, Recovery, parse_group, parse_group_items, parse_node, skip_to,
+    Event, GrammarKind, GroupBudget, Recovery, at_named_field, parse_group, parse_group_items,
+    parse_node, skip_to,
 };
 use crate::parser::{Cursor, Expected, ParseError};
 use crate::token::Token;
@@ -15,7 +16,7 @@ use crate::token::Token;
 /// Empty braces or an opening `name:` select a record, even if later fields
 /// are malformed. This looks only at the direct children of the brace group.
 pub(super) fn starts_record(interior: &Cursor<'_>) -> bool {
-    interior.peek().is_none() || at_field(interior)
+    interior.peek().is_none() || at_named_field(interior)
 }
 
 /// Parses one recognized brace group without changing its identity or delimiters.
@@ -98,24 +99,10 @@ fn parse_field(
     )
 }
 
-/// Significant direct-child lookahead: `name:` cannot start a valid value.
-/// Trivia is ignored, but nested fixed groups remain atomic.
-fn at_field(cursor: &Cursor<'_>) -> bool {
-    let mut significant = cursor
-        .remaining()
-        .iter()
-        .copied()
-        .filter(|id| !matches!(cursor.cst.token(*id), Some(Token::Trivia(_))));
-    matches!(
-        significant.next().and_then(|id| cursor.cst.token(id)),
-        Some(Token::Identifier(_))
-    ) && significant.next().and_then(|id| cursor.cst.token(id)) == Some(&Token::Colon)
-}
-
 /// A following field belongs to the list, even after an incomplete projection
 /// or operator.
 fn field_boundary(cursor: &Cursor<'_>) -> bool {
-    cursor.at(&Token::Colon) || at_field(cursor)
+    cursor.at(&Token::Colon) || at_named_field(cursor)
 }
 
 /// Values cannot start at a later field's name or a nameless field's colon.

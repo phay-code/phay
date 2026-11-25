@@ -200,6 +200,20 @@ pub(super) fn at_group(cursor: &Cursor<'_>, delimiter: Delimiter) -> bool {
     })
 }
 
+/// Tests for an identifier followed by a colon in the current scope. Nested
+/// groups count as single items and cannot supply either token.
+pub(super) fn at_named_field(cursor: &Cursor<'_>) -> bool {
+    let mut significant = cursor
+        .remaining()
+        .iter()
+        .copied()
+        .filter(|id| !matches!(cursor.cst.token(*id), Some(Token::Trivia(_))));
+    matches!(
+        significant.next().and_then(|id| cursor.cst.token(id)),
+        Some(Token::Identifier(_))
+    ) && significant.next().and_then(|id| cursor.cst.token(id)) == Some(&Token::Colon)
+}
+
 /// Checks the type recursion budget before entering a list, tuple or record
 /// interior, definition body, or function return. The caller owns increment/
 /// decrement and the iterative skip policy when this returns false.
@@ -323,6 +337,21 @@ pub(super) fn parse_group_items(
     parse: impl Fn(&mut Cursor<'_>, &mut Vec<Event>, &mut Recovery) -> Result<(), ParseError>,
     starts: impl Fn(&Cursor<'_>) -> bool,
 ) -> Result<(), ParseError> {
+    parse_group_items_with_boundary(cursor, events, recovery, label, parse, starts, |_| false)
+}
+
+/// Like `parse_group_items`, with list boundaries that also stop recovery in
+/// skipped angle text. A boundary must be a comma or an item start so the list
+/// can make progress after stopping.
+pub(super) fn parse_group_items_with_boundary(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+    label: &'static str,
+    parse: impl Fn(&mut Cursor<'_>, &mut Vec<Event>, &mut Recovery) -> Result<(), ParseError>,
+    starts: impl Fn(&Cursor<'_>) -> bool,
+    boundary: impl Fn(&Cursor<'_>) -> bool,
+) -> Result<(), ParseError> {
     if cursor.peek().is_none() {
         return Ok(());
     }
@@ -358,7 +387,7 @@ pub(super) fn parse_group_items(
                         cursor,
                         events,
                         |cursor| starts(cursor) || cursor.at(&Token::Comma),
-                        |_| false,
+                        &boundary,
                     );
                 }
                 reported = true;
@@ -375,7 +404,7 @@ pub(super) fn parse_group_items(
                 cursor,
                 events,
                 |cursor| starts(cursor) || cursor.at(&Token::Comma),
-                |_| false,
+                &boundary,
             );
             need_item = starts(cursor);
             reported = true;

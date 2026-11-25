@@ -6,7 +6,8 @@
 
 use super::{parse_type, starts_type};
 use crate::parser::grammar::{
-    Event, GrammarKind, GroupBudget, Recovery, parse_group, parse_group_items, parse_node, skip_to,
+    Event, GrammarKind, GroupBudget, Recovery, at_named_field, parse_group, parse_group_items,
+    parse_node, skip_to,
 };
 use crate::parser::{Cursor, Expected, ParseError};
 use crate::token::Token;
@@ -103,31 +104,17 @@ fn parse_property(
                 );
                 cursor.eat(&Token::Colon);
             }
-            if starts_type(cursor) && !at_property(cursor) {
+            if starts_type(cursor) && !at_named_field(cursor) {
                 return parse_type(cursor, events, recovery);
             }
             recovery.report_once(cursor.error(Expected::Item("type")));
             skip_to(cursor, events, value_boundary, |_| false);
-            if starts_type(cursor) && !at_property(cursor) {
+            if starts_type(cursor) && !at_named_field(cursor) {
                 parse_type(cursor, events, recovery)?;
             }
             Ok(())
         },
     )
-}
-
-/// Significant two-item lookahead within this scope only. `name :` cannot begin
-/// a valid type, so it marks a later property rather than the missing value.
-fn at_property(cursor: &Cursor<'_>) -> bool {
-    let mut significant = cursor
-        .remaining()
-        .iter()
-        .copied()
-        .filter(|id| !matches!(cursor.cst.token(*id), Some(Token::Trivia(_))));
-    matches!(
-        significant.next().and_then(|id| cursor.cst.token(id)),
-        Some(Token::Identifier(_))
-    ) && significant.next().and_then(|id| cursor.cst.token(id)) == Some(&Token::Colon)
 }
 
 /// Values may recover at a type start; commas and markers stay with the item list.

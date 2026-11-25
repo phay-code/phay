@@ -516,9 +516,11 @@ retains each marker token directly, in source order with the fields. Semantic
 analysis handles marker placement, multiplicity, and field uniqueness.
 
 Grouping uses single-construct recovery; tuples and records use group-local
-comma-list recovery. A missing tuple element adds no node, and a record field
-with a name can remain incomplete. The parser does not resolve or validate
-bindings.
+comma-list recovery. A missing tuple element adds no node. A record field
+can remain incomplete if it has a real name or colon. Direct commas, `..`,
+and field starts (`name:` or a bare colon) stay available during recovery,
+even inside malformed angle text. Lookahead does not enter nested groups.
+The parser does not resolve or validate bindings.
 
 ## Value declaration headers
 
