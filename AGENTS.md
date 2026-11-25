@@ -22,7 +22,8 @@ Language features must remain useful outside mathematics, geometry, and CAD.
   declarations with expression initializers, primary expression parsing (literals,
   names with optional qualification and type arguments, grouping, tuples,
   records, blocks, and functions) with projection/call
-  chains, unary negation, binary operators, source-location storage, and syntax
+  chains, unary negation, binary operators, standalone patterns (names,
+  wildcards, grouping, and tuples), source-location storage, and syntax
   diagnostics. Source files, expression blocks, module bodies, and ruleset
   bodies share statement lists. Axioms are keyword-only items.
 - `crates/phay-typing`: generic representations and algorithms for

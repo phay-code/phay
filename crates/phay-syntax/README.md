@@ -25,6 +25,8 @@ input. Errors are reported separately so callers can inspect incomplete input.
   projection/call chains, unary negation, and binary operators.
   Parse standalone expressions and `def`/`let` declarations, each with an
   optional semicolon.
+- **Parse patterns:** use `parse_pattern` for standalone names, wildcards,
+  grouping, and nested tuples.
 - **Inspect source:** read tree structure, source locations, and structured
   diagnostics; reconstruct source from token leaves or format a tree view.
 
@@ -50,8 +52,8 @@ assert_eq!(reconstructed, source); // Includes the comment and line ending.
   logical `!`, or bitwise operators.
 - The parser does not resolve names, validate semantics, or evaluate expressions.
   This crate is specific to phay syntax and independent of `phay-typing`.
-- Recursive types have a separate limit from expressions, including function
-  and block bodies;
+- Recursive types have a separate limit from patterns and expressions,
+  including function and block bodies;
   see `MAX_TYPE_NESTING` and `MAX_EXPRESSION_NESTING` for recovery behavior.
 - Diagnostics provide source spans and short messages, not source excerpts,
   line/column conversion, or terminal/editor rendering.

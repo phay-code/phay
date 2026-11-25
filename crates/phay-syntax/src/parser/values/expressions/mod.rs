@@ -12,8 +12,8 @@ use super::records;
 use crate::cst::CstKind;
 use crate::parser::blocks::parse_block;
 use crate::parser::grammar::{
-    Event, GrammarKind, GroupBudget, Recovery, at_group, at_parentheses, parse_group,
-    parse_group_items, parse_node, record_error, skip_to,
+    Event, GrammarKind, GroupBudget, Recovery, at_group, at_parentheses, parentheses_are_tuple,
+    parse_group, parse_group_items, parse_node, record_error, skip_to,
 };
 use crate::parser::statements::at_statement_marker;
 use crate::parser::types::{parse_name_segment, parse_optional_generic_arguments};
@@ -423,13 +423,7 @@ fn parse_parentheses(
             starts_expression,
         );
     }
-    let id = cursor.peek().unwrap();
-    let inner = Cursor::new(cursor.cst, id).unwrap();
-    let tuple = inner.peek().is_none()
-        || inner
-            .children
-            .iter()
-            .any(|id| cursor.cst.token(*id) == Some(&Token::Comma));
+    let tuple = parentheses_are_tuple(cursor);
     let kind = if tuple {
         GrammarKind::TupleExpression
     } else {

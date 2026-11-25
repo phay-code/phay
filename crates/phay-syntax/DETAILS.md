@@ -34,6 +34,7 @@ record types, function types, and string and numeric singleton types.
 blocks, function expressions, postfix chains, unary negation, and binary
 operators. `parse_definition` and `parse_let_binding` recognize `def` and `let`
 value declarations with optional type annotations and expression initializers.
+`parse_pattern` recognizes standalone names, wildcards, grouping, and tuples.
 `parse_source_file` recognizes lists of type definitions, value declarations,
 in-source modules, rulesets, keyword-only axioms, and expressions. These
 parsers add grammar nodes and recover locally.
@@ -267,9 +268,10 @@ produce much more output than its source length despite bounded traversal state.
 
 ## Parser helpers
 
-The private parser separates type syntax into `parser/types/` and value syntax
-into `parser/values/`. `parser/statements/` combines these rules for source files
-and blocks. All use the same cursors, grammar events, and CST construction.
+The private parser separates type syntax into `parser/types/`, value syntax into
+`parser/values/`, and pattern syntax into `parser/patterns/`.
+`parser/statements/` combines type and value rules for source files and blocks.
+All use the same cursors, grammar events, and CST construction.
 Value declarations use the type-annotation parser for optional annotations and
 the expression parser for initializers.
 
@@ -475,15 +477,33 @@ The parser retains the operator token even if no operand can be recovered.
 Grouping uses single-expression scope recovery; tuples, records, and calls
 share the group-local comma-list recovery used by type groups.
 Blocks use the shared statement list rather than the comma-list helper.
-The helper enters expression groups and explicit block bodies under the shared
-`MAX_EXPRESSION_NESTING`, independently of the type budget. At 64 active groups, it retains the
-next group intact under `Error`, highlighting its opener without entering or
-classifying its interior. Returning from an interior restores its budget for
-following elements and suffixes. Postfix and operator chains consume none. Groups
-skipped during recovery likewise remain intact. This preserves group IDs, spans,
-delimiters, and completion metadata; parsed groups replace only interior edges.
+Expression and pattern groups, blocks, and function bodies share
+`MAX_EXPRESSION_NESTING`, independently of the type budget. At 64 active levels,
+the group helper retains the next group intact under `Error`, highlighting its
+opener without entering or classifying its interior. Returning from an interior
+restores its budget for following elements and suffixes. Postfix and operator
+chains consume none. Groups skipped during recovery likewise remain intact.
+This preserves group IDs, spans, delimiters, and completion metadata; parsed
+groups replace only interior edges.
 The same expression rule supplies value initializers. There is no fallback
 accepting arbitrary input as an expression.
+
+## Patterns
+
+`parse_pattern` accepts one standalone pattern. `_` is a `WildcardPattern`;
+every other identifier is a `NamePattern`. This distinction applies only in
+pattern syntax, so the lexer still emits an identifier for `_`.
+
+Patterns share parenthesis classification with value expressions. An empty
+significant interior or a direct comma selects `TuplePattern`; otherwise the
+parser uses `ParenthesizedPattern`. Thus `(p,)` matches the shape of a
+singleton tuple, while `(p)` groups one pattern. Commas inside nested groups
+do not affect the outer classification.
+
+Both wrappers keep the original parenthesis group as their sole child. Grouping
+uses single-construct recovery; tuples use the shared comma-list recovery with
+patterns as elements. Errors remain inside the current group, and a missing
+element adds no node. The parser does not resolve or validate bindings.
 
 ## Value declaration headers
 

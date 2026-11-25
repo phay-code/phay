@@ -10,6 +10,7 @@
 //!
 //! Public entry points group lexical input before recognizing syntax.
 //! `types` recognizes types, type definitions, and type annotations.
+//! `patterns` recognizes standalone binding patterns.
 //! `values` recognizes expressions and `def`/`let` declarations, delegating
 //! declaration annotations to `types`. `modules` parses modules and rulesets with
 //! explicit block bodies, and `statements` shares item rules between files
@@ -25,6 +26,7 @@ mod blocks;
 mod build;
 mod grammar;
 mod modules;
+mod patterns;
 mod statements;
 mod types;
 mod values;
@@ -39,18 +41,43 @@ mod values;
 /// consume it.
 pub const MAX_TYPE_NESTING: usize = 64;
 
-/// Maximum simultaneously active expression groups, explicit blocks, and function bodies.
+/// Maximum active expression and pattern group interiors, explicit blocks,
+/// and function bodies combined.
 ///
 /// Grouping, tuple, record, call-argument, and function-parameter interiors
-/// share this budget with expression blocks, module bodies, ruleset bodies,
-/// and function bodies, independently of [`MAX_TYPE_NESTING`]. Literals, name
-/// paths, and successive postfix
-/// operations and operator chains do not themselves consume it.
+/// share this budget with grouped and tuple pattern interiors, expression
+/// blocks, module bodies, ruleset bodies, and function bodies, independently of
+/// [`MAX_TYPE_NESTING`]. Literals, name paths, postfix operations, and operator
+/// chains do not themselves consume it.
 /// Rejected groups and function bodies are retained under error nodes without
 /// recursive descent. The budget is restored for following elements and
 /// suffixes. It bounds recursion, not CST depth: operator nodes can nest more
 /// deeply.
 pub const MAX_EXPRESSION_NESTING: usize = 64;
+
+/// Parses one complete pattern into a lossless CST.
+///
+/// An identifier is a name pattern, except `_`, which is a wildcard. `(p)` groups
+/// a pattern, `(p,)` is a singleton tuple, and `()` is an empty tuple. Tuple
+/// elements are patterns, so tuples may nest. One trailing comma is allowed
+/// after an element.
+///
+/// This entry point parses patterns in isolation; declarations and function
+/// parameters still use identifier syntax. It does not check bindings or match
+/// values. Malformed or extra input is retained with diagnostics. Tuple and
+/// grouping interiors use [`MAX_EXPRESSION_NESTING`].
+///
+/// ```
+/// use phay_syntax::{cst::CstKind, lex, parse_pattern};
+///
+/// let cst = parse_pattern(lex("(first, (_, last),)"));
+/// assert!(cst.diagnostics().is_empty());
+/// let tuple = cst.node(cst.root()).unwrap().children()[0];
+/// assert_eq!(cst.node(tuple).unwrap().kind(), CstKind::TuplePattern);
+/// ```
+pub fn parse_pattern(lexed: crate::Lexed) -> Cst {
+    parse_complete(lexed, patterns::parse_pattern, patterns::starts_pattern)
+}
 
 /// Parses a source file into a lossless CST.
 ///

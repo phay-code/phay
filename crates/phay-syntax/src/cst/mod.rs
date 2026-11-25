@@ -29,8 +29,8 @@ pub use tree::RenderedTree;
 /// [`crate::group`] produces only roots and fixed delimiter groups.
 /// Grammar entry points add nodes for recognized constructs, parameter/argument
 /// lists, and skipped error regions. See [`Cst`] for available constructors.
-/// [`crate::parse_expression`] identifies value expressions, distinct from type
-/// syntax using the same tokens and delimiters.
+/// Expressions, types, and patterns have distinct kinds even when they use the
+/// same tokens and delimiters.
 /// Kinds do not guarantee valid grammar: recovery can leave required items or
 /// punctuation missing. Inspect children and diagnostics rather than assuming
 /// every grammar node has a complete, valid shape.
@@ -119,6 +119,17 @@ pub enum CstKind {
     /// An identifier, with optional `:` and [`Self::TypeAnnotation`] in a
     /// parenthesized parameter list. The name is not an expression.
     FunctionParameter,
+    /// An identifier other than `_` in a pattern, with consumed leading trivia.
+    NamePattern,
+    /// The identifier `_` in a pattern, with consumed leading trivia.
+    WildcardPattern,
+    /// A grouped pattern. Its sole child is the original parenthesis group,
+    /// which contains the inner pattern or recovery errors.
+    ParenthesizedPattern,
+    /// A tuple pattern. Its sole child is the original parenthesis group,
+    /// which owns the element patterns, commas, trivia, and recovery errors.
+    /// Empty interiors and direct commas select this kind.
+    TuplePattern,
     /// A record value whose sole child is its original brace group.
     /// The group contains `RecordField` nodes, real commas, trivia, and any errors
     /// in source order. Empty records and one trailing comma are allowed; duplicate
@@ -331,12 +342,12 @@ impl CstNode {
 ///
 /// Construct with [`crate::group`], [`crate::parse_type`],
 /// [`crate::parse_type_definition`], [`crate::parse_type_annotation`],
-/// [`crate::parse_source_file`],
+/// [`crate::parse_source_file`], [`crate::parse_pattern`],
 /// [`crate::parse_expression`], [`crate::parse_definition`], or
 /// [`crate::parse_let_binding`]. Walk tokens with [`Self::leaves`].
-/// Grouping, traversal, and destruction do not recurse through nesting; type and
-/// expression recognition use bounded recursive descent. Debug output summarizes
-/// the root ID and counts without dumping source text or expanding the tree.
+/// Grouping, traversal, and destruction do not recurse through nesting. Type,
+/// expression, and pattern recognition use bounded recursive descent. Debug
+/// output summarizes the root ID and counts without expanding the tree.
 /// Use [`Self::tree`] for an expanded, indented view with token text.
 pub struct Cst {
     /// Owns immutable text and the side table: token spans followed by one span

@@ -42,6 +42,14 @@ pub(super) enum GrammarKind {
     FunctionParameters,
     /// An identifier with an optional type annotation.
     FunctionParameter,
+    /// An identifier other than `_` in pattern position.
+    NamePattern,
+    /// The identifier `_` in pattern position.
+    WildcardPattern,
+    /// One pattern inside its original parenthesis group.
+    ParenthesizedPattern,
+    /// Tuple patterns inside their original parenthesis group.
+    TuplePattern,
     /// A record value around its original brace group.
     RecordExpression,
     /// A block around its original brace group.
@@ -98,8 +106,9 @@ pub(super) enum GrammarKind {
 }
 
 /// Per-parse diagnostics and active nesting. Types have their own budget;
-/// expression groups and function bodies share another. Monotone cursor movement
-/// keeps primary error positions nondecreasing, including on recovery.
+/// expression and pattern groups, blocks, and function bodies share another.
+/// Monotone cursor movement keeps primary error positions nondecreasing,
+/// including on recovery.
 #[derive(Default)]
 pub(super) struct Recovery {
     /// Emission-ordered errors, with innermost-first missing closers at shared EOF.
@@ -107,7 +116,7 @@ pub(super) struct Recovery {
     /// Active generic argument lists, type tuple and record interiors,
     /// definition bodies, and function returns.
     pub(super) depth: usize,
-    /// Active expression-group interiors, explicit blocks, and function bodies.
+    /// Active expression and pattern group interiors, explicit blocks, and function bodies.
     pub(super) expression_depth: usize,
 }
 
@@ -164,6 +173,18 @@ pub(super) fn at_parentheses(cursor: &Cursor<'_>) -> bool {
     at_group(cursor, Delimiter::Parenthesis)
 }
 
+/// Classifies parentheses as a tuple if the significant interior is empty or
+/// a direct child is a comma. Call only when the nesting budget permits entry.
+pub(super) fn parentheses_are_tuple(cursor: &Cursor<'_>) -> bool {
+    debug_assert!(at_parentheses(cursor));
+    let inner = Cursor::new(cursor.cst, cursor.peek().unwrap()).unwrap();
+    inner.peek().is_none()
+        || inner
+            .children
+            .iter()
+            .any(|id| cursor.cst.token(*id) == Some(&Token::Comma))
+}
+
 /// Tests one existing fixed group without entering it or interpreting its opener
 /// as a token in this scope.
 pub(super) fn at_group(cursor: &Cursor<'_>, delimiter: Delimiter) -> bool {
@@ -191,7 +212,7 @@ pub(super) fn can_descend(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool 
     false
 }
 
-/// Checks the shared expression budget at a group opener or a function body.
+/// Checks the shared expression and pattern budget at a group opener or a function body.
 pub(super) fn can_descend_expression(cursor: &Cursor<'_>, recovery: &mut Recovery) -> bool {
     if recovery.expression_depth < MAX_EXPRESSION_NESTING {
         return true;
@@ -209,7 +230,7 @@ pub(super) fn can_descend_expression(cursor: &Cursor<'_>, recovery: &mut Recover
 #[derive(Clone, Copy)]
 pub(super) enum GroupBudget {
     Type,
-    /// Shared by expression groups, brace blocks, and function bodies.
+    /// Shared by expression and pattern groups, brace blocks, and function bodies.
     Expression,
     /// Type parameter lists contain only identifiers and do not recurse.
     Unmetered,
@@ -217,11 +238,12 @@ pub(super) enum GroupBudget {
 
 /// Wraps a real group in a grammar node and parses its interior. `kind` determines
 /// the delimiter; the caller selects the nesting budget independently.
-/// Grouping, tuples, calls, and function parameter lists require parentheses; records and blocks require
-/// braces; type argument and parameter lists require square brackets.
+/// Grouping, tuples, calls, and function parameter lists require parentheses;
+/// records and blocks require braces; type argument and parameter lists require
+/// square brackets.
 /// The wrapper starts at the opener, leaving preceding trivia with its parent.
-/// The callback recognizes a list, a grouped expression, a sequence of block
-/// statements, or one standalone definition with its optional comma.
+/// The callback recognizes a list, a grouped expression or pattern, a sequence
+/// of block statements, or one standalone definition with its optional comma.
 /// Scope events retain group identity and delimiters. Beyond the recursion limit
 /// the whole group stays under Error, with no wrapper or recursive descent.
 pub(super) fn parse_group(
@@ -237,6 +259,8 @@ pub(super) fn parse_group(
         GrammarKind::Tuple
         | GrammarKind::TupleExpression
         | GrammarKind::ParenthesizedExpression
+        | GrammarKind::ParenthesizedPattern
+        | GrammarKind::TuplePattern
         | GrammarKind::FunctionParameters
         | GrammarKind::CallSuffix => Delimiter::Parenthesis,
         GrammarKind::GenericArguments | GrammarKind::TypeParameters => Delimiter::Bracket,

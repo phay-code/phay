@@ -22,9 +22,13 @@ blocks, and module and ruleset bodies share a statement list grammar. Which item
 are permitted in each context and how module names and members resolve belong
 to later validation and name resolution.
 Define axiom payload syntax. The current item accepts only the `axiom` keyword.
+Use the standalone pattern grammar in `def`/`let` headers and function
+parameters, which still take identifiers. Then extend patterns with record
+fields and `..` markers before adding branching syntax.
 Keep recovery local as more grammatical contexts become available; the standalone
-type, type-definition, annotation, expression, and value-declaration entry points
-reject additional significant input rather than parsing another construct.
+type, type-definition, annotation, expression, pattern, and value-declaration
+entry points reject additional significant input rather than parsing another
+construct.
 Annotation recovery still uses type-local synchronization after a type starts.
 For example, `def x: A | = value` can absorb the initializer marker while
 recovering the missing union operand. Investigate context-aware synchronization
@@ -72,8 +76,9 @@ tuple and record interiors, definition bodies, and function return
 types share the budget. Supporting deeper valid types requires revisiting that
 limit or replacing recursive recognition; rejected text is retained and skipped
 iteratively.
-Expression group interiors, explicit blocks, and function bodies share a
-separate 64-level limit. Rejected groups and bodies remain under error nodes.
+Expression and pattern group interiors, explicit blocks, and function bodies
+share a separate 64-level limit. Rejected groups and bodies remain under error
+nodes.
 Postfix and operator chains do not consume recursive depth.
 See [the syntax design](crates/phay-syntax/DETAILS.md) for boundaries.
 

@@ -1,16 +1,17 @@
 # phay-syntax
 
 The phay language's tokenizer, delimiter grouper, and parsers for source files,
-types, annotations, declarations, and expressions. Grouping and parsing build
-lossless concrete syntax trees (CSTs), including malformed input. Source files,
-expression blocks, module bodies, and ruleset bodies share statement lists.
+types, annotations, declarations, expressions, and standalone patterns. Grouping
+and parsing build lossless concrete syntax trees (CSTs), including malformed
+input. Source files, expression blocks, module bodies, and ruleset bodies share
+statement lists.
 
 ## Module map
 
 The token, source, diagnostic, and CST modules are public. `Cst` and `group` are
 re-exported at the crate root, alongside `lex`, `Lexed`, `parse_source_file`, `parse_type`,
 `parse_type_definition`, `parse_type_annotation`, `parse_definition`,
-`parse_let_binding`, `parse_expression`, `MAX_TYPE_NESTING`, and
+`parse_let_binding`, `parse_expression`, `parse_pattern`, `MAX_TYPE_NESTING`, and
 `MAX_EXPRESSION_NESTING` from the private lexer and parser modules.
 
 Keep `lexer` and `parser` private and preserve the crate-root entry points.
@@ -29,6 +30,7 @@ Do not expose implementation modules to create documentation namespaces.
 | `src/parser/mod.rs` | Public parse entry points and private cursor/list helpers. |
 | `src/parser/blocks/mod.rs` | Context-neutral brace blocks, including the empty forms `{}` and `{;}`. |
 | `src/parser/modules/mod.rs` | `mod` and `ruleset` items with an identifier and explicit block body. |
+| `src/parser/patterns/mod.rs` | Names, wildcards, grouping, and tuple patterns with group-local recovery. |
 | `src/parser/statements/mod.rs` | Shared file and block lists, item dispatch, and terminators. |
 | `src/parser/types/mod.rs` | Union/intersection/reference/tuple/literal rules, permissive definition operands, and local recovery. |
 | `src/parser/types/annotations/mod.rs` | Optional type parameter prefixes followed by full types, with annotation-local recovery. |
@@ -135,6 +137,10 @@ Do not expose implementation modules to create documentation namespaces.
   or real direct commas indicate tuples; other interiors indicate grouping, even
   during recovery. `(x)` and `(x,)` must remain distinct value forms.
   Elements are full expressions and share group-local list recovery with types.
+- In patterns, distinguish the identifier `_` as a wildcard without changing
+  tokenization. Use the same parenthesis classification as value expressions:
+  `(p)` groups, `(p,)` is a singleton tuple, and `()` is an empty tuple. Keep one
+  original group under each pattern wrapper and recover only in its interior.
 - In primary position, a bare identifier or parenthesis group followed by
   `->` starts a `FunctionExpression` before grouping or tuple classification.
   Keep the real arrow, a bare `FunctionParameter` or the original group under
@@ -193,7 +199,8 @@ Do not expose implementation modules to create documentation namespaces.
   support or call arity, or conflate multiple arguments with one tuple argument.
 - Check `MAX_EXPRESSION_NESTING` before entering grouping, tuple, record,
   block (including module and ruleset bodies), call-argument, or
-  function-parameter interiors, and before parsing a function body.
+  function-parameter interiors, before entering pattern groups, and before
+  parsing a function body.
   Restore its budget for following items, elements, and
   suffixes; flat chains themselves consume no
   depth, nor do operator chains. Keep the type budget separate; retain rejected
@@ -329,10 +336,11 @@ Use these authoritative homes when consolidating or extending documentation:
 | Type-definition syntax, shared identifier-only parameter lists, body association, and singleton wrappers | `parse_type_definition` in `src/parser/mod.rs`. |
 | Optional parameter prefixes and annotation boundaries | `parse_type_annotation` in `src/parser/mod.rs`; link to shared type and parameter-list rules. |
 | Supported expression syntax, recovery, and validation limits | `parse_expression` in `src/parser/mod.rs`. |
+| Standalone pattern syntax and recovery | `parse_pattern` in `src/parser/mod.rs`. |
 | `let` syntax and shared value-declaration header/recovery rules | `parse_let_binding` in `src/parser/mod.rs`. |
 | `def` syntax and its distinct result kind | `parse_definition` in `src/parser/mod.rs`; link to shared declaration rules. |
 | Shared recursive type-nesting limit | `MAX_TYPE_NESTING` in `src/parser/mod.rs`. |
-| Shared expression and block-body nesting limit | `MAX_EXPRESSION_NESTING` in `src/parser/mod.rs`. |
+| Shared expression, pattern, and block-body nesting limit | `MAX_EXPRESSION_NESTING` in `src/parser/mod.rs`. |
 | Losslessness, tree structure, child shapes, and delimiter access | `Cst`, `CstNode`, `CstKind`, and their items in `src/cst/mod.rs`. |
 | Leaf traversal and source reconstruction | `Cst::leaves` in `src/cst/mod.rs`; `Leaves` documents iterator-specific guarantees. |
 | Tree inspection and output layout | `Cst::tree` in `src/cst/mod.rs`; `RenderedTree` links to it. |

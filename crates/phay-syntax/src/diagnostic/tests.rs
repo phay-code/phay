@@ -36,7 +36,7 @@ fn grammar_messages_name_one_expectation_or_the_nesting_limit() {
         ),
         (
             DiagnosticKind::ExpressionNestingLimitExceeded { limit: 64 },
-            "expression and block nesting exceeds limit of 64",
+            "expression, pattern, and block nesting exceeds limit of 64",
         ),
         (
             DiagnosticKind::ExpectedSyntax {

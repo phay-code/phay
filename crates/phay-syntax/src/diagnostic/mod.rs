@@ -140,10 +140,11 @@ pub enum DiagnosticKind {
         /// definition bodies, and function return types combined.
         limit: usize,
     },
-    /// An expression group, explicit block, or function body would exceed the nesting limit.
+    /// An expression or pattern group, explicit block, or function body would
+    /// exceed the nesting limit.
     ExpressionNestingLimitExceeded {
-        /// Maximum active expression group interiors, explicit blocks, and function bodies combined,
-        /// independent of the type nesting budget.
+        /// Maximum active expression and pattern group interiors, explicit
+        /// blocks, and function bodies combined, independent of the type budget.
         limit: usize,
     },
 }
@@ -182,7 +183,10 @@ impl fmt::Display for Diagnostic {
                 write!(f, "type nesting exceeds limit of {limit}")
             }
             DiagnosticKind::ExpressionNestingLimitExceeded { limit } => {
-                write!(f, "expression and block nesting exceeds limit of {limit}")
+                write!(
+                    f,
+                    "expression, pattern, and block nesting exceeds limit of {limit}"
+                )
             }
         }
     }

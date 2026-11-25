@@ -21,6 +21,8 @@
 //!   projection/call chains, unary negation, and binary operators.
 //!   [`parse_definition`] and [`parse_let_binding`] recognize `def` and `let`
 //!   declarations with optional type annotations and expression initializers.
+//! - **Parse patterns:** [`parse_pattern`] recognizes standalone names,
+//!   wildcards, grouping, and nested tuples.
 //! - **Inspect source:** use [`Cst`] for structure, source locations, diagnostics,
 //!   leaf traversal, source reconstruction, and formatted tree views.
 //!
@@ -43,7 +45,7 @@
 //! Name resolution, type checking, and semantic validation are not provided.
 //! This crate is specific to phay syntax and independent of `phay-typing`.
 //!
-//! Recursive types have a separate limit from expressions and block bodies:
+//! Recursive types have a separate limit from expressions, patterns, and block bodies:
 //! [`MAX_TYPE_NESTING`] and [`MAX_EXPRESSION_NESTING`]. [`diagnostic`] provides structured errors and
 //! short messages, not source excerpts,
 //! line/column conversion, or terminal/editor rendering.
@@ -63,5 +65,6 @@ pub use cst::{Cst, group};
 pub use lexer::{Lexed, lex};
 pub use parser::{
     MAX_EXPRESSION_NESTING, MAX_TYPE_NESTING, parse_definition, parse_expression,
-    parse_let_binding, parse_source_file, parse_type, parse_type_annotation, parse_type_definition,
+    parse_let_binding, parse_pattern, parse_source_file, parse_type, parse_type_annotation,
+    parse_type_definition,
 };
