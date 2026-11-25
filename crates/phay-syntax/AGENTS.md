@@ -31,7 +31,7 @@ Do not expose implementation modules to create documentation namespaces.
 | `src/parser/blocks/mod.rs` | Context-neutral brace blocks, including the empty forms `{}` and `{;}`. |
 | `src/parser/modules/mod.rs` | `mod` and `ruleset` items with an identifier and explicit block body. |
 | `src/parser/patterns/mod.rs` | Pattern dispatch, names, wildcards, grouping, and tuple patterns. |
-| `src/parser/patterns/records/mod.rs` | Record patterns with identifier fields and recursive subpatterns. |
+| `src/parser/patterns/records/mod.rs` | Record patterns with identifier fields, recursive subpatterns, and `..` markers. |
 | `src/parser/statements/mod.rs` | Shared file and block lists, item dispatch, and terminators. |
 | `src/parser/types/mod.rs` | Union/intersection/reference/tuple/literal rules, permissive definition operands, and local recovery. |
 | `src/parser/types/annotations/mod.rs` | Optional type parameter prefixes followed by full types, with annotation-local recovery. |
@@ -145,6 +145,8 @@ Do not expose implementation modules to create documentation namespaces.
 - In pattern position, parse braces as `RecordPattern` without applying the
   expression brace rules. Keep `RecordPatternField` nodes in the original
   brace group. Field names are identifiers and field values are full patterns.
+  Keep each real `..` token directly under the original group as a list item,
+  following record-type marker syntax without checking placement or multiplicity.
 - In primary position, a bare identifier or parenthesis group followed by
   `->` starts a `FunctionExpression` before grouping or tuple classification.
   Keep the real arrow, a bare `FunctionParameter` or the original group under

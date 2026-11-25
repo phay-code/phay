@@ -1,4 +1,4 @@
-//! Record patterns with identifier field names and recursive subpatterns.
+//! Record patterns with identifier fields, recursive subpatterns, and `..` items.
 
 use super::parse_pattern;
 use crate::parser::grammar::{
@@ -24,17 +24,33 @@ pub(super) fn parse_record(
                 cursor,
                 events,
                 recovery,
-                "record pattern field",
-                parse_field,
-                starts_field,
+                "record pattern item",
+                parse_item,
+                starts_item,
             )
         },
-        starts_field,
+        starts_item,
     )
 }
 
-fn starts_field(cursor: &Cursor<'_>) -> bool {
-    matches!(cursor.peek_token(), Some(Token::Identifier(_)))
+fn starts_item(cursor: &Cursor<'_>) -> bool {
+    matches!(
+        cursor.peek_token(),
+        Some(Token::Identifier(_) | Token::DotDot)
+    )
+}
+
+/// The openness marker is a list item, not a terminator or a field modifier.
+/// Keep each occurrence as a token directly under the brace group.
+fn parse_item(
+    cursor: &mut Cursor<'_>,
+    events: &mut Vec<Event>,
+    recovery: &mut Recovery,
+) -> Result<(), ParseError> {
+    if cursor.eat(&Token::DotDot).is_some() {
+        return Ok(());
+    }
+    parse_field(cursor, events, recovery)
 }
 
 /// A name commits the field. Missing punctuation or a missing subpattern
@@ -44,7 +60,7 @@ fn parse_field(
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
-    debug_assert!(starts_field(cursor));
+    debug_assert!(matches!(cursor.peek_token(), Some(Token::Identifier(_))));
     parse_node(
         GrammarKind::RecordPatternField,
         cursor,

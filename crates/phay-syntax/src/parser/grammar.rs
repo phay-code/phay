@@ -50,7 +50,7 @@ pub(super) enum GrammarKind {
     ParenthesizedPattern,
     /// Tuple patterns inside their original parenthesis group.
     TuplePattern,
-    /// A record pattern around its original brace group.
+    /// A record pattern around its original brace group, with fields and `..` items.
     RecordPattern,
     /// An identifier field name, colon, and pattern, possibly incomplete.
     RecordPatternField,

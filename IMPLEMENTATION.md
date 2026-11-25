@@ -22,7 +22,6 @@ blocks, and module and ruleset bodies share a statement list grammar. Which item
 are permitted in each context and how module names and members resolve belong
 to later validation and name resolution.
 Define axiom payload syntax. The current item accepts only the `axiom` keyword.
-Add `..` items to record patterns using the same list rules as record types.
 Improve record-pattern field recovery so a missing subpattern does not consume
 a later field name. Complete record patterns before adding branching syntax.
 Keep recovery local as more grammatical contexts become available; the standalone
@@ -57,6 +56,8 @@ Record property uniqueness, openness-marker placement and multiplicity, and
 property/type binding also belong to semantic analysis.
 Record-value duplicate-field rules and field binding likewise belong to semantic
 analysis.
+The same applies to record-pattern field uniqueness and openness-marker placement
+and multiplicity. Parsing does not match fields or bind pattern names.
 String literal decoding and singleton-type interpretation belong to later stages.
 Literal expressions likewise retain spelling without decoding or evaluation.
 Numeric conversion and rational zero-denominator validation also belong to later

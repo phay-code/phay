@@ -475,17 +475,21 @@ fn reference_pattern(tokens: &[&Token], position: &mut usize, depth: usize) -> b
     }
     *position += 1;
     while tokens.get(*position) != Some(&close) {
-        if close == &Token::CloseBrace {
-            if !matches!(
-                tokens.get(*position..*position + 2),
-                Some([Token::Identifier(_), Token::Colon])
-            ) {
+        if close == &Token::CloseBrace && tokens.get(*position) == Some(&&Token::DotDot) {
+            *position += 1;
+        } else {
+            if close == &Token::CloseBrace {
+                if !matches!(
+                    tokens.get(*position..*position + 2),
+                    Some([Token::Identifier(_), Token::Colon])
+                ) {
+                    return false;
+                }
+                *position += 2;
+            }
+            if !reference_pattern(tokens, position, depth + 1) {
                 return false;
             }
-            *position += 2;
-        }
-        if !reference_pattern(tokens, position, depth + 1) {
-            return false;
         }
         if tokens.get(*position) != Some(&&Token::Comma) {
             break;

@@ -132,8 +132,8 @@ pub enum CstKind {
     /// Empty interiors and direct commas select this kind.
     TuplePattern,
     /// A record pattern whose sole child is its original brace group.
-    /// The group contains [`Self::RecordPatternField`] nodes, commas, trivia,
-    /// and recovery errors in source order.
+    /// The group contains [`Self::RecordPatternField`] nodes, real `..` tokens,
+    /// commas, trivia, and recovery errors in source order.
     RecordPattern,
     /// An identifier field name, `:`, and a subpattern. Recovery can omit
     /// required parts; the field name is not itself a pattern.

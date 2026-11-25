@@ -62,10 +62,12 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 /// elements are patterns, so tuples may nest. One trailing comma is allowed
 /// after an element.
 ///
-/// A record pattern is a comma-separated list of `field: pattern` entries in
-/// braces. Field names are identifiers. Records can be empty, can nest with
-/// other patterns, and allow one trailing comma. Field shorthand and `..`
-/// markers are not supported.
+/// A record pattern is a comma-separated list of `field: pattern` entries and
+/// `..` markers in braces. Field names are identifiers; shorthand is not
+/// supported. Records can be empty, can nest with other patterns, and allow one
+/// trailing comma. As in [record types](parse_type), `..` is an ordinary list
+/// item indicating that unlisted fields are allowed. It binds no name. The
+/// parser preserves repeated fields and markers without validating them.
 ///
 /// This entry point parses one pattern in isolation, using the same grammar as
 /// declaration bindings and parenthesized function parameters. It does not
@@ -76,7 +78,7 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_pattern};
 ///
-/// let cst = parse_pattern(lex("{ position: (x, _), label: name, }"));
+/// let cst = parse_pattern(lex("{ position: (x, _), label: name, .. }"));
 /// assert!(cst.diagnostics().is_empty());
 /// let record = cst.node(cst.root()).unwrap().children()[0];
 /// assert_eq!(cst.node(record).unwrap().kind(), CstKind::RecordPattern);

@@ -510,6 +510,11 @@ The wrapper keeps the original group with `RecordPatternField` nodes for
 `name: pattern` entries. Each field accepts a full pattern, so tuples can
 contain records and vice versa. Empty records and one trailing comma are valid.
 
+As in record types, `..` is a comma-separated item, not a field modifier or
+list terminator. It allows unlisted fields without binding them. The group
+retains each marker token directly, in source order with the fields. Semantic
+analysis handles marker placement, multiplicity, and field uniqueness.
+
 Grouping uses single-construct recovery; tuples and records use group-local
 comma-list recovery. A missing tuple element adds no node, and a record field
 with a name can remain incomplete. The parser does not resolve or validate
