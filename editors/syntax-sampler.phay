@@ -27,7 +27,13 @@ let pair: Geometry::Pair[Number, Number] = (1, 2,);
 let singleton = (message,);
 let unit = ();
 
+let (first, _) = pair;
+let (only_message,) = singleton;
+def (left, right) = pair;
+
 let id: Number -> Number = value -> value;
+let sum_pair = ((x, y): (Number, Number),) -> x + y;
+let ignore = _ -> ();
 def apply = (f: Number -> Number, value: Number,) -> {
     let result = f(value);
     result

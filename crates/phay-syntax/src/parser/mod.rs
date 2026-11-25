@@ -1090,10 +1090,13 @@ pub fn parse_let_binding(lexed: crate::Lexed) -> Cst {
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_definition};
 ///
-/// let cst = parse_definition(lex(r#"def greeting: String = "hello""#));
+/// let cst = parse_definition(lex("def (left, right): (Int, Int) = (1, 2)"));
 /// assert!(cst.diagnostics().is_empty());
-/// let definition = cst.node(cst.root()).unwrap().children()[0];
-/// assert_eq!(cst.node(definition).unwrap().kind(), CstKind::Definition);
+/// let id = cst.node(cst.root()).unwrap().children()[0];
+/// let definition = cst.node(id).unwrap();
+/// assert_eq!(definition.kind(), CstKind::Definition);
+/// assert!(definition.children().iter().any(|id|
+///     cst.node(*id).is_some_and(|node| node.kind() == CstKind::TuplePattern)));
 /// assert!(parse_definition(lex("def answer = 42")).diagnostics().is_empty());
 /// assert!(!parse_definition(lex("def answer =")).diagnostics().is_empty());
 /// ```
