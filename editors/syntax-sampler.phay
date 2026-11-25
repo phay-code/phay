@@ -47,6 +47,10 @@ let sample = {
     { x: x, y: y, label: "point" }
 };
 
+let { x: sample_x, .. } = sample;
+def { x: origin_x, y: origin_y, .. } = Geometry::origin;
+let first_coordinate = ({ position: (x, _), .. },) -> x;
+
 let inside = sample.x >= 0 && sample.y < 10 || sample.x == 0;
 let same = Geometry::identity[Number](sample.x);
 let result = Tools::make[Geometry::Point](sample).map[Number](same).value;

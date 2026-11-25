@@ -76,12 +76,16 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 /// [`MAX_EXPRESSION_NESTING`].
 ///
 /// ```
-/// use phay_syntax::{cst::CstKind, lex, parse_pattern};
+/// use phay_syntax::{cst::CstKind, lex, parse_pattern, token::Token};
 ///
 /// let cst = parse_pattern(lex("{ position: (x, _), label: name, .. }"));
 /// assert!(cst.diagnostics().is_empty());
-/// let record = cst.node(cst.root()).unwrap().children()[0];
-/// assert_eq!(cst.node(record).unwrap().kind(), CstKind::RecordPattern);
+/// let id = cst.node(cst.root()).unwrap().children()[0];
+/// let record = cst.node(id).unwrap();
+/// assert_eq!(record.kind(), CstKind::RecordPattern);
+/// let braces = cst.node(record.children()[0]).unwrap();
+/// // The openness marker remains a token beside the field nodes.
+/// assert!(braces.children().iter().any(|id| cst.token(*id) == Some(&Token::DotDot)));
 /// ```
 pub fn parse_pattern(lexed: crate::Lexed) -> Cst {
     parse_complete(lexed, patterns::parse_pattern, patterns::starts_pattern)
@@ -585,6 +589,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// `() -> 0` has no parameters, and `(f: T -> U, x: T,) -> f(x)` has two.
 /// `((x, y),) -> x + y` has one parameter that destructures a tuple, unlike
 /// `(x, y) -> x + y`, which has two name parameters.
+/// `({ x: value, .. }) -> value` has one record parameter that allows extra fields.
 ///
 /// The body is a full expression up to the enclosing boundary. For example,
 /// `x -> y -> x + y` has a function as its body, and `apply(x -> x + 1, 42)`
