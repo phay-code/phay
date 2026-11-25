@@ -1,19 +1,20 @@
 //! Shared `def`/`let` headers followed by one expression initializer.
 //!
-//! Only the keyword and resulting CST kind differ. Type annotations use their
-//! existing full-type rule; initializers use the supported expression grammar.
+//! Only the keyword and resulting CST kind differ. Headers use shared binding
+//! patterns and full type annotations; initializers use the expression grammar.
 //! Binding, visibility, recursion, and polymorphism checks do not occur here.
 
 use super::expressions;
 use crate::parser::grammar::{Event, GrammarKind, Recovery, parse_node, skip_to};
+use crate::parser::patterns::{parse_pattern, starts_pattern};
 use crate::parser::types::{parse_annotation, starts_annotation};
 use crate::parser::{Cursor, Expected, ParseError};
 use crate::token::Token;
 
-/// Parses `keyword Identifier [ ":" TypeAnnotation ] "=" Expression`.
+/// Parses `keyword Pattern [ ":" TypeAnnotation ] "=" Expression`.
 /// `keyword` must be `Def` or `Let`. Initial failure consumes nothing and emits
 /// no events; a recognized keyword commits even if the entire header is missing.
-/// Name recovery preserves `:` and `=` even inside skipped unbalanced angle text.
+/// Pattern recovery preserves `:` and `=` even inside skipped unbalanced angle text.
 /// Missing `=` is diagnosed without discarding a possible initializer; the
 /// initializer uses expression recognition, recovering at the next expression
 /// start if needed. Extra significant input remains for the enclosing scope.
@@ -29,8 +30,8 @@ pub(in crate::parser) fn parse_declaration(
 }
 
 /// Parses a declaration in a list. The caller bounds the cursor at the next
-/// hard marker; `type` remains visible to annotations but cannot be a name or
-/// part of a value initializer in this scope.
+/// hard marker; `type` remains visible to annotations but cannot start a pattern
+/// or occur in a value initializer in this scope.
 pub(in crate::parser) fn parse_list_declaration(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
@@ -81,19 +82,17 @@ fn parse_header_and_initializer(
     in_list: bool,
 ) -> Result<(), ParseError> {
     let next_type = |cursor: &Cursor<'_>| in_list && cursor.at(&Token::Type);
-    if !matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
-        recovery.report_once(cursor.error(Expected::Item("identifier")));
+    if !starts_pattern(cursor) {
+        recovery.report_once(cursor.error(Expected::Item("pattern")));
         skip_to(
             cursor,
             events,
-            |cursor| {
-                matches!(cursor.peek_token(), Some(Token::Identifier(_))) || header_marker(cursor)
-            },
+            |cursor| starts_pattern(cursor) || header_marker(cursor),
             |cursor| header_marker(cursor) || next_type(cursor),
         );
     }
-    if matches!(cursor.peek_token(), Some(Token::Identifier(_))) {
-        cursor.bump();
+    if starts_pattern(cursor) {
+        parse_pattern(cursor, events, recovery)?;
     }
     if cursor.eat(&Token::Colon).is_some() {
         if !starts_annotation(cursor) {
@@ -122,7 +121,7 @@ fn parse_header_and_initializer(
     Ok(())
 }
 
-/// Header punctuation that cannot belong to a declaration name.
+/// Header punctuation outside the binding pattern.
 fn header_marker(cursor: &Cursor<'_>) -> bool {
     matches!(cursor.peek_token(), Some(Token::Colon | Token::Equals))
 }

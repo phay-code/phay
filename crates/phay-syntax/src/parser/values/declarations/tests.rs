@@ -412,6 +412,8 @@ fn declaration_and_child_spans_retain_real_header_punctuation_and_trivia() {
         assert!(cst.diagnostics().is_empty());
         let id = declaration(&cst, keyword);
         assert_eq!(cst.source().slice(id), source.strip_suffix(" //tail\n"));
+        let pattern = child(&cst, id, CstKind::NamePattern).unwrap();
+        assert_eq!(cst.source().slice(pattern), Some(" /*name*/ x"));
         let annotation = child(&cst, id, CstKind::TypeAnnotation).unwrap();
         assert_eq!(
             cst.source().slice(annotation),
@@ -435,7 +437,6 @@ fn declaration_and_child_spans_retain_real_header_punctuation_and_trivia() {
                 } else {
                     &Token::Let
                 },
-                &Token::Identifier("x".into()),
                 &Token::Colon,
                 &Token::Equals,
             ]
@@ -458,22 +459,22 @@ fn declaration_and_child_spans_retain_real_header_punctuation_and_trivia() {
 fn missing_header_fields_and_initializers_produce_focused_expectations() {
     for keyword in ["def", "let"] {
         for (suffix, expected) in [
-            ("", Expected::Item("identifier")),
+            ("", Expected::Item("pattern")),
             (" x", Expected::Token(&Token::Equals)),
             (" x =", Expected::Item("expression")),
             (" x = /*missing*/", Expected::Item("expression")),
             (" x = //missing\n", Expected::Item("expression")),
             (" x = /*unterminated", Expected::Item("expression")),
-            (" = 42", Expected::Item("identifier")),
-            (" : A = 42", Expected::Item("identifier")),
+            (" = 42", Expected::Item("pattern")),
+            (" : A = 42", Expected::Item("pattern")),
             (" x : = 42", Expected::Item("type annotation")),
             (" x : [T] = 42", Expected::Item("type")),
             (" x : [T, ()] (T) -> T = 42", Expected::Item("identifier")),
             (" x 42", Expected::Token(&Token::Equals)),
             (" x : A 42", Expected::Token(&Token::Equals)),
             (" x : @ = 42", Expected::Item("type annotation")),
-            (" <Bad : A = 42", Expected::Item("identifier")),
-            (" [bad] x = 42", Expected::Item("identifier")),
+            (" <Bad : A = 42", Expected::Item("pattern")),
+            (" [bad] x = 42", Expected::Item("pattern")),
         ] {
             let source = format!("{keyword}{suffix}");
             let cst = checked(&source, keyword);
@@ -525,10 +526,7 @@ fn header_recovery_retains_annotations_and_possible_initializers_without_synthes
         assert!(child(&cst, id, CstKind::TypeAnnotation).is_none());
         assert_eq!(
             expectations(&cst),
-            [
-                Expected::Item("identifier"),
-                Expected::Item("type annotation")
-            ]
+            [Expected::Item("pattern"), Expected::Item("type annotation")]
         );
     }
 }

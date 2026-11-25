@@ -33,8 +33,8 @@ record types, function types, and string and numeric singleton types.
 `parse_expression` recognizes literals, names, grouping, tuples, records,
 blocks, function expressions, postfix chains, unary negation, and binary
 operators. `parse_definition` and `parse_let_binding` recognize `def` and `let`
-value declarations with optional type annotations and expression initializers.
-`parse_pattern` recognizes standalone names, wildcards, grouping, and tuples.
+value declarations with binding patterns, optional type annotations, and
+expression initializers. `parse_pattern` recognizes one pattern in isolation.
 `parse_source_file` recognizes lists of type definitions, value declarations,
 in-source modules, rulesets, keyword-only axioms, and expressions. These
 parsers add grammar nodes and recover locally.
@@ -272,8 +272,8 @@ The private parser separates type syntax into `parser/types/`, value syntax into
 `parser/values/`, and pattern syntax into `parser/patterns/`.
 `parser/statements/` combines type and value rules for source files and blocks.
 All use the same cursors, grammar events, and CST construction.
-Value declarations use the type-annotation parser for optional annotations and
-the expression parser for initializers.
+Value declarations and function parameters use the pattern and type-annotation
+parsers. Value declarations use the expression parser for initializers.
 
 Recognition in the private `parser` module reads a delimiter tree without
 changing it. Its cursor stays within a root or group interior and treats nested
@@ -447,9 +447,12 @@ Parentheses in a call suffix still contain arguments, not parameters.
 
 Inside `FunctionExpression`, the bare `FunctionParameter` or parenthesized
 `FunctionParameters` precedes the real arrow and the body `Expression`.
-Parenthesized parameters share comma-list recovery and can contain a full
-type annotation. The parameter group keeps its original delimiters and
-identity. The body reuses the enclosing expression boundary. An incomplete
+Each parameter contains a pattern. A bare parameter has a name or wildcard
+pattern; each parameter inside the list can have a full type annotation on the
+whole pattern. `((x, y),) -> x` uses a tuple pattern for one parameter; the
+outer parentheses delimit the parameter list and the inner parentheses
+delimit the pattern. The list shares comma-list recovery and keeps its
+original group. The body reuses the enclosing expression boundary. An incomplete
 body leaves separators and later fields or statements for the caller. With a
 real arrow already consumed, recovery can resume at the next expression
 start, treating angles as operators. When the depth budget is exhausted,
@@ -490,9 +493,10 @@ accepting arbitrary input as an expression.
 
 ## Patterns
 
-`parse_pattern` accepts one standalone pattern. `_` is a `WildcardPattern`;
-every other identifier is a `NamePattern`. This distinction applies only in
-pattern syntax, so the lexer still emits an identifier for `_`.
+Declarations, function parameter lists, and `parse_pattern` use the same
+pattern grammar. `_` is a `WildcardPattern`; every other identifier is a
+`NamePattern`. This distinction applies only in pattern syntax, so the lexer
+still emits an identifier for `_`.
 
 Patterns share parenthesis classification with value expressions. An empty
 significant interior or a direct comma selects `TuplePattern`; otherwise the
@@ -511,12 +515,12 @@ element adds no node. The parser does not resolve or validate bindings.
 recognizes `let` bindings:
 
 ```text
-Definition = "def" Identifier [ ":" TypeAnnotation ] "=" Expression
-LetBinding = "let" Identifier [ ":" TypeAnnotation ] "=" Expression
+Definition = "def" Pattern [ ":" TypeAnnotation ] "=" Expression
+LetBinding = "let" Pattern [ ":" TypeAnnotation ] "=" Expression
 ```
 
 Both use `parser/values/declarations/mod.rs`; only the leading keyword and
-resulting CST kind differ. A declaration retains its keyword, name, optional
+resulting CST kind differ. A declaration retains its keyword, pattern, optional
 `TypeAnnotation`, real colon and equals tokens, and an `Expression`, with trivia
 in source order. The annotation excludes the colon. The initializer includes
 consumed leading trivia but ends with its recognized expression. For valid input,
@@ -533,8 +537,8 @@ body and leaves no initializer. Group the definition itself:
 An ungrouped body also works when a separate initializer marker follows:
 `def x: type Alias = A = 42`. These rules apply to `let` as well.
 
-A leading keyword commits recognition, even with no remaining header. Name
-recovery synchronizes at an identifier, `:`, or `=`, preserving the two markers
+A leading keyword commits recognition, even with no remaining header. Pattern
+recovery synchronizes at a pattern start, `:`, or `=`, preserving the two markers
 even inside skipped unbalanced angle text. A missing annotation resumes at an
 annotation start or `=`. Once an annotation starts, its existing type recovery
 rules apply. Missing `=` is diagnosed without discarding a possible expression.

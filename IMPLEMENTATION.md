@@ -22,9 +22,8 @@ blocks, and module and ruleset bodies share a statement list grammar. Which item
 are permitted in each context and how module names and members resolve belong
 to later validation and name resolution.
 Define axiom payload syntax. The current item accepts only the `axiom` keyword.
-Use the standalone pattern grammar in `def`/`let` headers and function
-parameters, which still take identifiers. Then extend patterns with record
-fields and `..` markers before adding branching syntax.
+Extend binding patterns with record fields and `..` markers before adding
+branching syntax.
 Keep recovery local as more grammatical contexts become available; the standalone
 type, type-definition, annotation, expression, pattern, and value-declaration
 entry points reject additional significant input rather than parsing another

@@ -130,11 +130,22 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                 assert!(parameters + types > 0);
             }
             if matches!(node.kind(), CstKind::Definition | CstKind::LetBinding) {
+                let mut pattern = false;
                 let mut annotation = false;
                 let mut expression = false;
                 let mut tokens = Vec::new();
                 for child in node.children() {
                     match cst.node(*child).map(|node| node.kind()) {
+                        Some(
+                            CstKind::NamePattern
+                            | CstKind::WildcardPattern
+                            | CstKind::ParenthesizedPattern
+                            | CstKind::TuplePattern,
+                        ) => {
+                            assert!(!pattern && !annotation && !expression);
+                            assert_eq!(tokens.len(), 1, "pattern follows the keyword");
+                            pattern = true;
+                        }
                         Some(CstKind::TypeAnnotation) => {
                             assert!(!annotation && !expression);
                             annotation = true;
@@ -162,9 +173,6 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                     }
                 );
                 let mut rest = tokens[1..].iter().copied().peekable();
-                if matches!(rest.peek(), Some(Token::Identifier(_))) {
-                    rest.next();
-                }
                 if rest.peek() == Some(&&Token::Colon) {
                     rest.next();
                 }

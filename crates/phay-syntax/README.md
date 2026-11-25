@@ -25,8 +25,9 @@ input. Errors are reported separately so callers can inspect incomplete input.
   projection/call chains, unary negation, and binary operators.
   Parse standalone expressions and `def`/`let` declarations, each with an
   optional semicolon.
-- **Parse patterns:** use `parse_pattern` for standalone names, wildcards,
-  grouping, and nested tuples.
+- **Parse patterns:** use names, wildcards, grouping, and nested tuples in
+  declarations and function parameter lists, or parse them in isolation with
+  `parse_pattern`.
 - **Inspect source:** read tree structure, source locations, and structured
   diagnostics; reconstruct source from token leaves or format a tree view.
 

@@ -1,10 +1,12 @@
-//! Function primaries with a bare name or a parenthesized parameter list.
+//! Function primaries with a bare name or wildcard, or a parenthesized list of
+//! parameter patterns.
 
 use super::{parse_bounded_expression, recover_operand, starts_expression};
 use crate::parser::grammar::{
     Event, GrammarKind, GroupBudget, Recovery, at_parentheses, can_descend_expression, parse_group,
     parse_group_items, parse_node, skip_to,
 };
+use crate::parser::patterns::{parse_pattern, starts_pattern};
 use crate::parser::types::{parse_annotation, starts_annotation};
 use crate::parser::{Cursor, Expected, MAX_EXPRESSION_NESTING, ParseError};
 use crate::token::Token;
@@ -32,7 +34,7 @@ pub(super) fn parse_function(
                     events,
                     recovery,
                     parse_parameters,
-                    starts_parameter,
+                    starts_pattern,
                 )?;
                 rejected
             } else {
@@ -76,10 +78,6 @@ fn parse_body(
     result
 }
 
-fn starts_parameter(cursor: &Cursor<'_>) -> bool {
-    matches!(cursor.peek_token(), Some(Token::Identifier(_)))
-}
-
 fn parse_parameters(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
@@ -91,22 +89,25 @@ fn parse_parameters(
         recovery,
         "parameter",
         parse_parameter,
-        starts_parameter,
+        starts_pattern,
     )
 }
 
+/// Parses one pattern with an optional annotation on the whole parameter. In
+/// the bare form, the caller has already recognized an identifier and arrow,
+/// so no group or annotation can occur.
 fn parse_parameter(
     cursor: &mut Cursor<'_>,
     events: &mut Vec<Event>,
     recovery: &mut Recovery,
 ) -> Result<(), ParseError> {
-    debug_assert!(starts_parameter(cursor));
+    debug_assert!(starts_pattern(cursor));
     parse_node(
         GrammarKind::FunctionParameter,
         cursor,
         events,
         |cursor, events| {
-            cursor.bump();
+            parse_pattern(cursor, events, recovery)?;
             if cursor.eat(&Token::Colon).is_some() {
                 if starts_annotation(cursor) {
                     parse_annotation(cursor, events, recovery)?;

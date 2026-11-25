@@ -10,7 +10,7 @@
 //!
 //! Public entry points group lexical input before recognizing syntax.
 //! `types` recognizes types, type definitions, and type annotations.
-//! `patterns` recognizes standalone binding patterns.
+//! `patterns` recognizes binding patterns in declarations and function parameters.
 //! `values` recognizes expressions and `def`/`let` declarations, delegating
 //! declaration annotations to `types`. `modules` parses modules and rulesets with
 //! explicit block bodies, and `statements` shares item rules between files
@@ -62,10 +62,10 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 /// elements are patterns, so tuples may nest. One trailing comma is allowed
 /// after an element.
 ///
-/// This entry point parses patterns in isolation; declarations and function
-/// parameters still use identifier syntax. It does not check bindings or match
-/// values. Malformed or extra input is retained with diagnostics. Tuple and
-/// grouping interiors use [`MAX_EXPRESSION_NESTING`].
+/// This entry point parses one pattern in isolation, using the same grammar as
+/// declaration bindings and parenthesized function parameters. It does not
+/// check bindings or match values. Malformed or extra input is retained with
+/// diagnostics. Tuple and grouping interiors use [`MAX_EXPRESSION_NESTING`].
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_pattern};
@@ -510,7 +510,7 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///                | Grouping | Tuple | Record | Block | FunctionExpression
 /// FunctionExpression = ( Identifier | FunctionParameters ) "->" Expression
 /// FunctionParameters = "(" [ FunctionParameter { "," FunctionParameter } [ "," ] ] ")"
-/// FunctionParameter  = Identifier [ ":" TypeAnnotation ]
+/// FunctionParameter  = Pattern [ ":" TypeAnnotation ]
 /// NamePath       = NameSegment { "::" NameSegment }
 /// NameSegment    = Identifier [ TypeArguments ]
 /// TypeArguments  = "[" Type { "," Type } [ "," ] "]"
@@ -527,8 +527,8 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 /// Brackets above mean optional syntax, braces mean repetition, and quoted
 /// punctuation is literal. `StatementList` uses the grammar documented by
 /// [`parse_source_file`], and `Type` uses the grammar documented by
-/// [`parse_type`]. The brace selection rule below determines whether to apply
-/// `Record` or `Block`.
+/// [`parse_type`]. `Pattern` uses [`parse_pattern`]. The brace selection rule
+/// below determines whether to apply `Record` or `Block`.
 ///
 /// # Operators
 ///
@@ -571,9 +571,12 @@ pub fn parse_type_definition(lexed: crate::Lexed) -> Cst {
 ///
 /// At the start of a primary, a bare identifier or parenthesis group followed
 /// by `->` introduces a function. Without the arrow, a name or parentheses
-/// retain their usual meaning. A bare parameter is unannotated; parameters
-/// inside parentheses can each carry a [type annotation](parse_type_annotation).
+/// retain their usual meaning. A bare parameter is an unannotated name or `_`.
+/// Inside a parameter list, each parameter is a [pattern](parse_pattern) with
+/// an optional [type annotation](parse_type_annotation) on the whole pattern.
 /// `() -> 0` has no parameters, and `(f: T -> U, x: T,) -> f(x)` has two.
+/// `((x, y),) -> x + y` has one parameter that destructures a tuple, unlike
+/// `(x, y) -> x + y`, which has two name parameters.
 ///
 /// The body is a full expression up to the enclosing boundary. For example,
 /// `x -> y -> x + y` has a function as its body, and `apply(x -> x + 1, 42)`
@@ -936,14 +939,15 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// Consumes lexical output and groups fixed delimiters before recognizing:
 ///
 /// ```text
-/// LetBinding = "let" Identifier [ ":" TypeAnnotation ] "=" Expression
+/// LetBinding = "let" Pattern [ ":" TypeAnnotation ] "=" Expression
 /// ```
 ///
 /// Brackets above mean optional syntax. [`CstKind::LetBinding`] describes the
 /// child shape; [`Cst`] describes source preservation. All original tokens,
 /// groups, IDs, spans, and lexical/grouping diagnostics remain available.
 /// [`parse_definition`] uses identical syntax except for `def` and its distinct
-/// CST kind. Neither entry point accepts parentheses around a whole declaration.
+/// CST kind. Both accept [patterns](parse_pattern) such as `(x, _)` as the
+/// binding. Neither accepts parentheses around a whole declaration.
 /// Both standalone entry points also accept one trailing `;`, which stays in
 /// the root outside the declaration node.
 ///
@@ -962,8 +966,9 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// it includes consumed leading trivia but leaves trailing trivia outside the
 /// binding. Recovery may include trailing trivia in skipped source. Extra
 /// significant input is an error, including apparent later declarations.
-/// Newlines do not separate declarations. Initializer groups use [`MAX_EXPRESSION_NESTING`],
-/// independently of the annotation's type budget.
+/// Newlines do not separate declarations. Binding patterns and initializer
+/// groups use [`MAX_EXPRESSION_NESTING`], independently of the annotation's
+/// type budget.
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_let_binding};
@@ -1011,12 +1016,12 @@ pub fn parse_expression(lexed: crate::Lexed) -> Cst {
 /// # Errors and recovery
 ///
 /// [`Cst::diagnostics`] includes lexical, grouping, and grammar errors.
-/// Missing names, annotations after `:`, punctuation, and initializers produce
+/// Missing patterns, annotations after `:`, punctuation, and initializers produce
 /// diagnostics, not synthetic tokens or empty placeholder nodes. Repeated
 /// expectations at one failure position can be suppressed; recovered nodes can
 /// omit required fields.
 ///
-/// Name recovery preserves visible `:` and `=` markers. Before an annotation
+/// Pattern recovery preserves visible `:` and `=` markers. Before an annotation
 /// starts, recovery preserves `=` for the initializer. Once a type starts,
 /// ordinary type-local recovery applies and can absorb that marker; for example,
 /// `let x: A | = value` can consume `= value` while recovering a missing operand.
@@ -1067,10 +1072,10 @@ pub fn parse_let_binding(lexed: crate::Lexed) -> Cst {
 
 /// Parses one `def` declaration with an expression initializer into a lossless CST.
 ///
-/// Syntax is `"def" Identifier [ ":" TypeAnnotation ] "=" Expression`.
+/// Syntax is `"def" Pattern [ ":" TypeAnnotation ] "=" Expression`.
 /// Returns a [`CstKind::Definition`] rather than a [`CstKind::LetBinding`];
-/// annotation grammar, recovery, losslessness, and initializer behavior are
-/// otherwise identical to [`parse_let_binding`]. Initializers use
+/// pattern and annotation grammar, recovery, losslessness, and initializer
+/// behavior are otherwise identical to [`parse_let_binding`]. Initializers use
 /// [`parse_expression`]'s supported grammar. Use [`parse_source_file`] to parse
 /// a list of declarations and expressions.
 ///

@@ -245,12 +245,8 @@ fn incomplete_expressions_preserve_direct_statement_markers() {
 #[test]
 fn malformed_declarations_leave_terminators_and_later_statements() {
     for (first, next, expected_error) in [
-        ("let", "let y = 2", ExpectedSyntax::Item("identifier")),
-        (
-            "def = <bad",
-            "let y = 2",
-            ExpectedSyntax::Item("identifier"),
-        ),
+        ("let", "let y = 2", ExpectedSyntax::Item("pattern")),
+        ("def = <bad", "let y = 2", ExpectedSyntax::Item("pattern")),
         ("let x =", "; y", ExpectedSyntax::Item("expression")),
         (
             "let x = f.",

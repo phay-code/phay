@@ -1,7 +1,7 @@
 # phay-syntax
 
 The phay language's tokenizer, delimiter grouper, and parsers for source files,
-types, annotations, declarations, expressions, and standalone patterns. Grouping
+types, annotations, declarations, expressions, and binding patterns. Grouping
 and parsing build lossless concrete syntax trees (CSTs), including malformed
 input. Source files, expression blocks, module bodies, and ruleset bodies share
 statement lists.
@@ -39,7 +39,7 @@ Do not expose implementation modules to create documentation namespaces.
 | `src/parser/types/parameters/mod.rs` | Identifier-only type parameter lists shared by type definitions and annotations. |
 | `src/parser/types/records/mod.rs` | Record types with identifier properties, full property types, and `..` markers. |
 | `src/parser/values/mod.rs` | Internal entry points for expressions and value declarations. |
-| `src/parser/values/declarations/mod.rs` | Shared `def`/`let` headers, optional type annotations, expression initializers, and local recovery. |
+| `src/parser/values/declarations/mod.rs` | Shared `def`/`let` headers with binding patterns, optional type annotations, expression initializers, and local recovery. |
 | `src/parser/values/expressions/mod.rs` | Value brace disambiguation, primary/postfix expressions, and iterative operator recognition under the expression nesting budget. |
 | `src/parser/values/expressions/functions/mod.rs` | Function parameters and expression bodies. |
 | `src/parser/values/records/mod.rs` | Record expressions with identifier fields, full expressions, and recovery within each brace group. |
@@ -144,9 +144,10 @@ Do not expose implementation modules to create documentation namespaces.
 - In primary position, a bare identifier or parenthesis group followed by
   `->` starts a `FunctionExpression` before grouping or tuple classification.
   Keep the real arrow, a bare `FunctionParameter` or the original group under
-  `FunctionParameters`, and a full body expression. Parameters are identifiers.
-  Only parameters inside parentheses can have a `TypeAnnotation`. The body
-  inherits the enclosing expression's boundaries for parsing and recovery.
+  `FunctionParameters`, and a full body expression. Bare parameters are names
+  or wildcards. Each parameter in the list accepts a pattern and an optional
+  `TypeAnnotation` on the whole parameter. The body inherits the enclosing
+  expression's boundaries for parsing and recovery.
   A missing body adds no node; skip over-depth bodies without entering groups.
 - Keep record values distinct from record types: `RecordExpression` wraps its
   original brace group, containing `RecordField` nodes with identifier name
@@ -206,8 +207,9 @@ Do not expose implementation modules to create documentation namespaces.
   depth, nor do operator chains. Keep the type budget separate; retain rejected
   groups atomically under `Error` without interior lookahead.
 - Share `def` and `let` header syntax, but emit distinct `Definition` and
-  `LetBinding` nodes. Keep the colon outside `TypeAnnotation` and use the same
-  expression rule as the standalone entry. Missing `=` may retain a supported
+  `LetBinding` nodes. Both headers use binding patterns. Keep the colon outside
+  `TypeAnnotation` and use the same expression rule as the standalone entry.
+  Missing `=` may retain a supported
   initializer with a diagnostic; initializer recovery resumes at expression starts.
   Do not add these declarations to type atoms or enforce binding/recursion rules.
   Preserve ordinary greedy type-definition bodies in annotations; grouping the

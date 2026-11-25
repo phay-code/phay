@@ -79,11 +79,14 @@ fn keeps_real_parameters_arrow_and_body_in_both_function_forms() {
                 })
                 .collect();
             assert_eq!(items.len(), 2);
-            assert_eq!(cst.source().slice(items[0]), Some("foo"));
+            let pattern = child(&cst, items[0], CstKind::NamePattern);
+            assert_eq!(cst.source().slice(pattern), Some("foo"));
+            child(&cst, items[1], CstKind::NamePattern);
             child(&cst, items[1], CstKind::TypeAnnotation);
         } else {
             let parameter = child(&cst, function, CstKind::FunctionParameter);
-            assert_eq!(cst.source().slice(parameter), Some("value"));
+            let pattern = child(&cst, parameter, CstKind::NamePattern);
+            assert_eq!(cst.source().slice(pattern), Some("value"));
         }
     }
 }

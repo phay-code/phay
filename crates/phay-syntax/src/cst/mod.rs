@@ -41,7 +41,7 @@ pub enum CstKind {
     Root,
     /// A delimiter group, possibly missing its closing token.
     Group(Delimiter),
-    /// A `def` keyword, identifier name, optional `TypeAnnotation` after `:`,
+    /// A `def` keyword, binding pattern, optional `TypeAnnotation` after `:`,
     /// `=`, and an `Expression` initializer. See [`crate::parse_definition`].
     /// Recovery may omit required fields; binding and recursion are not checked.
     Definition,
@@ -116,8 +116,9 @@ pub enum CstKind {
     /// parenthesis group. That group owns the delimiters, commas, and trivia.
     /// Empty lists and one trailing comma after a parameter are allowed.
     FunctionParameters,
-    /// An identifier, with optional `:` and [`Self::TypeAnnotation`] in a
-    /// parenthesized parameter list. The name is not an expression.
+    /// A binding pattern, with optional `:` and [`Self::TypeAnnotation`] in a
+    /// parenthesized parameter list. A bare parameter has a name or wildcard
+    /// pattern. Recovery can leave an `Error` in place of the pattern.
     FunctionParameter,
     /// An identifier other than `_` in a pattern, with consumed leading trivia.
     NamePattern,

@@ -252,11 +252,11 @@ fn checked(source: &str) -> Cst {
     let mut position = 0;
     // The flat reference checks value syntax, not types in annotations or
     // explicit type arguments. Typed fixtures assert their results separately.
-    let has_annotation = significant.windows(3).any(|tokens| {
-        matches!(
-            tokens,
-            [Token::Def | Token::Let, Token::Identifier(_), Token::Colon]
-        )
+    let has_annotation = significant.iter().enumerate().any(|(index, token)| {
+        let mut after_pattern = index + 1;
+        matches!(token, Token::Def | Token::Let)
+            && reference_pattern(&significant, &mut after_pattern, 0)
+            && significant.get(after_pattern) == Some(&&Token::Colon)
     });
     let has_type_arguments = significant
         .windows(2)
@@ -432,13 +432,13 @@ fn reference_block(tokens: &[&Token], position: &mut usize, depth: usize) -> boo
     } else {
         loop {
             if matches!(tokens.get(*position), Some(Token::Def | Token::Let)) {
-                if !matches!(
-                    tokens.get(*position + 1..*position + 3),
-                    Some([Token::Identifier(_), Token::Equals])
-                ) {
+                *position += 1;
+                if !reference_pattern(tokens, position, depth)
+                    || tokens.get(*position) != Some(&&Token::Equals)
+                {
                     return false;
                 }
-                *position += 3;
+                *position += 1;
             }
             if !reference_expression(tokens, position, depth) {
                 return false;
@@ -452,6 +452,35 @@ fn reference_block(tokens: &[&Token], position: &mut usize, depth: usize) -> boo
         }
     }
     if tokens.get(*position) != Some(&&Token::CloseBrace) {
+        return false;
+    }
+    *position += 1;
+    true
+}
+
+/// Recognizes pattern syntax over flat tokens. Grouping and tuples share the
+/// same acceptance rule here; the CST distinguishes them.
+fn reference_pattern(tokens: &[&Token], position: &mut usize, depth: usize) -> bool {
+    match tokens.get(*position) {
+        Some(Token::Identifier(_)) => {
+            *position += 1;
+            return true;
+        }
+        Some(Token::OpenParen) if depth < crate::MAX_EXPRESSION_NESTING => {
+            *position += 1;
+        }
+        _ => return false,
+    }
+    while tokens.get(*position) != Some(&&Token::CloseParen) {
+        if !reference_pattern(tokens, position, depth + 1) {
+            return false;
+        }
+        if tokens.get(*position) != Some(&&Token::Comma) {
+            break;
+        }
+        *position += 1;
+    }
+    if tokens.get(*position) != Some(&&Token::CloseParen) {
         return false;
     }
     *position += 1;
@@ -846,7 +875,10 @@ fn block_shape(cst: &Cst, wrapper: CstId) -> Vec<BlockStatementRecipe> {
                     Token::Let
                 };
                 assert_eq!(cst.token(*keyword), Some(&expected));
-                let Some(Token::Identifier(name)) = cst.token(*name) else {
+                let pattern = cst.node(*name).unwrap();
+                assert_eq!(pattern.kind(), CstKind::NamePattern);
+                let Some(Token::Identifier(name)) = cst.token(*pattern.children().last().unwrap())
+                else {
                     panic!("expected a declaration name");
                 };
                 assert_eq!(cst.token(*equals), Some(&Token::Equals));

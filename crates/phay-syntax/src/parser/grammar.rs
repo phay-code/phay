@@ -40,7 +40,7 @@ pub(super) enum GrammarKind {
     FunctionExpression,
     /// A parenthesized list of function parameters.
     FunctionParameters,
-    /// An identifier with an optional type annotation.
+    /// A pattern with an optional type annotation.
     FunctionParameter,
     /// An identifier other than `_` in pattern position.
     NamePattern,

@@ -1,7 +1,8 @@
 //! Value expressions and `def`/`let` declarations.
 //!
 //! Brace expressions select records here or delegate to the shared block
-//! parser. Declaration annotations delegate to `super::types`.
+//! parser. Declarations and function parameters delegate binding patterns to
+//! `super::patterns` and annotations to `super::types`.
 
 mod declarations;
 mod expressions;

@@ -21,8 +21,8 @@
 //!   projection/call chains, unary negation, and binary operators.
 //!   [`parse_definition`] and [`parse_let_binding`] recognize `def` and `let`
 //!   declarations with optional type annotations and expression initializers.
-//! - **Parse patterns:** [`parse_pattern`] recognizes standalone names,
-//!   wildcards, grouping, and nested tuples.
+//! - **Parse patterns:** names, wildcards, grouping, and nested tuples work in
+//!   declarations and function parameter lists. Use [`parse_pattern`] in isolation.
 //! - **Inspect source:** use [`Cst`] for structure, source locations, diagnostics,
 //!   leaf traversal, source reconstruction, and formatted tree views.
 //!
