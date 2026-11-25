@@ -504,10 +504,16 @@ parser uses `ParenthesizedPattern`. Thus `(p,)` matches the shape of a
 singleton tuple, while `(p)` groups one pattern. Commas inside nested groups
 do not affect the outer classification.
 
-Both wrappers keep the original parenthesis group as their sole child. Grouping
-uses single-construct recovery; tuples use the shared comma-list recovery with
-patterns as elements. Errors remain inside the current group, and a missing
-element adds no node. The parser does not resolve or validate bindings.
+Both wrappers keep the original parenthesis group as their sole child. A brace
+group in pattern position is a `RecordPattern`, regardless of its contents.
+The wrapper keeps the original group with `RecordPatternField` nodes for
+`name: pattern` entries. Each field accepts a full pattern, so tuples can
+contain records and vice versa. Empty records and one trailing comma are valid.
+
+Grouping uses single-construct recovery; tuples and records use group-local
+comma-list recovery. A missing tuple element adds no node, and a record field
+with a name can remain incomplete. The parser does not resolve or validate
+bindings.
 
 ## Value declaration headers
 

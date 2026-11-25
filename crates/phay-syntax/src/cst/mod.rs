@@ -131,6 +131,13 @@ pub enum CstKind {
     /// which owns the element patterns, commas, trivia, and recovery errors.
     /// Empty interiors and direct commas select this kind.
     TuplePattern,
+    /// A record pattern whose sole child is its original brace group.
+    /// The group contains [`Self::RecordPatternField`] nodes, commas, trivia,
+    /// and recovery errors in source order.
+    RecordPattern,
+    /// An identifier field name, `:`, and a subpattern. Recovery can omit
+    /// required parts; the field name is not itself a pattern.
+    RecordPatternField,
     /// A record value whose sole child is its original brace group.
     /// The group contains `RecordField` nodes, real commas, trivia, and any errors
     /// in source order. Empty records and one trailing comma are allowed; duplicate

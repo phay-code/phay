@@ -1,15 +1,19 @@
-//! Shared recognition of name, wildcard, grouped, and tuple patterns.
+//! Shared recognition of name, wildcard, grouped, tuple, and record patterns.
 
 use super::grammar::{
-    Event, GrammarKind, GroupBudget, Recovery, at_parentheses, parentheses_are_tuple, parse_group,
-    parse_group_items, parse_node,
+    Event, GrammarKind, GroupBudget, Recovery, at_group, at_parentheses, parentheses_are_tuple,
+    parse_group, parse_group_items, parse_node,
 };
 use super::{Cursor, Expected, MAX_EXPRESSION_NESTING, ParseError};
-use crate::token::Token;
+use crate::token::{Delimiter, Token};
+
+mod records;
 
 /// Tests for a pattern start without entering a group.
 pub(super) fn starts_pattern(cursor: &Cursor<'_>) -> bool {
-    matches!(cursor.peek_token(), Some(Token::Identifier(_))) || at_parentheses(cursor)
+    matches!(cursor.peek_token(), Some(Token::Identifier(_)))
+        || at_parentheses(cursor)
+        || at_group(cursor, Delimiter::Brace)
 }
 
 /// Recognizes one pattern, leaving punctuation in the enclosing scope untouched.
@@ -29,6 +33,9 @@ pub(super) fn parse_pattern(
             cursor.bump();
             Ok(())
         });
+    }
+    if at_group(cursor, Delimiter::Brace) {
+        return records::parse_record(cursor, events, recovery);
     }
     if !at_parentheses(cursor) {
         return Err(cursor.error(Expected::Item("pattern")));

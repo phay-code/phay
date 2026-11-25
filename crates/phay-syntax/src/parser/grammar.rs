@@ -50,6 +50,10 @@ pub(super) enum GrammarKind {
     ParenthesizedPattern,
     /// Tuple patterns inside their original parenthesis group.
     TuplePattern,
+    /// A record pattern around its original brace group.
+    RecordPattern,
+    /// An identifier field name, colon, and pattern, possibly incomplete.
+    RecordPatternField,
     /// A record value around its original brace group.
     RecordExpression,
     /// A block around its original brace group.
@@ -264,9 +268,10 @@ pub(super) fn parse_group(
         | GrammarKind::FunctionParameters
         | GrammarKind::CallSuffix => Delimiter::Parenthesis,
         GrammarKind::GenericArguments | GrammarKind::TypeParameters => Delimiter::Bracket,
-        GrammarKind::Record | GrammarKind::RecordExpression | GrammarKind::Block => {
-            Delimiter::Brace
-        }
+        GrammarKind::Record
+        | GrammarKind::RecordExpression
+        | GrammarKind::RecordPattern
+        | GrammarKind::Block => Delimiter::Brace,
         _ => unreachable!("only fixed-group grammar forms have parsed interiors"),
     };
     debug_assert!(at_group(cursor, delimiter));

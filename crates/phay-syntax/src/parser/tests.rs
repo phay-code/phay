@@ -140,7 +140,8 @@ pub(super) fn assert_parse_with(source: &str, parse: fn(crate::Lexed) -> Cst) ->
                             CstKind::NamePattern
                             | CstKind::WildcardPattern
                             | CstKind::ParenthesizedPattern
-                            | CstKind::TuplePattern,
+                            | CstKind::TuplePattern
+                            | CstKind::RecordPattern,
                         ) => {
                             assert!(!pattern && !annotation && !expression);
                             assert_eq!(tokens.len(), 1, "pattern follows the keyword");

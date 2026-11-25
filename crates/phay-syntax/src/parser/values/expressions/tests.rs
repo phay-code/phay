@@ -461,17 +461,29 @@ fn reference_block(tokens: &[&Token], position: &mut usize, depth: usize) -> boo
 /// Recognizes pattern syntax over flat tokens. Grouping and tuples share the
 /// same acceptance rule here; the CST distinguishes them.
 fn reference_pattern(tokens: &[&Token], position: &mut usize, depth: usize) -> bool {
-    match tokens.get(*position) {
+    let close = match tokens.get(*position) {
         Some(Token::Identifier(_)) => {
             *position += 1;
             return true;
         }
-        Some(Token::OpenParen) if depth < crate::MAX_EXPRESSION_NESTING => {
-            *position += 1;
-        }
+        Some(Token::OpenParen) => &Token::CloseParen,
+        Some(Token::OpenBrace) => &Token::CloseBrace,
         _ => return false,
+    };
+    if depth == crate::MAX_EXPRESSION_NESTING {
+        return false;
     }
-    while tokens.get(*position) != Some(&&Token::CloseParen) {
+    *position += 1;
+    while tokens.get(*position) != Some(&close) {
+        if close == &Token::CloseBrace {
+            if !matches!(
+                tokens.get(*position..*position + 2),
+                Some([Token::Identifier(_), Token::Colon])
+            ) {
+                return false;
+            }
+            *position += 2;
+        }
         if !reference_pattern(tokens, position, depth + 1) {
             return false;
         }
@@ -480,7 +492,7 @@ fn reference_pattern(tokens: &[&Token], position: &mut usize, depth: usize) -> b
         }
         *position += 1;
     }
-    if tokens.get(*position) != Some(&&Token::CloseParen) {
+    if tokens.get(*position) != Some(&close) {
         return false;
     }
     *position += 1;

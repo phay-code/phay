@@ -93,6 +93,8 @@ pub(super) fn apply(cst: &mut Cst, events: &[Event], diagnostics: Vec<Diagnostic
                     GrammarKind::WildcardPattern => CstKind::WildcardPattern,
                     GrammarKind::ParenthesizedPattern => CstKind::ParenthesizedPattern,
                     GrammarKind::TuplePattern => CstKind::TuplePattern,
+                    GrammarKind::RecordPattern => CstKind::RecordPattern,
+                    GrammarKind::RecordPatternField => CstKind::RecordPatternField,
                     GrammarKind::RecordExpression => CstKind::RecordExpression,
                     GrammarKind::Block => CstKind::Block,
                     GrammarKind::StatementList => CstKind::StatementList,

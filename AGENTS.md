@@ -22,7 +22,7 @@ Language features must remain useful outside mathematics, geometry, and CAD.
   declarations with expression initializers, primary expression parsing (literals,
   names with optional qualification and type arguments, grouping, tuples,
   records, blocks, and functions) with projection/call chains, unary negation,
-  binary operators, binding patterns (names, wildcards, grouping, and tuples)
+  binary operators, binding patterns (names, wildcards, grouping, tuples, and records)
   in declarations and function parameters, source-location storage, and syntax
   diagnostics. Source files, expression blocks, module bodies, and ruleset
   bodies share statement lists. Axioms are keyword-only items.

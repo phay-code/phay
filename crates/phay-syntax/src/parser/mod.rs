@@ -45,7 +45,7 @@ pub const MAX_TYPE_NESTING: usize = 64;
 /// and function bodies combined.
 ///
 /// Grouping, tuple, record, call-argument, and function-parameter interiors
-/// share this budget with grouped and tuple pattern interiors, expression
+/// share this budget with grouped, tuple, and record pattern interiors, expression
 /// blocks, module bodies, ruleset bodies, and function bodies, independently of
 /// [`MAX_TYPE_NESTING`]. Literals, name paths, postfix operations, and operator
 /// chains do not themselves consume it.
@@ -62,18 +62,24 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 /// elements are patterns, so tuples may nest. One trailing comma is allowed
 /// after an element.
 ///
+/// A record pattern is a comma-separated list of `field: pattern` entries in
+/// braces. Field names are identifiers. Records can be empty, can nest with
+/// other patterns, and allow one trailing comma. Field shorthand and `..`
+/// markers are not supported.
+///
 /// This entry point parses one pattern in isolation, using the same grammar as
 /// declaration bindings and parenthesized function parameters. It does not
 /// check bindings or match values. Malformed or extra input is retained with
-/// diagnostics. Tuple and grouping interiors use [`MAX_EXPRESSION_NESTING`].
+/// diagnostics. Grouping, tuple, and record interiors use
+/// [`MAX_EXPRESSION_NESTING`].
 ///
 /// ```
 /// use phay_syntax::{cst::CstKind, lex, parse_pattern};
 ///
-/// let cst = parse_pattern(lex("(first, (_, last),)"));
+/// let cst = parse_pattern(lex("{ position: (x, _), label: name, }"));
 /// assert!(cst.diagnostics().is_empty());
-/// let tuple = cst.node(cst.root()).unwrap().children()[0];
-/// assert_eq!(cst.node(tuple).unwrap().kind(), CstKind::TuplePattern);
+/// let record = cst.node(cst.root()).unwrap().children()[0];
+/// assert_eq!(cst.node(record).unwrap().kind(), CstKind::RecordPattern);
 /// ```
 pub fn parse_pattern(lexed: crate::Lexed) -> Cst {
     parse_complete(lexed, patterns::parse_pattern, patterns::starts_pattern)
