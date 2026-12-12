@@ -13,6 +13,9 @@
 //! `ctx`. In the [example configuration], `integer` is a subtype of `number`,
 //! and `text` is separate from both.
 //!
+//! In the type notation below, `e : A` means `e` has type `A`, `A <: B` means
+//! `A` is a subtype of `B`, and `∀T` introduces a type parameter `T`.
+//!
 //! - **Compare types.** Check whether one type is a subtype of another or whether
 //!   two types describe the same values. For types containing variables, these
 //!   checks must hold under every shared assignment of their variables
@@ -27,52 +30,52 @@
 //!   # let number = ctx.basic(setup::Basic::Number);
 //!   # let integer = ctx.basic(setup::Basic::Integer);
 //!   # let text = ctx.basic(setup::Basic::Text);
-//!   let formatter = ctx.arrow(&number, &text);
-//!   let required = ctx.arrow(&integer, &text);
-//!   assert!(ctx.is_subtype(&formatter, &required));
+//!   let formatter = ctx.arrow(&number, &text); // format : Number → Text
+//!   let required = ctx.arrow(&integer, &text); // Required type: Integer → Text.
+//!   assert!(ctx.is_subtype(&formatter, &required)); // It accepts every Integer.
 //!   ```
 //!
 //! - **Solve type constraints.** Find replacements for type variables that make
 //!   specified subtype relationships hold, rather than requiring the
 //!   relationships to hold for every assignment ([`tally`]).
 //!
-//!   For a generic `choose(T, T)` call, find a type for `T` that accepts both
-//!   an integer and a text argument:
+//!   Given `choose : ∀T. (T × T) → T`, find a common type `T` for an integer
+//!   and a text argument. `Integer ∪ Text` (either type) is one valid choice:
 //!
 //!   ```
 //!   # mod setup { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/support/mod.rs")); }
 //!   # let mut ctx = setup::context();
 //!   # let integer = ctx.basic(setup::Basic::Integer);
 //!   # let text = ctx.basic(setup::Basic::Text);
-//!   use phay_typing::tally::Constraint;
+//!   use phay_typing::tally::Constraint; // A requirement of the form A <: B.
 //!
-//!   let parameter = ctx.fresh_var();
-//!   let t = ctx.var(parameter);
-//!   let constraints = [
-//!       Constraint { subtype: integer, supertype: t },
-//!       Constraint { subtype: text, supertype: t },
-//!   ];
-//!   let solution = ctx.tally(&constraints, &[]).next(&mut ctx).unwrap();
-//!   let accepted = ctx.substitute(solution.substitution(), &t);
-//!   assert!(ctx.is_subtype(&integer, &accepted));
-//!   assert!(ctx.is_subtype(&text, &accepted));
+//!   let parameter = ctx.fresh_var(); // Pick an unused name for T.
+//!   let t = ctx.var(parameter); // Use that name as an unknown type.
+//!   let first = Constraint { subtype: integer, supertype: t }; // Integer <: T
+//!   let second = Constraint { subtype: text, supertype: t }; // Text <: T
+//!   let mut solutions = ctx.tally(&[first, second], &[]); // Set up the search.
+//!   let solution = solutions.next(&mut ctx).unwrap(); // Get a family of solutions.
+//!   let accepted = ctx.substitute(solution.substitution(), &t); // Replace T.
+//!   assert!(ctx.is_subtype(&integer, &accepted)); // The first argument fits.
+//!   assert!(ctx.is_subtype(&text, &accepted)); // The second argument fits.
 //!   ```
 //!
 //! - **Work with generic types.** Create generic types, supply their type
 //!   arguments, and replace variables throughout a type ([`poly`]).
 //!
-//!   Specialize a generic `(name, value)` entry to store integer scores by name:
+//!   Specialize a generic name-value pair `∀T. Text × T` to store integer
+//!   scores by name:
 //!
 //!   ```
 //!   # mod setup { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/support/mod.rs")); }
 //!   # let mut ctx = setup::context();
 //!   # let integer = ctx.basic(setup::Basic::Integer);
 //!   # let text = ctx.basic(setup::Basic::Text);
-//!   let parameter = ctx.fresh_var();
-//!   let value = ctx.var(parameter);
-//!   let entry = ctx.product(&text, &value);
-//!   let generic = ctx.generalize(&entry, &[]);
-//!   let score_entry = ctx.instantiate_at(&generic, &[integer]); // (Text, Integer)
+//!   let parameter = ctx.fresh_var(); // Pick an unused name for T.
+//!   let value = ctx.var(parameter); // Use T as the value type.
+//!   let entry = ctx.product(&text, &value); // Pair type: Text × T.
+//!   let generic = ctx.generalize(&entry, &[]); // Bind T: ∀T. Text × T.
+//!   let score_entry = ctx.instantiate_at(&generic, &[integer]); // Text × Integer
 //!   # let expected = ctx.product(&text, &integer);
 //!   # assert!(ctx.is_equivalent(&score_entry, &expected));
 //!   ```
@@ -80,35 +83,37 @@
 //! - **Simplify types.** Reduce a type's representation without changing which
 //!   values it describes ([`simplify`]).
 //!
-//!   If two branches return `Integer` and `Number`, the combined result
-//!   simplifies to `Number`:
+//!   Combine branch types `Integer` and `Number` as `Integer ∪ Number`.
+//!   Since `Integer <: Number`, the union simplifies to `Number`:
 //!
 //!   ```
 //!   # mod setup { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/support/mod.rs")); }
 //!   # let mut ctx = setup::context();
 //!   # let number = ctx.basic(setup::Basic::Number);
 //!   # let integer = ctx.basic(setup::Basic::Integer);
-//!   let combined = ctx.union(&integer, &number);
-//!   assert_eq!(ctx.simplify(&combined), number);
+//!   let combined = ctx.union(&integer, &number); // Integer ∪ Number
+//!   assert_eq!(ctx.simplify(&combined), number); // Only Number is needed.
 //!   ```
 //!
 //! - **Use record fields.** Project values and absence separately, or describe
 //!   immutable update, deletion, and right-biased concatenation with conservative
 //!   result types ([`types::TypeContext::record_project`]).
 //!
-//!   Look up an optional integer `timeout` field in a settings record:
+//!   Look up `timeout` in `settings : {timeout? : Integer, …}`. The `?` means
+//!   `timeout` can be absent; `…` allows other fields:
 //!
 //!   ```
 //!   # mod setup { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/support/mod.rs")); }
 //!   # let mut ctx = setup::context();
 //!   # let integer = ctx.basic(setup::Basic::Integer);
-//!   use phay_typing::types::{FieldType, RecordOpenness};
+//!   use phay_typing::types::{FieldType, RecordOpenness}; // Record type components.
 //!
-//!   let timeout = FieldType::optional(integer);
-//!   let settings = ctx.record([("timeout", timeout)], RecordOpenness::Open);
-//!   let field = ctx.record_project(&settings, &"timeout").unwrap();
-//!   assert!(ctx.is_equivalent(&field.value_type, &integer));
-//!   assert!(field.allows_absence);
+//!   let timeout = FieldType::optional(integer); // timeout : Integer if present.
+//!   let fields = [("timeout", timeout)]; // Give the optional field its label.
+//!   let settings = ctx.record(fields, RecordOpenness::Open); // Allow other fields.
+//!   let field = ctx.record_project(&settings, &"timeout").unwrap(); // Look it up.
+//!   assert!(ctx.is_equivalent(&field.value_type, &integer)); // Present: Integer.
+//!   assert!(field.allows_absence); // The field can also be missing.
 //!   ```
 //!
 //! [example configuration]: https://github.com/phay-code/phay/blob/main/crates/phay-typing/examples/support/mod.rs
