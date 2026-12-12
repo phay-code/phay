@@ -21,10 +21,10 @@
 //!   checks must hold under every shared assignment of their variables
 //!   ([`subtype`]).
 //!
-//!   A formatter that accepts any number also works where callers pass only
-//!   integers:
-//!
 //!   ```
+//!   // Example: A formatter that accepts any number also works where callers pass only
+//!   // integers:
+//!
 //!   # mod setup { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/support/mod.rs")); }
 //!   # let mut ctx = setup::context();
 //!   # let number = ctx.basic(setup::Basic::Number);
@@ -39,10 +39,11 @@
 //!   specified subtype relationships hold, rather than requiring the
 //!   relationships to hold for every assignment ([`tally`]).
 //!
-//!   Given `choose : ∀T. (T × T) → T`, find a common type `T` for an integer
-//!   and a text argument. `Integer ∪ Text` (either type) is one valid choice:
-//!
 //!   ```
+//!   // Example: Given choose : ∀T. (T × T) → T, find a common type T for an
+//!   // integer and a text argument. Integer ∪ Text (either type) is one valid
+//!   // choice:
+//!
 //!   # mod setup { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/support/mod.rs")); }
 //!   # let mut ctx = setup::context();
 //!   # let integer = ctx.basic(setup::Basic::Integer);
@@ -64,10 +65,10 @@
 //!   `~B` describes every value outside `B`. [Subtract](types::TypeContext::diff)
 //!   `B` from `A` with `A & ~B`: keep only the values in `A` that are outside `B`.
 //!
-//!   If `x : Number` fails an `is_integer(x)` test, narrow it to the numbers
-//!   that are not integers in that branch:
-//!
 //!   ```
+//!   // Example: If x : Number fails an is_integer(x) test, narrow it to the
+//!   // numbers that are not integers in that branch:
+//!
 //!   # mod setup { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/support/mod.rs")); }
 //!   # let mut ctx = setup::context();
 //!   # let number = ctx.basic(setup::Basic::Number);
@@ -81,10 +82,10 @@
 //! - **Work with generic types.** Create generic types, supply their type
 //!   arguments, and replace variables throughout a type ([`poly`]).
 //!
-//!   Specialize a generic name-value pair `∀T. Text × T` to store integer
-//!   scores by name:
-//!
 //!   ```
+//!   // Example: Specialize a generic name-value pair ∀T. Text × T to store
+//!   // integer scores by name:
+//!
 //!   # mod setup { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/support/mod.rs")); }
 //!   # let mut ctx = setup::context();
 //!   # let integer = ctx.basic(setup::Basic::Integer);
@@ -101,10 +102,10 @@
 //! - **Simplify types.** Reduce a type's representation without changing which
 //!   values it describes ([`simplify`]).
 //!
-//!   Combine branch types `Integer` and `Number` as `Integer ∪ Number`.
-//!   Since `Integer <: Number`, the union simplifies to `Number`:
-//!
 //!   ```
+//!   // Example: Combine branch types Integer and Number as Integer ∪ Number.
+//!   // Since Integer <: Number, the union simplifies to Number:
+//!
 //!   # mod setup { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/support/mod.rs")); }
 //!   # let mut ctx = setup::context();
 //!   # let number = ctx.basic(setup::Basic::Number);
@@ -117,10 +118,10 @@
 //!   immutable update, deletion, and right-biased concatenation with conservative
 //!   result types ([`types::TypeContext::record_project`]).
 //!
-//!   Look up `timeout` in `settings : {timeout? : Integer, …}`. The `?` means
-//!   `timeout` can be absent; `…` allows other fields:
-//!
 //!   ```
+//!   // Example: Look up timeout in settings : {timeout? : Integer, …}.
+//!   // The ? means timeout can be absent; … allows other fields:
+//!
 //!   # mod setup { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/support/mod.rs")); }
 //!   # let mut ctx = setup::context();
 //!   # let integer = ctx.basic(setup::Basic::Integer);
