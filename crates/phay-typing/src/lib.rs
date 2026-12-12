@@ -60,6 +60,24 @@
 //!   assert!(ctx.is_subtype(&text, &accepted)); // The second argument fits.
 //!   ```
 //!
+//! - **Negate and subtract types.** The [complement](types::TypeContext::not)
+//!   `~B` describes every value outside `B`. [Subtract](types::TypeContext::diff)
+//!   `B` from `A` with `A & ~B`: keep only the values in `A` that are outside `B`.
+//!
+//!   If `x : Number` fails an `is_integer(x)` test, narrow it to the numbers
+//!   that are not integers in that branch:
+//!
+//!   ```
+//!   # mod setup { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/support/mod.rs")); }
+//!   # let mut ctx = setup::context();
+//!   # let number = ctx.basic(setup::Basic::Number);
+//!   # let integer = ctx.basic(setup::Basic::Integer);
+//!   let not_integer = ctx.not(&integer); // ~Integer, which includes text too.
+//!   let narrowed = ctx.intersect(&number, &not_integer); // x : Number & ~Integer
+//!   let difference = ctx.diff(&number, &integer); // Subtract Integer directly.
+//!   assert!(ctx.is_equivalent(&narrowed, &difference)); // Same possible values.
+//!   ```
+//!
 //! - **Work with generic types.** Create generic types, supply their type
 //!   arguments, and replace variables throughout a type ([`poly`]).
 //!
