@@ -95,8 +95,10 @@ pulling results from a tally cursor.
 
 - [DETAILS.md](DETAILS.md): architecture, algorithm choices, differences from
   the papers, and annotated references.
-- Rustdoc: API contracts and usage examples. Run
-  `cargo doc -p phay-typing --open` from the workspace root.
+- [API documentation](https://phay-code.github.io/phay/phay_typing/): Rustdoc
+  for `main`, with API contracts and usage examples. To browse the docs for
+  your checkout, run `cargo doc -p phay-typing --no-deps --open` from the
+  workspace root.
 - [Implementation notes](../../IMPLEMENTATION.md): unfinished work,
   limitations, and performance investigations.
 

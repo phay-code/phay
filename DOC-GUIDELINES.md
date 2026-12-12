@@ -71,10 +71,10 @@ polymorphism. Do not make the formal term the reader's entrance requirement.
 | Implementation notes | What limitations, investigations, and unfinished work need attention? |
 | `AGENTS.md` | Which rules and boundaries matter when changing this code? |
 
-Public API documentation includes all Rust documentation published on docs.rs:
-crate and module introductions as well as public types, traits, functions,
-methods, and other items. Keep it use-case focused, not a description of the
-source code's control flow.
+Public API documentation includes the crate and module introductions as well
+as documentation for public types, traits, functions, methods, and other
+items shown in generated Rustdoc. Keep it use-case focused, not a description
+of the source code's control flow.
 
 Crate introductions should identify the problems solved, supported inputs
 and operations, important boundaries, and what callers must supply. They do
